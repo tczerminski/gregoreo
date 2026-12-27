@@ -56,8 +56,7 @@ class AlertTransition:
     `series_id`, `labels` and `value` are the sample that changed the
     alert, as context: which series fired it or resolved it. `value` is
     None when no sample decided: a drop did (the group's last firing series
-    was dropped, docs/adr/0030), or a definition (see Cause.CHECK_DEFINED); `series_id` and
-    `labels` are then a series of the group in that state, or the one
+    was dropped, docs/adr/0030); `series_id` and `labels` are then the one
     dropped. Why None, not NaN as before: NaN != NaN, so such a decision
     never compared equal to itself, and a value that means "none" should
     say so in its type.
@@ -66,11 +65,11 @@ class AlertTransition:
     Check.version): the same name can mean different rules over time.
 
     `cause` says what the record at `lsn` was. Why a field, not inferred
-    from `value is None`: that also covers a definition's announcements and drops,
-    which a receiver and an audit must tell apart. Options were an inferred
-    property (two causes share one signal, and the next cause would too) or
-    this. `value` and `cause` agree, checked below: a sample's decision has a
-    value, the others have none. A drop only ever closes (a dropped series
+    from `value is None`: that says only that no sample decided, and a receiver
+    and an audit must know what did. Options were an inferred property (the
+    next cause without a value would share a drop's signal) or this. `value`
+    and `cause` agree, checked below: a sample's decision has a value, a
+    drop's has none. A drop only ever closes (a dropped series
     can't fire).
     """
 

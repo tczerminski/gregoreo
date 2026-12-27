@@ -572,10 +572,11 @@ That the oldest notification owed is overdue is none either: `query`'s own
 only the status page and the stream say it (ADR 0084).
 
 The rule of a check comes from the facts as well: the `Explorer` keeps the
-definition of each `CheckDefined` by identity, those of changed and removed
+definition of each `CheckDefined` by the LSN of its fact, those of changed and removed
 checks included, and `query` is given none by a config (ADR 0085). A definition of other
 semantics is shown and not `interpreted`: no rule, threshold or diagram is
-derived from it.
+derived from it. An episode names the definition in force where it opened by that LSN, and is
+shown with that one alone (ADR 0089).
 
 The `ShardView` gives the two facts of a check to its `CheckLives`: a `CheckDefined` begins a
 life of the name or changes its version, a `CheckRemoved` ends that life (ADR 0086). Of a
@@ -590,7 +591,7 @@ flowchart LR
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, removed; episodes; deliveries; Owed; Problems; timeline]:::read
   view --> lives[CheckLives, in the ShardView: which version of a name runs, since when, what each definition changed]:::read
-  view --> explorer[Explorer: the view, plus each CheckDefined's definition by identity]:::read
+  view --> explorer[Explorer: the view, plus each CheckDefined's definition by its LSN]:::read
   semantics{{"interpreted: a definition of other semantics → shown as stored, no rule derived from it"}}:::policy --> explorer
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read

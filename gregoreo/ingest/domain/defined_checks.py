@@ -130,10 +130,8 @@ class DefinedChecks:
         # opens again, as `apply` takes it for damage. Options were to compare the bytes in `apply`
         # (one fact would then end and begin the same identity, and closings go by identity), a
         # longer version (a change of every format that holds one) or to refuse it here (this).
-        # Not covered: a definition that has ended is not held, so another of its identity is
-        # taken, one life after the other. The log is sound, but `query` keeps definitions by
-        # identity and shows the earlier alerts under the later rule. Kept there by the LSN of
-        # their fact, they would be told apart.
+        # A definition that has ended is not held, so another of its identity is taken, one life
+        # after the other. `query` tells them apart: it keeps a definition by the LSN of its fact.
         if replaced is not None and replaced.event.version == check.version:
             raise InvalidDefinition(f"another definition of {check.identity} is in force")
         return (

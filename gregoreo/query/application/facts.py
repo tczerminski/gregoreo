@@ -186,7 +186,7 @@ class TransitionRow(FactHead, _FromTo):
 @final
 class CheckDefinedRow(FactHead):
     """A check's definition. `change`: what it changed of the version that ran before, None
-    when none ran. `again`: a removed check gets a definition it had before."""
+    when none ran. `again`: a removed check gets a definition it had before, byte for byte."""
 
     kind: Literal["check_defined"]
     identity: str
@@ -304,7 +304,7 @@ A reader that walks entries skips these kinds."""
 
 # What decided a decision, the one vocabulary of every `cause` the answers
 # show: "sample" (a sample moved a series), "defined check" (a definition
-# gave the check another version, or a first one), "dropped series" (the
+# gave the check another version, which closes an alert), "dropped series" (the
 # group's last firing series was dropped) or "removed check". Each names
 # the fact, a participle and its noun, so a page reads "closed by removed
 # check". A transition's `Cause` and an episode's `ClosedBy` both map into
@@ -319,7 +319,6 @@ DROPPED_SERIES = "dropped series"
 REMOVED_CHECK = "removed check"
 _TRANSITION_CAUSES: dict[Cause, str] = {
     Cause.SAMPLE: "sample",
-    Cause.CHECK_DEFINED: DEFINED_CHECK,
     Cause.SERIES_DROPPED: DROPPED_SERIES,
 }
 _CLOSINGS: dict[ClosedBy, str] = {
@@ -523,9 +522,9 @@ def fact(
 
 
 def transition_clock(entry: TransitionEntry) -> Clock:
-    # A sample's decision and a definition's announcement are stamped in data
-    # time (the sample's, the series' newest); a drop's closing with the
-    # drop's own wall time (Check.apply), since no sample decided it.
+    # A sample's decision is stamped in data time (the sample's); a drop's
+    # closing with the drop's own wall time (Check.apply), since no sample
+    # decided it.
     return "wall" if entry.drop is not None else "data"
 
 
@@ -533,7 +532,7 @@ def inputs(entry: TransitionEntry) -> list[InputSample]:
     """The samples that decided, each {labels, value, timestamp}.
 
     A list though today it holds one sample for a sample's decision and none
-    otherwise (a definition's announcement, a drop's closing): an aggregate
+    otherwise (a drop's closing): an aggregate
     operator decides from several series, and a debounce window from several
     samples, and their evidence will list them here without a new key or a
     second shape. Options were one `deciding_sample` (null or one: a

@@ -36,7 +36,7 @@ The notify row is the audit's, not the fold's: the decision recorded at the
 sample's time, if any. So a diagram can't show a notification that nobody
 got, and the fold's first sample, whose own decision the fold can't see the
 cause of, needs no rule of its own. The samples after the edge are drawn
-only while the edge's version decided them, for the fold is that version's
+only while the alert's definition decided them, for the fold is that one's
 (`diagrams`): past an edit of the check it would tell what did not happen.
 
 Decisions link to their facts (`#d-LSN`, on the episode's page, or on the
@@ -56,8 +56,13 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.phases import SeriesPhase
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Point
-from gregoreo.query.application.definitions import interpreted, why_not_interpreted
-from gregoreo.query.application.evidence import CheckAnswer, Closed, EvidenceAnswer, Opened
+from gregoreo.query.application.evidence import (
+    CheckAnswer,
+    Closed,
+    EvidenceAnswer,
+    Opened,
+    judged_by,
+)
 from gregoreo.query.application.facts import DEFINED_CHECK, REMOVED_CHECK
 from gregoreo.query.application.marble_fold import PHASES, Column, fold
 from gregoreo.query.application.page_parts import alert_href, icon
@@ -165,17 +170,17 @@ class Decision(NamedTuple):
     """Its alert's opening LSN: the page its fact is on."""
     changed: bool
     """Whether a definition or a removal made it: the samples after `at` are not
-    this version's."""
+    judged by the alert's definition."""
 
 
 def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
     """One alert's opening and closing, by LSN. A closing by a definition or a
     removal is in wall time, which no sample has: the opening's stands in, the
-    last one known to be the closed version's (cost: samples between the two are
+    last one known to be judged by the alert's definition (cost: samples between the two are
     not drawn). A drop's closing is in wall time too, and changes no version, so
     it is left out."""
     lsn = opened["lsn"]
-    found = {lsn: Decision(opened["at"], "●", lsn, changed=opened["cause"] == DEFINED_CHECK)}
+    found = {lsn: Decision(opened["at"], "●", lsn, changed=False)}
     if closed is not None and closed["cause"] in (DEFINED_CHECK, REMOVED_CHECK):
         found[closed["lsn"]] = Decision(opened["at"], ".", lsn, changed=True)
     elif closed is not None and closed["clock"] == "data":
@@ -186,8 +191,7 @@ def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
 def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decision]:
     """Each decision of one group of a check, by LSN (evidence.py's `check`
     answer): what a diagram shows of the alerts before and after its own. By
-    LSN, not by data time: a definition may open an alert at the time of the
-    sample that closed the one before."""
+    LSN, not by data time: a closing by a definition stands at its opening's time."""
     found: dict[int, Decision] = {}
     for e in check_answer["episodes"]:
         if e["group_key"] == group_key:
@@ -225,7 +229,7 @@ def diagrams(
     One rule for what follows the edge: no sample is drawn that another version
     decided. A sample is another version's when it is later than the last one
     folded before a definition changed the check (the audit has that time where the
-    change left, opened or ended an alert), or when the fold notifies and the
+    change ended an alert), or when the fold notifies and the
     audit does not, or the other way round (a change while no alert was open
     leaves no time). Such a disagreement has two more causes: another series of
     the group, which keeps the alert on when the one drawn falls, and a damaged
@@ -240,31 +244,23 @@ def diagrams(
 
     def _rule(decision: Opened | Closed) -> Check.Definition | str:
         """The definition a decision's diagram is drawn by, or why it can't be
-        drawn. Never by another version's: it would tell a threshold that did
-        not decide the edge. Never at another sample: the samples that decided
+        drawn. Never at another sample: the samples that decided
         may be past retention (the audit is kept, they are not), and in a group
         of several series the one drawn, the opening's (chart.py,
-        `chart_series`), need not be the one that closed the alert. Never for a
-        definition's opening: a diagram says which samples made the decision, and
-        none did."""
-        if decision["cause"] == DEFINED_CHECK:
-            return "a definition opened it, no sample did"
-        entry = evidence["definitions"].get(decision["identity"])
-        stored = None if entry is None else entry["definition"]
-        if stored is not None and (why := why_not_interpreted(stored)) is not None:
-            return why
-        definition = interpreted(stored)
+        `chart_series`), need not be the one that closed the alert."""
+        entry = evidence["definition"]
+        if entry is not None and entry["note"] is not None:
+            return entry["note"]
+        definition = judged_by(evidence)
         if definition is None or not points:
             return "no threshold definition recorded, or no samples"
-        # An alert that a definition opened names no series until its closing does.
-        first = opened["inputs"]
-        if first and first[0]["labels"] != decision["inputs"][0]["labels"]:
+        if opened["inputs"][0]["labels"] != decision["inputs"][0]["labels"]:
             return "another series of the group decided it"
         if all(t != decision["at"] for t, _ in points):
             return "the series drawn has no retained sample at the time of the decision"
         return definition
 
-    # The edge's values, its version's definition among them, and the layout's
+    # The edge's values, the definition it is drawn by among them, and the layout's
     # are passed: the loops below rebind them per diagram.
     def _svg(
         ident: str,
@@ -410,18 +406,8 @@ def diagrams(
         for lsn, d in [*known.items(), *own.items()]
         if d.mark != "."
     }
-    # Where a definition changed the check, by LSN: a change that left the alert on
-    # is a transition among its facts, and no decision of its own.
-    changes = sorted(
-        {(lsn, d.at) for lsn, d in [*known.items(), *own.items()] if d.changed}
-        | {
-            (row["lsn"], row["at"])
-            for row in evidence["facts"]
-            if row["kind"] == "transition"
-            and row["cause"] == DEFINED_CHECK
-            and row["at"] is not None
-        }
-    )
+    # Where a definition changed the check or a removal ended it, by LSN.
+    changes = sorted((lsn, d.at) for lsn, d in {**known, **own}.items() if d.changed)
     edges: list[tuple[str, Opened | Closed, int, SeriesPhase, str]] = [
         ("open", opened, opened["at"], SeriesPhase.OK, "firing")
     ]

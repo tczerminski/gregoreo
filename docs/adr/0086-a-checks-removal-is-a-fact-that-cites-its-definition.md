@@ -349,7 +349,7 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 ## Amended 2026-12-27: a definition announces nothing
 
 "An announcement's cause is the definition" is of the past: no store announces an alert any more (ADR
-[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). The cause keeps its name and code in the formats. A quarantine still comes right after the
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). The cause is gone from the formats, and its code, 1, is given to no other. A quarantine still comes right after the
 record with the definition it is about, now for one reason: the audit must not show a check defined and
 be silent that it was out.
 

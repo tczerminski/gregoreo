@@ -115,12 +115,10 @@ that never opens again, as a replay takes it for damage.
 - **Refuse it before the write (chosen)**, on the port and at a start. Not covered: a definition that
   was in force and has ended is not held, so another one of its identity is taken.
 
-The cost of that last case is in what is shown. The two rules are in force one after the other, with
-the fact that ended the first between them, and the log and the audit hold the bytes of both. But
-`query` keeps a definition by its identity, so `explain` and the pages show the alerts of the first
-under the second: one that opened at 0.4 stands under a threshold of 0.6. It takes the accident, or
-somebody who may define checks and wants it. Definitions kept in `query` by the LSN of their fact would
-mend it.
+That last case costs nothing in what is shown. The two rules are in force one after the other, with
+the fact that ended the first between them, and the log and the audit hold the bytes of both. `query`
+keeps a definition by the LSN of its fact, so each alert is shown under the rule that opened it (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
 
 A removal of the empty name is judged like any other. No definition has that name, so what it asks for
 is so already. A rule of its own would refuse what harms nobody.

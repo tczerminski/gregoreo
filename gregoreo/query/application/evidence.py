@@ -27,6 +27,15 @@ answer and its first fact:
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
+      "definition": {
+        "lsn": 202,
+        "definition": {
+          "type": "threshold",
+          ...
+        },
+        "source": "config",
+        "note": null
+      },
       ...
       "facts": [
         {
@@ -48,17 +57,15 @@ answer and its first fact:
 
 The whole example is tests/fixtures/evidence-example.json, kept equal to
 what a store gives by tests/test_evidence_examples.py. docs/adr/0045 shows
-one whose version a definition changed while it was open (two identities, the
-definition's row, `"definition": null` for a version the audit holds none for).
+one that a definition closed, with the definition's row.
 
 `role`, on an episode's facts, is one of two, and says why the fold joined
 the fact to this episode:
 
 - `"cause"`: because of this alert. It names it (its transitions, its
-  check's removal, the definition that opened it, closed it or changed its
-  version, a quarantine of its identity, a DeliveryFailed naming one of its
-  decisions) or ends a problem that
-  named it (the DeliveryRestored after that DeliveryFailed).
+  check's removal, the definition that closed it, a quarantine of its
+  identity, a DeliveryFailed naming one of its decisions) or ends a problem
+  that named it (the DeliveryRestored after that DeliveryFailed).
 - `"context"`: because it happened while the alert was open. A scraping leader
   change joins every open episode of the shard; it is often why an alert
   closed, but it is about none of them.
@@ -70,7 +77,7 @@ roles from the reason for joining (this): a new fact kind picks one of two.
 """
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Literal, TypedDict, final
 
 from gregoreo.facts.domain.audit import (
@@ -85,7 +92,12 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import ProblemRow, problem_object
-from gregoreo.query.application.definitions import ParsedDefinition, why_not_interpreted
+from gregoreo.query.application.definitions import (
+    ParsedDefinition,
+    interpreted,
+    not_recorded,
+    why_not_interpreted,
+)
 from gregoreo.query.application.facts import (
     NOBODY,
     Change,
@@ -118,9 +130,21 @@ is guessed from samples (the pending facts come with the next release)."""
 
 
 class DefinitionEntry(TypedDict):
-    """An identity's definition, where it came from, and a note when there is none
-    or it is not interpreted (`_definitions`)."""
+    """The definition that judged an alert: the LSN of its fact, where it came from, and a
+    note when it is not interpreted (`_definition`)."""
 
+    lsn: int
+    definition: ParsedDefinition
+    source: Literal["config"]
+    note: str | None
+
+
+class CheckDefinition(TypedDict):
+    """One of a check's definitions, with its identity. The fields of a `DefinitionEntry`, all
+    null for an identity that no definition is recorded of, and `note` says so."""
+
+    identity: str
+    lsn: int | None
     definition: ParsedDefinition | None
     source: Literal["config"] | None
     note: str | None
@@ -209,7 +233,7 @@ class EvidenceAnswer(TypedDict):
     check: str
     version: str
     identity: str
-    definitions: dict[str, DefinitionEntry]
+    definition: DefinitionEntry | None
     group: LabelsObject
     group_key: str
     opened: Opened
@@ -250,7 +274,7 @@ class CheckAnswer(TypedDict):
     identities: list[str]
     live_identity: str | None
     periods: list[Period]
-    definitions: dict[str, DefinitionEntry]
+    definitions: list[CheckDefinition]
     episodes: list[EpisodeSummary]
     facts: list[FactRow]
     pending: str
@@ -282,8 +306,8 @@ class TimelineAnswer(TypedDict):
     next: int | None
 
 
-type Definitions = Callable[[str], ParsedDefinition | None]
-"""An identity (name@version) to its check's definition, None when not recorded
+type Definitions = Callable[[int], ParsedDefinition | None]
+"""The LSN of a definition's fact to the definition, None when not recorded
 (Explorer.definition)."""
 
 
@@ -323,17 +347,6 @@ def evidence(
             "reference": receipt.reference,
         }
 
-    def _identities() -> list[str]:
-        """Every identity the episode names, in the order it first does: those that
-        decided or ended (transitions, closings) and those that a definition gave it."""
-        found: dict[str, None] = {}
-        for entry in episode.facts:
-            if isinstance(entry, TransitionEntry | CheckRemovedEntry):
-                found.setdefault(identity_of(entry.check, entry.version))
-            elif isinstance(entry, CheckDefinedEntry):
-                found.setdefault(entry.defined.identity)
-        return list(found)
-
     def _role(entry: AuditEntry) -> str:
         return "context" if isinstance(entry, ScrapingLeaderEntry) else "cause"
 
@@ -348,7 +361,7 @@ def evidence(
         "check": episode.check,
         "version": episode.version,
         "identity": identity_of(episode.check, episode.version),
-        "definitions": _definitions(_identities(), definitions),
+        "definition": _definition(episode.definition, definitions),
         "group": labels_object(episode.group),
         "group_key": episode.group_key,
         "opened": _opened(episode),
@@ -376,11 +389,11 @@ def check_fact(
     role: str | None = None,
 ) -> FactRow:
     """A fact of a check or of its alert as a row (facts.py, `fact`). A definition's says
-    what it changed: the view knows which version ran before it, `definitions` what each
+    what it changed: the view knows which one ran before it, `definitions` what each
     says."""
 
-    def _change(before_id: str, after_id: str) -> Change:
-        """What the definition changed: a step from the version that ran to its own.
+    def _change(replaced: CheckDefinedEntry, entry: CheckDefinedEntry) -> Change:
+        """What the definition changed: a step from the one that ran to its own.
 
         `difference` lists the definition's keys whose values differ, when the
         definition before is known: `{key, before, after, absent}`, `absent` naming
@@ -393,7 +406,8 @@ def check_fact(
         `absent` beside them keeps both values one shape. `note` says that the
         definition before is not recorded, when it is not.
         """
-        before, after = definitions(before_id), definitions(after_id)
+        before_id, after_id = replaced.defined.identity, entry.defined.identity
+        before, after = definitions(replaced.lsn), definitions(entry.lsn)
         # The one after is this very fact's, so only the one before may be missing.
         if before is None or after is None:
             note = f"definition before: not recorded ({before_id})"
@@ -429,38 +443,34 @@ def check_fact(
     if not isinstance(entry, CheckDefinedEntry):
         return fact(entry, position, role)
     before = view.before(entry.lsn)
-    change = None if before.identity is None else _change(before.identity, entry.defined.identity)
+    change = None if before.replaced is None else _change(before.replaced, entry)
     return fact(entry, position, role, change=change, again=before.again)
 
 
-def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[str, DefinitionEntry]:
-    """Each identity to its definition, where that came from, and a note that says
-    why there is none, or why one of other semantics is not interpreted
-    (definitions.py).
+def _definition(lsn: int | None, definitions: Definitions) -> DefinitionEntry | None:
+    """The definition in the fact at `lsn`, and a note that says why one of other semantics is
+    not interpreted (definitions.py); None when none is recorded.
 
-    By identity, so each decision reads beside the definition that made it:
-    an alert opened under hot@old and continued under hot@new shows both,
-    each under its own name. Options were one `definition` for the episode
-    (the newest: an opening decided under 0.5 would read beside the 0.9 that
-    came later, which never judged it) or this map. The definition is read
-    from the audit (Explorer.definition); the identity is its hash, so a match
-    is exact even for an identity that no longer runs. `source` says where a
-    check is defined, not where its definition was read: the config, the one
-    place there is, or null with no definition.
+    By LSN, so an alert reads beside the definition that judged it, and not beside another
+    of its identity (Explorer). `source` says where a check is defined, not where its
+    definition was read: the config, the one place there is.
     """
-    answer: dict[str, DefinitionEntry] = {}
-    for identity in identities:
-        found = definitions(identity)
-        if found is None:
-            note = f"definition not recorded: the audit holds none for {identity}"
-            answer[identity] = {"definition": None, "source": None, "note": note}
-        else:
-            answer[identity] = {
-                "definition": found,
-                "source": "config",
-                "note": why_not_interpreted(found),
-            }
-    return answer
+    found = None if lsn is None else definitions(lsn)
+    if lsn is None or found is None:
+        return None
+    return {
+        "lsn": lsn,
+        "definition": found,
+        "source": "config",
+        "note": why_not_interpreted(found),
+    }
+
+
+def judged_by(evidence: EvidenceAnswer) -> Check.Definition | None:
+    """The definition that judged the alert, None when it is not recorded or not
+    interpreted: what every picture of the alert reads its rule from."""
+    entry = evidence["definition"]
+    return None if entry is None else interpreted(entry["definition"])
 
 
 _ABSENT = object()
@@ -488,7 +498,7 @@ def _closed(episode: Episode) -> Closed | None:
     # simply the last fact: a closed episode still takes the DeliveryFailed
     # that names its closing decision, and the DeliveryRestored after it.
     # Searched from the end, where it is; a version's closing and a transition
-    # never share a closing LSN (an announcement at that LSN reopens it).
+    # never share an LSN (docs/adr/0089).
     last = next(
         entry
         for entry in reversed(episode.facts)
@@ -514,22 +524,14 @@ def _closed(episode: Episode) -> Closed | None:
 
 
 def quarantined_since(episode: Episode) -> QuarantinedSince | None:
-    """Derived: from the failed LSN of a quarantine of the identity the episode is
-    held under, nothing evaluates it (the check is blind), so its state is
-    where the quarantine left it, `until` the closing (null: quarantined
-    now).
+    """Derived: from the failed LSN of a quarantine of the episode's identity,
+    nothing evaluates it (the check is blind), so its state is where the
+    quarantine left it, `until` the closing (null: quarantined now).
 
-    Only that identity's: a version change after the quarantine continues the
-    alert under a new identity, which decides again. With two quarantines of
-    one identity, the earliest failed LSN, as /status takes the cause from
-    the earliest. The claim names its fact, the quarantine it rests on.
+    With two quarantines, the earliest failed LSN, as /status takes the cause
+    from the earliest. The claim names its fact, the quarantine it rests on.
     """
-    identity = identity_of(episode.check, episode.version)
-    failures = [
-        entry
-        for entry in episode.facts
-        if isinstance(entry, CheckQuarantinedEntry) and entry.fact.identity == identity
-    ]
+    failures = [entry for entry in episode.facts if isinstance(entry, CheckQuarantinedEntry)]
     if not failures:
         return None
     earliest = min(failures, key=lambda entry: entry.fact.failed_lsn)
@@ -576,7 +578,7 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
 
 def episode_summary(episode: Episode) -> EpisodeSummary:
     """An episode in a list: where it is (group_key and opening LSN address it),
-    under which identity it is held now, what opened and closed it."""
+    its identity, what opened and closed it."""
     return {
         "group_key": episode.group_key,
         "group": labels_object(episode.group),
@@ -589,10 +591,13 @@ def episode_summary(episode: Episode) -> EpisodeSummary:
 def check(view: ShardView, name: str, definitions: Definitions) -> CheckAnswer | None:
     """The check `name` as the audit tells it, None when no fact names it.
 
-    `definitions` for every identity it ever had (its versions), as an
-    episode's are. `episodes` newest first (the one a reader looks for is
-    usually the last); `facts` its own facts in audit order, with no role:
-    all of them are the check's own (ShardView.check_facts).
+    `definitions`: every one it ever had, each once, by its bytes: two that share an identity
+    are two, and one that came back is one, with the LSN of its newest fact. Options were a map
+    by identity (one of two that share it is lost), an entry per fact (an edit that is
+    undone lists the same text again) or this.
+    `episodes` newest first (the one a reader looks for is usually the last); `facts` its
+    own facts in audit order, with no role: all of them are the check's own
+    (ShardView.check_facts).
     """
     summary = view.checks().get(name)
     return None if summary is None else check_of(view, summary, definitions)
@@ -602,6 +607,18 @@ def check_of(view: ShardView, summary: CheckSummary, definitions: Definitions) -
     """The check answer of a check the view holds (`check`, for its summary):
     what the status page's rows read, whose names come from the summaries, so
     none can be missing."""
+
+    def _listed(identity: str, entry: DefinitionEntry | None) -> CheckDefinition:
+        if entry is not None:
+            return {"identity": identity, **entry}
+        return {
+            "identity": identity,
+            "lsn": None,
+            "definition": None,
+            "source": None,
+            "note": not_recorded(identity),
+        }
+
     name = summary.name
     return {
         "lsn": view.lsn,
@@ -610,7 +627,10 @@ def check_of(view: ShardView, summary: CheckSummary, definitions: Definitions) -
         "identities": list(summary.identities),
         "live_identity": summary.live_identity,
         "periods": [{"from": start, "to": end} for start, end in summary.periods],
-        "definitions": _definitions(summary.identities, definitions),
+        "definitions": [
+            _listed(identity, _definition(lsn, definitions))
+            for identity, lsn in view.definitions(name)
+        ],
         "episodes": [episode_summary(e) for e in reversed(view.episodes(name))],
         "facts": [
             check_fact(view, entry, position, definitions)

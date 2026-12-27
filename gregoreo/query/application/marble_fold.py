@@ -3,10 +3,8 @@
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
 check's `evaluate` (the series phase machine,
-facts/domain/checks/series_phase_machine.py), built from the recorded
-definition of the version that made the edge's decision (an edit of a check
-that leaves an alert on has one version open it and another close it), over
-the chart's samples, exactly as the check folded them
+facts/domain/checks/series_phase_machine.py), built from the definition
+that the alert opened under, over the chart's samples, exactly as the check folded them
 (a NaN is no sample: Check.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
 where the machine's state is known without its history: at the last

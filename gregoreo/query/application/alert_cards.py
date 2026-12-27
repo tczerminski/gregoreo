@@ -3,7 +3,7 @@
 the cards say why it opened, its state now and who knows, each ending
 with the evidence line of the fact it states (when it opened is the
 page's h1, said once); under the marble diagrams,
-the episode timeline beside the definitions of the versions it ran under.
+the episode timeline beside the definition that judged it.
 
 Pure functions, dicts in and HTML out, every value through `esc`, from
 page_parts.py's parts.
@@ -12,14 +12,14 @@ page_parts.py's parts.
 import json
 from collections.abc import Collection
 
-from gregoreo.query.application.definitions import interpreted
+from gregoreo.query.application.definitions import ParsedDefinition, not_recorded
 from gregoreo.query.application.evidence import (
-    DefinitionEntry,
     DeliveryRow,
     EpisodeFact,
     EvidenceAnswer,
+    judged_by,
 )
-from gregoreo.query.application.fact_text import changes, words
+from gregoreo.query.application.fact_text import words
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -48,23 +48,21 @@ def episode_badges(evidence: EvidenceAnswer) -> str:
 
 
 def opening_threshold(evidence: EvidenceAnswer) -> float | None:
-    entry = evidence["definitions"].get(evidence["opened"]["identity"])
-    definition = interpreted(None if entry is None else entry["definition"])
-    value = None if definition is None else definition.get("threshold")
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+    definition = judged_by(evidence)
+    return None if definition is None else definition["threshold"]
 
 
-def definition_html(entry: DefinitionEntry) -> str:
+def definition_html(definition: ParsedDefinition | None, note: str | None) -> str:
     """A definition's JSON, with the note under it when it is of other semantics, or the
     note alone, saying that none is recorded."""
-    if entry["definition"] is None:
-        return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
-    text = json.dumps(entry["definition"], indent=2, ensure_ascii=False)
-    note = "" if entry["note"] is None else f'<p class="note">{esc(entry["note"])}</p>'
-    return f"<pre>{esc(text)}</pre>{note}"
+    if definition is None:
+        return f'<p class="note" data-empty="">{esc(note)}</p>'
+    text = json.dumps(definition, indent=2, ensure_ascii=False)
+    said = "" if note is None else f'<p class="note">{esc(note)}</p>'
+    return f"<pre>{esc(text)}</pre>{said}"
 
 
-def identity_title(identity: str, entry: DefinitionEntry) -> str:
+def identity_title(identity: str, source: str | None) -> str:
     """An identity line's tooltip: the whole identity, and where the check is
     defined when its definition is recorded (`hot@7f64… · definition from the config`).
 
@@ -72,9 +70,7 @@ def identity_title(identity: str, entry: DefinitionEntry) -> str:
     comes from the config, so a line saying "config" under each said nothing
     a reader needed. The evidence answer keeps `source`; with a second way
     in for a definition, a visible mark is due only where the source differs."""
-    if entry["definition"] is None:
-        return identity
-    return f"{identity} · definition from the {entry['source']}"
+    return identity if source is None else f"{identity} · definition from the {source}"
 
 
 def _anchor(row: EpisodeFact) -> str:
@@ -114,8 +110,7 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
     dangled. Cost: the reader lands on the timeline's page, not on the
     status page. A live open alert page is planned; this link stays a
     permalink there too."""
-    # At one LSN the last row: a definition stands before the decision that it made. An alert
-    # that a definition closed has no such decision: its row is the definition's.
+    # An alert that a definition closed: the row at that LSN is the definition's.
     rows = {row["lsn"]: row for row in evidence["facts"]}
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
@@ -127,8 +122,7 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
 
 
 def why(evidence: EvidenceAnswer, page: str) -> str:
-    """Why it opened: each deciding value against the threshold, or the definition that no
-    sample had to follow, with what it changed; then the opening's LSN."""
+    """Why it opened: each deciding value against the threshold; then the opening's LSN."""
     opened = evidence["opened"]
     threshold = opening_threshold(evidence)
     values = [
@@ -137,11 +131,6 @@ def why(evidence: EvidenceAnswer, page: str) -> str:
         else str(sample["value"])
         for sample in opened["inputs"]
     ]
-    if not values:
-        values = ["check defined"]
-        for row in evidence["facts"]:
-            if row["kind"] == "check_defined" and row["lsn"] <= opened["lsn"]:
-                values += changes(row)
     said = "".join(f'<div class="v">{esc(v)}</div>' for v in values)
     return (
         f'<div class="card" data-card="why"><h2>why</h2>{said}'
@@ -198,7 +187,7 @@ def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> s
     rests_on = [d["lsn"] for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
     # The alert's decisions: its transitions and its closing (no transition when a definition
-    # or a removal made it). A definition may share a transition's LSN, on the wall's clock.
+    # or a removal made it).
     decisions = [
         (row["lsn"], row["at"], row["clock"])
         for row in evidence["facts"]
@@ -231,31 +220,19 @@ def episode_timeline(evidence: EvidenceAnswer) -> str:
     )
 
 
-def versions(evidence: EvidenceAnswer) -> str:
-    """The definition of each version the episode ran under, open (not a
-    collapsed `<details>`): beside the timeline, it is the context the
-    facts are read in. When a definition changed the version inside the
-    episode, each version says the change's LSN, until or from it."""
-    changes = [
-        (row["lsn"], row["change"])
-        for row in evidence["facts"]
-        if row["kind"] == "check_defined" and row["change"] is not None
-    ]
-    items = []
-    for identity, entry in evidence["definitions"].items():
-        said = [
-            f"{'until' if change['from'] == identity else 'from'} LSN {lsn}"
-            for lsn, change in changes
-            if identity in (change["from"], change["to"])
-        ]
-        items.append(
-            f'<li data-identity="{esc(identity)}">'
-            f'<div title="{esc(identity_title(identity, entry))}">{icon("settings")}'
-            f"{esc(screen_text(identity))}"
-            + "".join(f' <span class="sub">{esc(s)}</span>' for s in said)
-            + f"</div>{definition_html(entry)}</li>"
-        )
+def judged(evidence: EvidenceAnswer) -> str:
+    """The definition that judged the alert, open (not a collapsed `<details>`):
+    beside the timeline, it is the context the facts are read in."""
+    identity, entry = evidence["identity"], evidence["definition"]
+    source = None if entry is None else entry["source"]
+    shown = (
+        definition_html(None, not_recorded(identity))
+        if entry is None
+        else definition_html(entry["definition"], entry["note"])
+    )
     return (
-        f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
-        f'<ul class="defs">{"".join(items)}</ul></section>'
+        '<section id="definitions"><h2>definitions · 1</h2><ul class="defs">'
+        f'<li data-identity="{esc(identity)}">'
+        f'<div title="{esc(identity_title(identity, source))}">{icon("settings")}'
+        f"{esc(screen_text(identity))}</div>{shown}</li></ul></section>"
     )

@@ -100,14 +100,14 @@ class Episode:
     Addressed by (check, group_key, opening_lsn): a group fires again as a new
     episode. `opening` is the FIRING that opened it, set when the episode is
     made, so no reader finds it again among `facts` (where it is the
-    first). `version` is the identity it is held under now: the one that
-    opened it, or the one a version change continued it under (the change is
-    a row in `facts`). `facts`: its transitions, the removal that closed it, each
-    definition that opened it, closed it or continued it, with the closing of the
-    version before, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
-    audit order. `deliveries`: each Delivery of its decisions, one receipt
-    per entry, or none in the entry of a delivery to nobody (see
-    `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
+    first). `definition` is the LSN of the definition that was in force there, the
+    one that judged it until it closed (docs/adr/0089); None when the audit holds none.
+    By LSN and not by identity, as two definitions may share one. `facts`: its
+    transitions, the removal that closed it, or the definition that did with the
+    closing of the version before, and the evidence of it (see
+    gregoreo/query/domain/shard_view.py), in audit order. `deliveries`: each Delivery
+    of its decisions, one receipt per entry, or none in the entry of a delivery to
+    nobody (see `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
     to them, say where each is in audit.log.
     """
 
@@ -116,6 +116,7 @@ class Episode:
     group: Labels
     group_key: str
     opening: TransitionEntry
+    definition: int | None
     # What closed it, its LSN and its cause: one value, both or neither.
     closing: tuple[int, ClosedBy] | None
     facts: tuple[AuditEntry, ...]
@@ -138,7 +139,7 @@ class Episode:
     @property
     def notifications(self) -> list[NotificationName]:
         """The names of its decisions' notifications, in audit order: at least the
-        opening's. A closing and the announcement after it share one LSN."""
+        opening's."""
         return [
             name_of(fact)
             for fact in self.facts
@@ -155,8 +156,8 @@ class EpisodeRecord:
     group: Labels
     key: str
     opening: TransitionEntry
-    # What closed it, its LSN and its cause: one value, so the two are set
-    # and cleared together (a version change reopens it).
+    definition: int | None
+    # What closed it, its LSN and its cause: one value, so the two are set together.
     closing: tuple[int, ClosedBy] | None = None
     facts: list[Held[AuditEntry]] = field(default_factory=list)
     # Each holds its `Delivered`'s entry with one delivery to one receiver
@@ -174,6 +175,7 @@ class EpisodeRecord:
             self.group,
             self.key,
             self.opening,
+            self.definition,
             self.closing,
             tuple(held.entry for held in self.facts),
             tuple(held.position() for held in self.facts),

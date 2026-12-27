@@ -11,10 +11,6 @@ after some data and before other. So:
   before it, and that of the newest sample of the alert's group before it in the log
   (`sample_places`). The check judged that sample and the alert was on, so the picture is red
   until there.
-- **A definition that left the alert on, or opened it**, has a transition of its own, in
-  data time: the definition is placed there, where its version took over. At the fact
-  before it, the version's band and threshold would start a decision too early, over
-  samples that it did not judge.
 - **A quarantine on a sample** has that sample's time (`placed`), and a **delivery** its
   decision's place.
 - **Any other** (a delivery failed or restored, a leader change) is placed at the fact before
@@ -40,22 +36,14 @@ from collections.abc import Callable, Mapping
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Selector
-from gregoreo.query.application.definitions import interpreted
-from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
+from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer, judged_by
 from gregoreo.query.application.fact_text import Row
-from gregoreo.query.application.facts import (
-    DEFINED_CHECK,
-    CheckDefinedRow,
-    FailureObject,
-    InputSample,
-)
+from gregoreo.query.application.facts import FailureObject, InputSample
 
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 SAMPLE_NOTE = "placed in audit order, at the group's last sample before it"
 """The same, when that sample is later than the data-time fact (`sample_places`)."""
-OWN_NOTE = "placed at the data time of its own decision"
-"""The same, of a definition that opened the alert or left it on (`own_decisions`)."""
 _PLACES = {
     "check_quarantined": (
         "placed at its failing sample's data time, or at the data-time fact before it"
@@ -72,16 +60,6 @@ def when(at: int | None, clock: str | None) -> str:
     return f"{iso_time(at)} ({clock} clock)"
 
 
-def own_decisions(evidence: EvidenceAnswer) -> dict[int, int]:
-    """Where each definition that opened the alert or left it on is placed, by its LSN: the
-    data time of its own transition, which is at that LSN too."""
-    return {
-        row["lsn"]: row["at"]
-        for row in evidence["facts"]
-        if row["kind"] == "transition" and row["cause"] == DEFINED_CHECK and row["at"] is not None
-    }
-
-
 def sample_places(
     evidence: EvidenceAnswer, last_sample: Callable[[Selector, int], int | None]
 ) -> Mapping[int, int]:
@@ -89,36 +67,35 @@ def sample_places(
     newest sample before it, where that is later than the data-time fact before it
     (the module docstring's rule). `last_sample` reads the log (series_cache.py).
 
-    The group's series are those that the check matched: by the definition of the version
-    that ran. With that one not recorded, or of other semantics, none is known, and the
-    fact before it is the place."""
+    The group's series are those that the check matched, by the alert's definition. With that
+    one not recorded, or of other semantics, none is known, and the fact before it is the
+    place."""
+    if (definition := judged_by(evidence)) is None:
+        return {}
+    group = Selector(Labels.of(definition["matcher"]), Labels.of(evidence["group"]))
     stopped = [
-        (row["lsn"], row["identity"])
+        row["lsn"]
         for row in evidence["facts"]
         if row["kind"] == "check_quarantined" and row["failure"] is None
     ]
     closed = evidence["closed"]
     if closed is not None and closed["clock"] != "data":
-        stopped.append((closed["lsn"], closed["identity"]))
+        stopped.append(closed["lsn"])
     # Each against the facts alone, not against the places found here: a closing right after a
     # quarantine stands at the same sample, and its title has to say so too.
     facts = placed(evidence, {})
     places: dict[int, int] = {}
-    for lsn, identity in stopped:
-        definition = interpreted(evidence["definitions"][identity]["definition"])
-        if definition is None:
-            continue
-        group = Selector(Labels.of(definition["matcher"]), Labels.of(evidence["group"]))
+    for lsn in stopped:
         at = last_sample(group, lsn)
         if at is not None and at > place_at(lsn, facts, {}):
             places[lsn] = at
     return places
 
 
-def place_notes(evidence: EvidenceAnswer, places: Mapping[int, int]) -> dict[int, str]:
+def place_notes(places: Mapping[int, int]) -> dict[int, str]:
     """What the title of a wall-time fact says of its place, by the fact's LSN, where it is
     not at the data-time fact before it."""
-    return dict.fromkeys(own_decisions(evidence), OWN_NOTE) | dict.fromkeys(places, SAMPLE_NOTE)
+    return dict.fromkeys(places, SAMPLE_NOTE)
 
 
 def placed_title(row: Row, what: str, notes: Mapping[int, str]) -> str:
@@ -165,38 +142,17 @@ def placed(evidence: EvidenceAnswer, places: Mapping[int, int]) -> list[tuple[in
     is a fact after a quarantine placed ahead of it (a leading producer,
     then a re-arm), gregoreo/query/docs/gotchas.md.
     """
-    took_over = own_decisions(evidence)
     last = evidence["opened"]["at"]
     out: list[tuple[int, EpisodeFact]] = []
     for row in evidence["facts"]:
         if row["clock"] == "data" and row["at"] is not None:
             last = row["at"]
-        elif row["lsn"] in took_over:
-            last = took_over[row["lsn"]]
         elif row["lsn"] in places:
             last = places[row["lsn"]]
         elif row["kind"] == "check_quarantined" and row["failure"] is not None:
             last = max(last, row["failure"]["timestamp"])
         out.append((last, row))
     return out
-
-
-def version_changes(
-    evidence: EvidenceAnswer, facts: list[tuple[int, EpisodeFact]]
-) -> list[tuple[int, CheckDefinedRow]]:
-    """Where the version of the open alert changed, each with the definition that says it.
-    The one that opened the alert is none: its version is the alert's first."""
-    held = evidence["opened"]["identity"]
-    found: list[tuple[int, CheckDefinedRow]] = []
-    for t, row in facts:
-        if (
-            row["kind"] == "check_defined"
-            and row["lsn"] > evidence["opened"]["lsn"]
-            and row["identity"] != held
-        ):
-            held = row["identity"]
-            found.append((t, row))
-    return found
 
 
 def place_at(lsn: int, facts: list[tuple[int, EpisodeFact]], places: Mapping[int, int]) -> int:

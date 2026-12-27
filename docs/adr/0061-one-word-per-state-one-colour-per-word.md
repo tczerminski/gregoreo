@@ -14,6 +14,9 @@
 - Amended 2026-12-26 by [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md): a
   check's state "dead" is `removed`, and the causes are `sample`, `defined check`,
   `dropped series` and `removed check`; the text below is amended in place
+- Amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): an alert
+  has one definition, so the definition versions have no hues of their own
 
 ## Context
 
@@ -127,9 +130,6 @@ and one colour has one name. The values are derived by a rule, in OKLCH
   link) share one lightness and one chroma, L 0.76 and C 0.12: the pair
   closest to the six earlier colours (least squares in OKLab) at which all
   six fit in sRGB, each keeping its earlier hue;
-- the definition versions' hues share theirs, L 0.80 and C 0.10, lighter
-  and softer than the semantic ones, so a version band never reads as a
-  state, as information or as a link;
 - a banner's ground and border are tints of its state's hue (its accent:
   a problem's orange, a quarantine's yellow) at a neutral's lightness and
   chroma, every ground at L 0.245 and C 0.03, every border at L 0.40 and

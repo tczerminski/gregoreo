@@ -586,8 +586,7 @@ can't resolve on its own any more (nothing will ever sample that series
 again), and left open it would page forever. Closing it silently is the
 Prometheus pitfall: when a series disappears, its alert resolves as if the
 problem were fixed, and a host that died at 100% CPU looks healthy. So the
-OK carries `cause`: `sample` (a sample moved the alert), `series_dropped`, or
-`check_defined` (a definition announced it; no store does that any more).
+OK carries `cause`: `sample` (a sample moved the alert) or `series_dropped`.
 
 ## At least once: duplicates are normal
 

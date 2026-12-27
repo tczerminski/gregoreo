@@ -66,15 +66,18 @@ class Explorer:
         self._source = source
         self.view = ShardView()
         self._caught_up = False
-        # identity -> definition, of every version there ever was: the audit is never
-        # deleted, so a check that is gone keeps its own. Options were the config beside
+        # A fact's LSN -> its definition, of every one there ever was: the audit is never
+        # deleted, so a check that is gone keeps its own. By the LSN and not by identity:
+        # an identity is a name and 64 bits of a hash, two definitions may share one, and an
+        # alert is explained by the one that judged it (docs/adr/0089). Cost: a definition
+        # that comes back is kept once more. Options were the config beside
         # the audit (a second source, which drifts from what decided), the newest snapshot
         # (what is in force, not what was) or every definition folded (this,
         # docs/adr/0085). Cost: all of them in memory, parsed: 10.7 MB for 10,000 of 243
         # bytes, and of the largest size 171 MB for only 2,000, with 1,300 labels each
         # (tracemalloc). Kept here and not in the view, which folds what happened: no row
         # and no state of a check comes from its definition.
-        self._definitions: dict[str, ParsedDefinition] = {}
+        self._definitions: dict[int, ParsedDefinition] = {}
 
     @property
     def problem(self) -> str | None:
@@ -108,7 +111,7 @@ class Explorer:
         for entry, offset in read.entries:
             self.view.apply(entry, offset)
             if isinstance(entry, CheckDefinedEntry):
-                self._definitions[entry.defined.identity] = definition_in(entry.defined)
+                self._definitions[entry.lsn] = definition_in(entry.defined)
             folded.append((self.view.position, entry))
         self._caught_up = not read.behind
         return folded
@@ -117,19 +120,7 @@ class Explorer:
         """`read`, then `apply`: the whole writes appended since the last read."""
         return self.apply(self.read(max_writes))
 
-    def definition(self, identity: str) -> ParsedDefinition | None:
-        """The definition of the check whose identity is `identity` (name@version),
-        None if the audit read so far holds none. It may be of other semantics:
-        `interpreted` (definitions.py) tells.
-
-        By identity, never by name: the version is the hash of the definition,
-        so a match is the definition that decided, and another version of the
-        same name has no match. But for two definitions with one version, 64
-        bits of the hash: the later one is answered for both (docs/adr/0088).
-        The evidence asks
-        for every identity an episode names (each decision's, and the one a
-        definition moved it to) and keeps the answers in its per-identity
-        `definitions` map, each with its source or a note saying it is not
-        recorded (evidence.py, `_definitions`).
-        """
-        return self._definitions.get(identity)
+    def definition(self, lsn: int) -> ParsedDefinition | None:
+        """The definition in the fact at `lsn`, None if the audit read so far holds none
+        there. It may be of other semantics: `interpreted` (definitions.py) tells."""
+        return self._definitions.get(lsn)

@@ -8,9 +8,7 @@ server draw the same chart:
   the evidence (evidence.py's shape), the newest data time the log
   holds, and the places of the facts in wall time (placing.py).
 - `chart_series(evidence)`: which series, named by the episode's facts,
-  never free-form: the labels of a decision's inputs, else the series a
-  drop's closing names, else the check's matcher within the group (a
-  `Selector`), else none.
+  never free-form: the one that the opening's first input names.
 - `series_window(log, series, start, end)`: that series' samples, read by
   the rule below, as a JSON-ready answer.
 
@@ -34,8 +32,7 @@ server draw the same chart:
     }
 
 (the points, each `[timestamp, value]`, shown one per line). `series` is
-the series charted, null when the facts name none or a group's selection
-is not one series; `points` time-ordered, a value a JSON number
+the series charted; `points` time-ordered, a value a JSON number
 or, for NaN and the infinities, "NaN", "+Inf", "-Inf" (facts.py's rule);
 `beyond_retention` true when the window starts where this series' samples
 were deleted by retention; `note` says why the points are empty or partial,
@@ -88,12 +85,7 @@ from typing import Protocol, TypedDict
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.domain.status_json import number
-from gregoreo.query.application.definitions import (
-    ParsedDefinition,
-    interpreted,
-    why_not_interpreted,
-)
-from gregoreo.query.application.evidence import EvidenceAnswer
+from gregoreo.query.application.evidence import EvidenceAnswer, judged_by
 from gregoreo.query.application.facts import LabelsObject, Number, labels_object
 
 DEFAULT_SPAN_MS = 5 * 60 * 1000
@@ -431,8 +423,7 @@ def chart_window(
     `newest_ms` None (a log that holds no sample yet): the facts alone.
     """
     opened = evidence["opened"]
-    # An opening is a firing, decided by a sample or announced by a definition,
-    # both in data time: a drop only ever closes.
+    # An opening is a firing, decided by a sample, so in data time.
     data_times = [opened["at"]]
     inputs: list[int] = []
     for row in evidence["facts"]:
@@ -457,62 +448,24 @@ def chart_window(
     return start, newest
 
 
-def _stored(evidence: EvidenceAnswer) -> ParsedDefinition | None:
-    """The definition of the identity that opened the episode, None if not recorded."""
-    entry = evidence["definitions"].get(evidence["opened"]["identity"])
-    return None if entry is None else entry["definition"]
-
-
 def _lead(evidence: EvidenceAnswer) -> int:
-    definition = interpreted(_stored(evidence))
+    definition = judged_by(evidence)
     debounce = None if definition is None else definition.get("debounce")
-    if isinstance(debounce, dict) and isinstance(ms := debounce.get("ms"), int):
-        return ms
-    return DEFAULT_SPAN_MS
+    return DEFAULT_SPAN_MS if debounce is None or "samples" in debounce else debounce["ms"]
 
 
-def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int] | None:
-    """The series an episode's chart shows, and the LSN to select it at; None if
-    its facts name none.
+def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int]:
+    """The series an episode's chart shows, and the LSN to select it at: the first input
+    of the opening, at the opening's LSN (`series_selected`: the life that decided).
 
-    In order, a series a fact names before any selection:
-
-    1. the first decision with inputs (the opening's when a sample decided
-       it): its first input's labels, at that decision's LSN;
-    2. a drop's closing: the series it dropped (`drop.series`), at the
-       closing's LSN, the drop's own: that series was alive until it, and
-       exact labels dropped at the LSN name the life just dropped
-       (`series_selected`). Not at the opening's: transitions are per
-       group, so a series that joined an alert already firing wrote none,
-       and may be defined after the opening (at the opening its labels name
-       nothing, or an older life of them). Options were the opening's LSN
-       (what this did: a "no series" note, or another life's samples) or
-       this;
-    3. when the opening identity's definition is recorded and interpreted
-       (definitions.py): its matcher
-       within the group (`Selector`, a check's own selection), at the
-       opening's LSN. One series selected is charted; none or several
-       answer with a note, never a guess.
-
-    A definition-opened episode has no inputs until a sample decides again.
-    Never free-form: a series is what a fact says decided, or what the
-    check's own definition selects for that group. The first input only: a
-    decision has one today; an aggregate's chart per input comes with
-    aggregates. Options were taking the labels the page asks for (any
-    series could be shown as an alert's) or this.
+    Never free-form: a series is what a fact says decided. An alert is opened by a
+    sample and by nothing else (docs/adr/0089), so its opening always names one. The
+    first input only: a decision has one today; an aggregate's chart per input comes
+    with aggregates. Options were taking the labels the page asks for (any series could
+    be shown as an alert's) or this.
     """
-    opening = evidence["opened"]["lsn"]
-    for row in evidence["facts"]:
-        if row["kind"] == "transition" and row["inputs"]:
-            return Selector(Labels.of(row["inputs"][0]["labels"])), row["lsn"]
-    for row in evidence["facts"]:
-        if row["kind"] == "transition" and (drop := row.get("drop")) is not None:
-            return Selector(Labels.of(drop["series"])), row["lsn"]
-    definition = interpreted(_stored(evidence))
-    matcher = None if definition is None else definition.get("matcher")
-    if not isinstance(matcher, Mapping):
-        return None
-    return Selector(Labels.of(matcher), Labels.of(evidence["group"])), opening
+    opened = evidence["opened"]
+    return Selector(Labels.of(opened["inputs"][0]["labels"])), opened["lsn"]
 
 
 def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]:
@@ -539,24 +492,7 @@ def episode_chart(
 ) -> ChartAnswer:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
     newest sample time the log holds, and `places`: `chart_window`; or `window`), its
-    series' points in it; with `series` null and a note when its facts name
-    none."""
+    series' points in it."""
     start, end = window or chart_window(evidence, newest_ms, places)
-    named = chart_series(evidence)
-    if named is None:
-        stored = _stored(evidence)
-        why = None if stored is None else why_not_interpreted(stored)
-        note = (
-            "the episode's facts name no series: no decision has inputs, "
-            f"and {why or "no definition records the check's matcher"}"
-        )
-        return {
-            "series": None,
-            "start": start,
-            "end": end,
-            "points": [],
-            "beyond_retention": False,
-            "note": note,
-        }
-    selector, lsn = named
+    selector, lsn = chart_series(evidence)
     return series_window(log, selector, start, end, as_of_lsn=lsn)

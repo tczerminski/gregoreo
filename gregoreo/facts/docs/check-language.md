@@ -3446,7 +3446,6 @@ Every decision names the kind of event that caused it:
 | `decision` | a decision of another check |
 | `delivery` | a delivery fact or an acknowledgement |
 | `series_dropped` | a series dropped: the end of a key, or an update of an aggregate or a join that lost it |
-| `check_defined` | the check defined; the format keeps it, and no decision has it (Section 6.7) |
 | `removed` | the check removed, or its name given another version: a closing |
 
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
@@ -6707,7 +6706,7 @@ much of the language changes if the answer is different.
 
 - **Now.** A decision's cause is `sample`, `series_dropped` or
   `removed`, and only a sample's decisions are recorded with their
-  event. The format has `check_defined` too, which no decision has any more.
+  event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
 - **The time of a decision** is not open (Sections 5.4 and 5.6), nor is

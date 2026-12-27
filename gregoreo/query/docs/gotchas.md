@@ -15,15 +15,13 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   removal, a drop or a delivery carries wall time. What closed the alert is
   placed at the last sample of the alert's group before it in the log, or at the
   data-time fact before it when that is later: the alert was on until there. A
-  definition that left the alert on is placed at the data time of its own
-  transition: its version's band and threshold start there. A delivery is placed
-  at its decision. A quarantine is placed at its failing sample's time, or at the
+  delivery is placed at its decision. A quarantine is placed at its failing sample's time, or at the
   data-time fact before it when that is later; on no sample, as a closing is.
   Such a mark is drawn with a dashed tick, and its title says
   "placed …" beside its own time and clock; a quarantine's also names its
   failing sample (labels, value, `at <ms>`).
-  A version change made while no sample arrived is then zero data-time wide
-  (drawn 1 px), and so is a quarantine the check's removal ended at once.
+  A quarantine that the check's removal ended at once is then zero data-time
+  wide (drawn 1 px).
 - **A failing sample from another group:** it may come from a producer a
   day behind this episode's. The quarantined segment then starts where
   this episode's last decision was, not a day back (where it was not even
@@ -42,8 +40,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** the page of a closed alert to say the same for as long as it exists.
 - **What happens:** an alert that a definition, a removal or a drop closed ends, in the picture, at
   its group's last sample before that. The audit is kept and the samples are not. Once retention
-  deletes the segment of that sample, the red region, the firing segment, the version's band and its
-  threshold end at the data-time fact before it: for an alert that fired steadily, at its opening.
+  deletes the segment of that sample, the red region, the firing segment and the
+  threshold line end at the data-time fact before it: for an alert that fired steadily, at its opening.
   The mark's title then says "the data-time fact before it" and no longer "the group's last sample
   before it". The facts, their LSNs and their own times stay as they were.
 - **The same holds for a moment** while the series log can't be read: the chart's note says why.
@@ -52,7 +50,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   that nobody can look at.
 - **Two other closings stand at the data-time fact before them,** or at an earlier sample: a series
   of the group that was dropped before the closing is no longer one of its series, so its samples
-  don't count; and where the audit does not hold the definition of the version that was closed, nothing
+  don't count; and where the audit does not hold the alert's definition, nothing
   says which series it matched.
 - **The first page of such an alert is slow:** its place is read by the log's order, one segment up
   to the closing. The answer is kept for the pages after it.
@@ -162,13 +160,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** every diagram to show two samples after its edge, when
   the series has them.
-- **What happens:** it ends where a definition changed the check. Opened under
-  0.9 and lowered to 0.8, then 0.85: the alert goes on, and the opening's
-  diagram ends at the opening. When the change itself closed the alert, the
-  samples between the opening and the change are not drawn either: a removal
-  has no data time.
+- **What happens:** it ends where a definition changed the check, or a removal ended
+  it. The samples between the opening and that fact are not drawn either: the
+  fact has no data time.
 - **Why:** a diagram folds one version's rule. Past the change that rule would
-  tell "0.85 OK ○", a notification that nobody got.
+  tell of a notification that nobody got.
 - **Not seen:** a change while no alert was open leaves no data time. The
   diagram then ends at the first sample where its fold and the audit disagree
   on a notification; until one does, it goes on by the old rule.
@@ -178,9 +174,6 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
     another keeps the alert on, its fold says ○ and the audit does not;
   - a damaged log or audit disagrees with the fold the same way. The page
     can't tell damage from an edit: `verify` does.
-- **Two decisions at one data time:** a definition may open an alert at the time of
-  the sample that closed the one before. A column shows one of them, on an
-  alert's page its own; the other one is on its own alert's page.
 - **Where:** `diagrams` and `Decision` in
   `gregoreo/query/application/marbles.py`.
 
@@ -193,8 +186,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   section says that the series has no retained sample at that time. The
   other decision's diagram is drawn while its sample is there. In a group of
   several series, a closing by another series than the one drawn (the
-  opening's) is not drawn either, and the section says so. Nor is the opening
-  of an alert that a definition opened: no sample did. Its closing by a sample is.
+  opening's) is not drawn either, and the section says so.
 - **Why:** a diagram says which samples made the decision. The nearest sample
   left would be marked as a decision that it did not make.
 - **Known limit:** the phase row is folded again from the samples, by the
@@ -263,8 +255,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   holds the rects, lines and series. Its strokes are
   `vector-effect: non-scaling-stroke`; otherwise a 1.5 px line would be
   4.5 px wide when stretched three times. A pattern stretches too (its 45°
-  stripes lean flat), so whatever is hatched (pending, resolving, a version
-  whose definition was not recorded, the no-samples band) is drawn in the
+  stripes lean flat), so whatever is hatched (pending, resolving,
+  the no-samples band) is drawn in the
   outer SVG, its x and width in %, its tile in user space. A label's
   offset from its dot is in layout units, so it stretches a little with
   the plot.
@@ -414,7 +406,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** tests/test_palette.py holds the rule, not the values:
   shard.css's `:root` equals the Python palette token for token, the
   neutrals are one hue on a rising ramp, and the six semantic hues share
-  one OKLCH lightness and chroma (the version hues theirs). A hex tuned by
+  one OKLCH lightness and chroma. A hex tuned by
   eye fails it, and a new semantic hue starts at L 0.76, C 0.12 at its own
   hue. firing's red is softer than before (C 0.12, was 0.18) for this.
   A colour written in a shard.css rule outside `:root` fails too, a
@@ -676,7 +668,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **What happens:** the explorer lists checks by name. A name is live
   from a definition to its removal; removed and defined again,
   it is the same check, with a gap between its live `periods`; a new
-  version continues its history (and an open alert's episode).
+  version continues its history, but closes an open alert.
 - **Why:** a new version is the same check with a new definition; listing
   each version would list every edit as a removed check.
 - **Where:** `gregoreo/query/domain/shard_view.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
@@ -685,15 +677,13 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** an old alert to be explained by the check as it is defined last, or by
   nothing once the check was edited.
-- **What happens:** an edit makes another identity, with a `CheckDefined` of its own. Each decision
-  is shown beside the definition of the identity that made it, so an alert opened under 0.9 says
+- **What happens:** an edit makes another identity, with a `CheckDefined` of its own. An alert is shown
+  with the definition it opened under, so one opened under 0.9 says
   0.9 after the threshold became 0.8. Under one name the check's page lists every version.
-- **Why:** the version is the hash of the definition, so a match is the rule that decided, and the
-  audit that holds it is never deleted (ADR
-  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
-- **Except:** a version is 64 bits of the hash. If a check that ended is defined again by another
-  definition with the same version, its earlier alerts are shown under the later rule (ADR
-  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).
+- **Why:** the audit holds each definition as a fact and is never deleted (ADR
+  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)). `query` finds it by the LSN of that fact,
+  not by the version: two definitions may share one, as it is 64 bits of a hash, and each alert
+  still has its own rule (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
 - **Where:** `Explorer.definition` in `gregoreo/query/application/explorer.py`,
   `tests/test_definitions_from_the_log.py`.
 
@@ -711,26 +701,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 ### A label with no room is left out of the picture
 
-- **You might expect:** every version's name in the time strip's band, and every version's
-  threshold beside its line in the chart.
-- **What happens:** a version that ran for a moment has a band of a few pixels and no word on it,
-  and a threshold's label is left out where its line is too short for it or it would stand on
-  another label. The band and the line stay, and their titles have the whole words. The `?` of a
-  version whose definition is not recorded is always drawn.
-- **Why:** a label over another one can be read as neither. Moved to where there is room, it would
-  name another version's stretch.
-- **Where:** `beside` in `gregoreo/query/application/chart_text.py`, the version lane in
-  `strips.py`; `tests/test_change_labels.py`.
-
-### An episode a definition opened has no chart
-
-- **You might expect:** every alert's page to chart the series that fired.
-- **What happens:** an alert announced firing by a definition names no sample (no store
-  announces one any more, ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): its
-  `inputs` are empty, and its page has facts and no chart.
-- **Why:** the chart shows the series the facts name, never one guessed
-  from labels. No fact names a series here.
-- **Where:** `gregoreo/query/application/chart.py` (`episode_chart`), ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
+- **You might expect:** every decision on the chart to have its word (`fired`, `closed`) at its dot.
+- **What happens:** a word that would stand on another label, on both sides of its dot, is left
+  out. The dot stays, and its title has the whole words.
+- **Why:** a label over another one can be read as neither.
+- **Where:** `beside` in `gregoreo/query/application/chart_text.py`.
 
 ### `query` folds the whole audit at start
 
@@ -970,7 +945,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### Two facts at one LSN gave a page two equal ids
 
 - **What happens:** a fact row's id was `f-<lsn>`. One record can hold
-  two facts of a check, as of a definition an alert goes on under, so a check page held two `id="f-<lsn>"`: invalid
+  two facts of a check, as of a definition and an alert that went on under it (none does since ADR
+  0089), so a check page held two `id="f-<lsn>"`: invalid
   HTML, and a link to that id reached the first only. The alert page's
   strip, drawn twice (wide and phone), also wrote every hatch's pattern
   id twice.

@@ -316,12 +316,11 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
     and whether anyone was told."""
 
     def _value_text(opened: Opened, threshold: float | None) -> str:
-        """Why it opened: each deciding value against its threshold when recorded, or the
-        definition that no sample had to follow."""
+        """Why it opened: each deciding value against its threshold when recorded."""
         values = [str(sample["value"]) for sample in opened["inputs"]]
         if threshold is not None:
             values = [f"{value} > {threshold_text(threshold)}" for value in values]
-        return "; ".join(values) or "check defined"
+        return "; ".join(values)
 
     rows: list[str] = []
     for alert in alerts:

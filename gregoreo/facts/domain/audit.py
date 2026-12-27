@@ -117,9 +117,8 @@ class DropCause:
 class TransitionEntry:
     """An alert's decision (AlertTransition), and what decided it.
 
-    `sample` for a sample's decision, `drop` for a drop's closing, neither
-    for a definition's announcement: exactly one cause, as the record at `lsn`
-    was one thing.
+    `sample` for a sample's decision, `drop` for a drop's closing: exactly
+    one of them, as the record at `lsn` was one thing.
     """
 
     lsn: int
@@ -183,12 +182,11 @@ class PhaseEntry:
         check_window(
             edge_of(self.from_phase, self.to_phase, self.cause), self.from_phase, self.window
         )
-        # The table refuses CHECK_DEFINED, so the cause is a sample's or a drop's.
         if (self.sample is not None) is not (self.cause is Cause.SAMPLE):
             raise ValueError("a sample is there exactly when a sample decided")
         if (self.drop is not None) is not (self.cause is Cause.SERIES_DROPPED):
             raise ValueError("a drop is there exactly when a drop decided")
-        # Neither gets here (the table and the checks above refuse it); were it
+        # Neither gets here (the checks above refuse it); were it
         # to, it would name no series and be refused all the same.
         cause = (
             self.sample.labels

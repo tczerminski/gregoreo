@@ -18,11 +18,11 @@ from typing import Literal
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
+from gregoreo.query.application.definitions import not_recorded
 from gregoreo.query.application.evidence import (
     BlockedBy,
     CheckAnswer,
     Closed,
-    DefinitionEntry,
     EpisodeDelivery,
     EpisodeFact,
     EvidenceAnswer,
@@ -30,7 +30,7 @@ from gregoreo.query.application.evidence import (
     QuarantinedSince,
 )
 from gregoreo.query.application.fact_text import value_text
-from gregoreo.query.application.facts import CheckDefinedRow, Difference, LabelsObject
+from gregoreo.query.application.facts import Change, CheckDefinedRow, Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
@@ -156,23 +156,21 @@ def episode(answer: EvidenceAnswer) -> str:
     def _field(name: str, value: str) -> str:
         return f"{name:<11} {value}"
 
-    def _definition_text(entry: DefinitionEntry) -> str:
-        # A note alone says why there is no definition; beside one, why it is not
-        # interpreted (evidence.py).
-        definition, note = entry["definition"], entry["note"]
-        said = [] if definition is None else [value_text(definition)]
-        return "  ".join(said if note is None else [*said, note])
-
-    def _under(identity: str) -> str:
-        return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
+    def _definition_text() -> str:
+        entry = answer["definition"]
+        if entry is None:
+            return not_recorded(answer["identity"])
+        # The note says why it is not interpreted (evidence.py).
+        said, note = value_text(entry["definition"]), entry["note"]
+        return said if note is None else f"{said}  {note}"
 
     def _derived(claim: QuarantinedSince | BlockedBy) -> str:
         return f" (derived from the fact at LSN {claim['fact']})"
 
     def _row(row: EpisodeFact) -> str:
         """A fact of an episode as a line of its chronology."""
-        if row["kind"] == "check_defined":
-            return defined_line(row)
+        if row["kind"] == "check_defined" and (change := row["change"]) is not None:
+            return defined_line(row, change)
         if row["kind"] == "check_removed":
             return _step(row, f"check removed {row['identity']}")
         return _fact_line(row)
@@ -192,15 +190,16 @@ def episode(answer: EvidenceAnswer) -> str:
         _field("group key", answer["group_key"]),
         _field("audit", f"read to LSN {answer['lsn']}"),
     ]
-    definitions = answer["definitions"]
-    # Each decision with the definition that made it, right under it.
+    # Each decision with the definition that judged it, right under it.
+    judged = _definition_text()
+    under = _field("", f"under {answer['identity']}: {judged}")
     lines.append(_field("opened", _decision(opened)))
-    lines.append(_under(opened["identity"]))
+    lines.append(under)
     if closed is None:
         lines.append(_field("closed", "not yet"))
     else:
         lines.append(_field("closed", _decision(closed)))
-        lines.append(_under(closed["identity"]))
+        lines.append(under)
     if (held := answer["quarantined_since"]) is not None:
         if held["until"] is None:
             text = f"since LSN {held['failed_lsn']}"
@@ -212,7 +211,7 @@ def episode(answer: EvidenceAnswer) -> str:
         text = f"decisions at LSN {decisions} wait behind the failing delivery"
         lines.append(_field("blocked", text + _derived(blocked)))
     lines.append("definitions")
-    lines += [f"  {identity}  {_definition_text(entry)}" for identity, entry in definitions.items()]
+    lines.append(f"  {answer['identity']}  {judged}")
     lines.append("facts")
     lines += [_row(row) for row in answer["facts"]]
     if answer["deliveries"]:
@@ -245,21 +244,14 @@ def delivery_line(row: EpisodeDelivery) -> str:
     return line
 
 
-def defined_line(row: CheckDefinedRow) -> str:
-    """A definition as a step: rows above it read under the version that ran, rows
-    after it under its own. With what it changed (or which definition is not
-    recorded), `absent` for a key one definition doesn't have."""
+def defined_line(row: CheckDefinedRow, change: Change) -> str:
+    """The definition that closed the alert, with what it changed of the alert's own (or
+    that this one is not recorded), `absent` for a key one definition doesn't have."""
 
     def _side(difference: Difference, side: Literal["before", "after"]) -> str:
         return "absent" if difference["absent"] == side else value_text(difference[side])
 
-    change = row["change"]
-    said = f"check defined {row['identity']}"
-    if row["again"]:
-        said += ", defined again"
-    if change is None:
-        return _step(row, said)
-    line = _step(row, f"{said}, was {change['from']}")
+    line = _step(row, f"check defined {row['identity']}, was {change['from']}")
     moves = [
         f"{d['key']} {_side(d, 'before')} -> {_side(d, 'after')}"
         for d in change["difference"] or ()

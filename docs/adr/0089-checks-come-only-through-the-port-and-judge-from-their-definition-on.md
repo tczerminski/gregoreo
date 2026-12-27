@@ -6,13 +6,18 @@
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
   announces nothing), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition),
+  [0031](0031-audit-log.md) (audit format 7),
   [0040](0040-compacted-segments.md) ("The hot tail": checks do not warm up),
   [0042](0042-local-recovery.md) (a start's checks come from the log, and `verify` takes no config),
-  [0049](0049-decisions-are-facts-in-the-wal.md) (which decisions a replay compares),
+  [0045](0045-query-process-and-explain.md) (an alert is shown with one definition, by the LSN of
+  its fact), [0049](0049-decisions-are-facts-in-the-wal.md) (which decisions a replay compares),
   [0056](0056-evaluation-semantics-number.md) (what a bump does to an open alert),
+  [0061](0061-one-word-per-state-one-colour-per-word.md) (versions have no hues),
+  [0067](0067-facts-form-a-causal-dag.md) (no announcement, so no cause of one),
   [0069](0069-dead-code-is-a-gate.md) (what `subscribe` is kept for),
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) ("An announcement's cause is
-  the definition")
+  the definition"), [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) (alerts of
+  two definitions with one version are told apart)
 - Builds on: [0085](0085-a-checks-definition-is-a-fact.md) (a definition is a fact, whole),
   [0087](0087-a-bundle-of-reported-facts-is-one-record.md),
   [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) (a client reports definitions
@@ -52,7 +57,8 @@ decision is made by the first sample written after the definition, and is an ord
 sample: in its record, with the cause `sample`.
 
 **A definition decides one thing:** the closing of the version it replaces, if there is one. Nothing is
-announced. So no store makes a `Cause.CHECK_DEFINED` any more.
+announced, so a definition is no cause of an alert: a decision's cause is `sample` or
+`series_dropped`, and nothing else.
 
 One rule holds for every definition, whether a start wrote it or a client reported it, as a replay
 cannot tell the two apart.
@@ -68,6 +74,33 @@ cannot tell the two apart.
 
 The last row is the price. An edit of a check with a long debounce, while its alert is open, tells the
 receiver "closed" and is silent until the debounce has passed again.
+
+### An alert has one definition, and is shown with it
+
+An alert opens at a sample, judged by the definition in force there, and a definition of another
+version closes it. So one definition decided all of it. `query` keeps each definition by the LSN of
+its `CheckDefined`, and an episode the LSN of the one it opened under. Its page, its answer
+(`definition`, one object) and `explain` show that one.
+
+| Option | For | Against |
+|---|---|---|
+| definitions by identity, as they were | no LSN to keep | a version is 64 bits of a hash. When a check that ended is defined again by other bytes of the same version, its earlier alerts stand under the later rule |
+| a map of every definition that a decision names | an alert may go on under another version | none does any more, so the map has one entry |
+| one, by its LSN (chosen) | an alert is never shown under a rule that did not decide it | two lives with the same bytes are held twice |
+
+What drew several versions inside one alert is gone from the pages: the lane of versions in the time
+strip, a threshold line for each version, the names of the changes. A redefinition is seen as what
+it is: the end of one alert, closed by `defined check`, and perhaps another alert after it.
+
+An alert whose definition the audit does not hold is shown with none, and the page says so. A definition counts as *defined again* only when its bytes are the same.
+
+### The formats lose the cause
+
+Audit format 7 and snapshot version 11 have no `check_defined` as a cause of an alert. It had the code 1. That
+code is refused as any unknown one and is never given to another cause, so no reader can take an old
+announcement for something else. The option was to keep a cause that nothing makes: every reader
+would have to say what it means, and no test with a real log could reach it. A log of an older format
+is refused by its number (ADR 0042).
 
 ### The options
 
@@ -208,4 +241,6 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
   ([gotchas](../../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
 - A series with no new sample opens nothing for a new check, however far over the threshold it stands.
 - A start with a new check reads the log no more than one with none.
-- The formats keep `check_defined` as a cause. Its removal is a change of formats of its own.
+- An alert's page and answer show one definition, also when two of one version were in force one after
+  the other. An alert that a definition closed does not say on its strip which version came next. Its
+  timeline does, in the definition's row.

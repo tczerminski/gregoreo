@@ -277,7 +277,7 @@ is there once, and each was decided at an LSN of 0 or more, before the snapshot'
 
 ## The definitions in force, in a snapshot
 
-The last section of version 10 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
+The last section, since version 10 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
 [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
 [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). It alone says
 which checks run at the snapshot's LSN. Little endian:

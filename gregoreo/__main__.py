@@ -73,9 +73,8 @@ the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
 at `--opened`; GROUP is the key the listing shows or the group's labels
 (`host=a,job=api`, `{host="a"}`). `--json` prints the answer the query API serves (the check,
-or the episode's evidence) instead of text. The answer's `definitions` map
-has an entry per identity its decisions name: the definition the audit
-holds, else a note saying it is not recorded. Exit codes:
+or the episode's evidence) instead of text. An episode's evidence
+has the one definition that judged it, null when the audit holds none. Exit codes:
 - 0, and the answer on stdout.
 - 1 for a check no fact names, or a group or opening LSN with no episode,
   or an audit with no facts yet (no audit.log at all, or only its header):
@@ -424,7 +423,7 @@ def main(
                 # and its watch says what is overdue. All are asked at each render
                 # (after `live` is bound: no render runs before a stream follows it).
                 renderers = page_renderers(
-                    lambda identity: live.definition(identity),
+                    lambda lsn: live.definition(lsn),
                     lambda: live.newest(),
                     lambda: live.overdue,
                 )

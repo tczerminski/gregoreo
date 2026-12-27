@@ -442,9 +442,10 @@ until a start that owes nothing.
 
 There is no `ConfigApplied` (ADR
 [0026](0026-config-from-the-repo-identity-and-config-applied.md)). What the text above says of it
-holds for the two facts in its place. The value `config` of `Cause` is `check_defined`. The trigger
-of an announcement, once it is an entry, is the `CheckDefined`, and that of a closing the
-`CheckDefined` or the `CheckRemoved`. Neither is an entry yet: they stay derived at the LSN of that
+holds for the two facts in its place. No definition announces an alert (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), so `Cause` has
+no value for one. The trigger of a closing, once it is an entry, is the `CheckDefined` or the
+`CheckRemoved`. It is no entry yet: it stays derived at the LSN of that
 fact, so a role that requires a decision would find a definition or a removal there.
 
 ## Amended 2026-12-27: a second signature of one fact

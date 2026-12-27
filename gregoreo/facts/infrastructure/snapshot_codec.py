@@ -87,7 +87,8 @@ from gregoreo.facts.infrastructure.wire import (
 # LSN, and what is owed in the order of sending (docs/adr/0082), 8 since the
 # definitions section (docs/adr/0085), 9 since that section says alone which checks are in
 # force, by name, and no config is here (docs/adr/0086), 10 since a definition says which
-# one it replaced and NEWEST_END is here (docs/adr/0087). 5 and 6
+# one it replaced and NEWEST_END is here (docs/adr/0087), 11 since no decision has a
+# definition for its cause: CAUSE 1 is gone (docs/adr/0089). 5 and 6
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
 # included: an older snapshot is then refused by its number, plainly.
@@ -101,7 +102,7 @@ from gregoreo.facts.infrastructure.wire import (
 # second number for one job. No reader of an older version is kept (no
 # legacy formats, the project's rule); nothing is deployed, so no log with
 # one is meant to exist.
-_VERSION = 10
+_VERSION = 11
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _COUNT = struct.Struct("<I")
 _FLAG = struct.Struct("<B")
@@ -129,9 +130,9 @@ _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
 # FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
 # LABELS; for a check closing just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
-# Decisions of CHECK_DEFINED (an announcement) and SERIES_DROPPED (a closing by a
-# drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
-# encoding, as SeriesState's optional fields are.
+# A decision of SERIES_DROPPED (a closing by a drop, docs/adr/0030) carries no
+# value: HAS_VALUE 0 and VALUE 0.0, one encoding, as SeriesState's optional
+# fields are.
 _ALERT = struct.Struct("<BBBqQQBd")
 # PROBLEMS: COUNT, then per open problem, ascending by LSN: LSN u64 (of the
 # fact that opened it) | RTYPE u8 | LENGTH u32, then the fact's payload as

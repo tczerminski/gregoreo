@@ -84,12 +84,7 @@ def transitions(check: CheckAnswer, episodes: list[EpisodeSummary] | None = None
     episode's opening, and its closing by a sample or a drop (one by a
     definition or a removal is no transition); for a whole check, also its own transitions outside
     any episode. What a column's title counts: a column of one state may
-    hide a hundred flaps, and the count says so.
-
-    What it misses: a version change's FIRING announced again at the
-    definition's LSN is held inside the episode it continues, which the answer
-    summarises by its two ends only.
-    """
+    hide a hundred flaps, and the count says so."""
     rows = check["episodes"] if episodes is None else episodes
     found = [e["opened"]["lsn"] for e in rows]
     found += [

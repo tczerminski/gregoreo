@@ -40,7 +40,6 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
-from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.infrastructure.decision_codec import from_code
 from gregoreo.facts.infrastructure.event_log import CODE_REASON, REASON_CODE
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -158,11 +157,11 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     cause = from_code(CODE_CAUSE, cause_code)
     sample = drop = None
     if cause is Cause.SAMPLE:
-        labels, pos = decode_labels(body, pos)
+        series, pos = decode_labels(body, pos)
         (value,) = _unpack(_VALUE, pos)
         pos += _VALUE.size
-        sample = DecidingSample(labels, value)
-    elif cause is Cause.SERIES_DROPPED:
+        sample = DecidingSample(series, value)
+    else:
         (reason,) = _unpack(_REASON, pos)
         note, pos = decode_str(body, pos + _REASON.size)
         series, pos = decode_labels(body, pos)
@@ -173,9 +172,7 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         lsn,
         check,
         version,
-        # The body holds the series once, in its cause; a CHECK_DEFINED cause has
-        # none, and PhaseEntry refuses it (no table row) whatever is here.
-        sample.labels if sample else drop.series if drop else Labels(()),
+        series,  # the body holds it once, in its cause
         from_code(CODE_PHASE, frm),
         from_code(CODE_PHASE, to),
         timestamp,

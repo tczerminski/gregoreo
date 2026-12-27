@@ -92,16 +92,21 @@ def summary(check: CheckAnswer) -> str:
     last; nothing when that one is not recorded or not interpreted
     (definitions.py): another version's rule is not what the check watches.
 
-    A removed check ran last what its removal names, or its newest definition. The last
-    identity named is not it: a definition that comes back (0.9, then 0.8, then 0.9) keeps
-    its first place."""
+    A removed check ran last what its removal names, or its newest definition. Of several
+    with that identity, the one whose fact is the newest. The last of the list is not it: a
+    definition that comes back (0.9, then 0.8, then 0.9) keeps its first place."""
     ended = (
         row["identity"]
         for row in reversed(check["facts"])
         if row["kind"] in ("check_defined", "check_removed")
     )
     ran = check["live_identity"] or next(ended, None)
-    definition = interpreted(None if ran is None else check["definitions"][ran]["definition"])
+    known = [
+        (entry["lsn"], entry["definition"])
+        for entry in check["definitions"]
+        if entry["identity"] == ran and entry["lsn"] is not None
+    ]
+    definition = interpreted(max(known, key=lambda one: one[0])[1] if known else None)
     if definition is None:
         return ""
     selector = series_text(Labels.of(definition["matcher"]))
@@ -167,11 +172,12 @@ def check_page(
         """Each definition, collapsed: its identity on the line that opens it (the
         version cut, whole in the title), the JSON inside."""
         items: list[str] = []
-        for identity, entry in check["definitions"].items():
+        for entry in check["definitions"]:
+            identity = entry["identity"]
             items.append(
-                f'<li><details><summary title="{esc(identity_title(identity, entry))}">'
-                f"{icon('settings')}"
-                f"{esc(screen_text(identity))}</summary>{definition_html(entry)}</details></li>"
+                f'<li><details><summary title="{esc(identity_title(identity, entry["source"]))}">'
+                f"{icon('settings')}{esc(screen_text(identity))}</summary>"
+                f"{definition_html(entry['definition'], entry['note'])}</details></li>"
             )
         return (
             f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
@@ -230,8 +236,7 @@ def check_page(
     def _flapping(episodes: list[EpisodeSummary]) -> str:
         """`×N / 10 min` when the series opened FLAP_MIN or more episodes in the ten
         minutes of data time up to its last opening; an empty cell otherwise. Data
-        time: openings are decided by samples (a definition's announcement carries
-        one too), and a backfill's ten minutes are its samples' own."""
+        time: openings are decided by samples, and a backfill's ten minutes are its samples' own."""
         opened = [e["opened"]["at"] for e in episodes if e["opened"]["clock"] == "data"]
         recent = [t for t in opened if t >= max(opened, default=0) - FLAP_WINDOW]
         # The cell is there either way: the row's columns stay aligned.

@@ -49,8 +49,11 @@ class CheckLives:
     class Record:
         """A check while it is folded."""
 
-        # A dict as an ordered set: first named first.
-        identities: dict[str, None] = field(default_factory=dict)
+        # identity -> its definitions, each by its bytes with the LSN of its newest fact; both
+        # in the order they first came. By the bytes, because two definitions may share an
+        # identity (its version is 64 bits of a hash). None for an identity that only a fact
+        # defining nothing named.
+        identities: dict[str, dict[bytes, int]] = field(default_factory=dict)
         periods: list[tuple[int, int | None]] = field(default_factory=list)
         facts: list[Held[AuditEntry]] = field(default_factory=list)
         # The definition of the version that runs. None when none does: that of another life
@@ -59,11 +62,11 @@ class CheckLives:
 
     @dataclass(frozen=True, slots=True)
     class Before:
-        """What there was before a definition: `identity`, the version that ran until it
-        (None: the check was not live), and `again`, whether a removed check gets a definition
-        it had before. An edit that is undone is a change, not a check defined again."""
+        """What there was before a definition: `replaced`, the one that ran until it (None:
+        the check was not live), and `again`, whether a removed check gets a definition it had
+        before, byte for byte. An edit that is undone is a change, not a check defined again."""
 
-        identity: str | None
+        replaced: CheckDefinedEntry | None
         again: bool
 
     def __init__(self) -> None:
@@ -79,7 +82,7 @@ class CheckLives:
         """The record of the check that `identity` is a version of, made when no fact has
         named it before."""
         check = self._checks.setdefault(check_name(identity), CheckLives.Record())
-        check.identities.setdefault(identity)
+        check.identities.setdefault(identity, {})
         return check
 
     def defined(self, held: Held[CheckDefinedEntry]) -> None:
@@ -88,12 +91,15 @@ class CheckLives:
         entry = held.entry
         name, identity = entry.defined.check, entry.defined.identity
         self._said_at = entry.lsn
-        running, known = self._live.get(name), self._checks.get(name)
-        again = running is None and known is not None and identity in known.identities
+        running = self._live.get(name)
         check = self.named(identity)
         if running == identity:
             return
-        self._before[entry.lsn] = CheckLives.Before(running, again)
+        definitions = check.identities[identity]
+        again = running is None and entry.defined.definition in definitions
+        definitions[entry.defined.definition] = entry.lsn
+        replaced = None if check.definition is None else check.definition.entry
+        self._before[entry.lsn] = CheckLives.Before(replaced, again)
         if running is None:
             check.periods.append((entry.lsn, None))
         self._live[name] = identity
@@ -126,6 +132,15 @@ class CheckLives:
 
     def record(self, name: str) -> Record | None:
         return self._checks.get(name)
+
+    def definitions(self, name: str) -> list[tuple[str, int | None]]:
+        """Each definition of the check `name`, which a fact named: its identity and the LSN of
+        its newest fact. An identity that no fact defined has one, with no LSN."""
+        return [
+            (identity, lsn)
+            for identity, definitions in self._checks[name].identities.items()
+            for lsn in definitions.values() or (None,)
+        ]
 
     def summaries(self, quarantined: Callable[[str], bool]) -> dict[str, CheckSummary]:
         """Every check a fact named, by name; `quarantined` says whether an identity is."""

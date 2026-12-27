@@ -303,8 +303,9 @@ Amended 2026-12-26: there is no `ConfigApplied` (ADR
 last fact in the retained log that ended the identity: its `CheckRemoved`, or a `CheckDefined` of
 another version of its name. Both are dispatched, so a sample's comparison ends at them as at any
 other entry. On the way back from a quarantine the first restart writes the removal, which closes the
-alerts, and the second a definition, which announces those that fire. A definition's announcements
-are still no entries.
+alerts, and the second a definition. (Until 2026-12-27 a definition also announced the alerts that
+fired. None does now, ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md).)
 
 ## Amended 2026-12-27: a life is compared from its beginning
 

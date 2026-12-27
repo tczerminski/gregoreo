@@ -410,9 +410,7 @@ earlier fact makes somebody define a check. One that takes the place of another 
 audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
 *change of a check* it made. It begins the *life* of a check, and closes the alerts of the version
-before, if there was one; it decides nothing else. (`Cause.CHECK_DEFINED`, stored as `check_defined`
-and `defined check` on the pages, is the cause of an alert that a definition announced: no store
-makes one any more.) Not the same as in force: see *definition in force*. `ingest`
+before, if there was one (*closed by* `defined check`); it decides nothing else, and opens no alert. Not the same as in force: see *definition in force*. `ingest`
 writes one at a start for each configured check whose definition is not in force.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 `ingest/domain/defined_checks.py`,
@@ -942,9 +940,8 @@ alert. At most one fact is *in force* for an entity. Not the `subject` of an ope
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop`, `defined` or `removed`), addressed by (check,
-`group_key`, opening LSN). A definition of another version while it is open
-continues it, if the new version announces firing at that definition's LSN; no store does any more, so
-it closes it.
+`group_key`, opening LSN). It has one definition, the one in force where it opened, kept by the LSN of
+its *check defined* (`Episode.definition`): a definition of another version closes it.
 `group_key` is the first 16 hex digits of the sha256 of the group's labels. It
 carries its `opening`, the firing that opened it, from the moment it is made.
 → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -953,7 +950,7 @@ carries its `opening`, the firing that opened it, from the moment it is made.
 its episode's facts in audit order (`#episode-timeline`), each row with
 its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>-<index>`, the
 Fact id), beside the
-definitions of the versions the episode ran under. What the shard
+definition the episode opened under. What the shard
 timeline is to the status page, this is to one episode. Headed "timeline"
 on the alert page, where "episode" says nothing the page does not. →
 `query/application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -986,7 +983,7 @@ same. Bumped too if `check_of` is to refuse a definition it accepted
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
 `inputs`), every fact joined to it with its *relation* and position, its
-deliveries, the `definitions` of every identity it names, and its
+deliveries, the `definition` it opened under, with the LSN of its fact, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
 operator's facts must read as. Typed as `EvidenceAnswer`, a `TypedDict`
@@ -1662,8 +1659,7 @@ each one Python draws with is in `svg_parts.py` too, name for name (`TEXT`
 is `--text`), and `--link` and the banners' tints are the stylesheet's
 alone.
 Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
-semantic hues one lightness and one chroma, the definition versions' hues
-(`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
+semantic hues one lightness and one chroma, a banner's ground and border tints of its
 state's hue at a neutral's lightness; every pair used meets WCAG AA, and
 no colour is written in the stylesheet outside `:root`. A state is
 filled where settled, hatched where on its way, a muted outline where past.
@@ -2291,7 +2287,7 @@ elsewhere today `Cause`, `closed_by`, the answers' string
 closed list of them in one table, which sits on its state machine's
 transition rows; a fact carries exactly one tag, and the tag fixes the
 count, and whether the first role is a *trigger*. The `Cause` enum
-(`Cause.SAMPLE`, `Cause.CHECK_DEFINED`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
+(`Cause.SAMPLE`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
 signature tags, under their kept code names; the answers' string
 `cause` key carries the tag until those answers next change, when it
 becomes `cause.signature`. The page reads "closed by <signature>" from
@@ -2481,8 +2477,7 @@ lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
 
 **Time strip (`strips.episode_strip`).** An episode's lanes
-under its chart, on the chart's data-time axis: versions (neutral hues,
-hatched when the definition is not recorded), state (ok green, firing red,
+under its chart, on the chart's data-time axis: state (ok green, firing red,
 quarantined yellow; pending and resolving hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
 tick). No legend: each segment and each event icon is an image of its own

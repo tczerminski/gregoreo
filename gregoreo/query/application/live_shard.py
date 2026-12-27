@@ -555,10 +555,10 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> ParsedDefinition | None:
-        """An identity's definition from the audit, None when not recorded. For the
+    def definition(self, lsn: int) -> ParsedDefinition | None:
+        """The definition in the fact at `lsn`, None when not recorded. For the
         renderers, as `overdue` is: they run while the lock is held, so it takes none."""
-        return self._explorer.definition(identity)
+        return self._explorer.definition(lsn)
 
     def check(self, name: str) -> CheckAnswer | None:
         with self._lock:

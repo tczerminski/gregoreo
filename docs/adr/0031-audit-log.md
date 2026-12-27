@@ -17,7 +17,10 @@
   format 4, with the time a check was removed;
   amended 2026-12-26: format 5, without the applied config;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): format 6, with what
-  a definition replaced
+  a definition replaced;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): format 7,
+  without the cause `check_defined`
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -439,3 +442,12 @@ The entry of a definition (kind 14) says which definition it replaced, by its LS
 [0087](0087-a-bundle-of-reported-facts-is-one-record.md)). A definition is an entry of its own, so
 the reference is enough, with no copy of what it cites. An audit of format 5 is refused by its
 number: it has lost what its definitions replaced, and nobody may read that as "replaced nothing".
+
+## Amended 2026-12-27: format 7, without the cause of an announcement
+
+A definition announces no alert (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), so the cause
+`check_defined` is gone from the entry of an alert's transition. Its code, 1, is refused as unknown and is
+never given to another cause. At the LSN of a definition stand its `CheckDefinedEntry` and at most one
+`CheckRemovedEntry`, of the version that it ended; an alert's transition there is refused. An audit of
+format 6 is refused by its number.

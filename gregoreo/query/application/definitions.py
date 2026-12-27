@@ -44,6 +44,11 @@ def definition_in(defined: CheckDefined) -> ParsedDefinition:
     return check_of(defined.definition).definition()
 
 
+def not_recorded(identity: str) -> str:
+    """What a reader is told in the place of a definition that no fact holds."""
+    return f"definition not recorded: the audit holds none for {identity}"
+
+
 def why_not_interpreted(definition: ParsedDefinition) -> str | None:
     """Why the definition is shown and not interpreted, in words; None when it is interpreted."""
     if not isinstance(definition, OtherSemantics):

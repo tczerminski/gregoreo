@@ -3,7 +3,7 @@ answering "why did it happen, and who knows?" (docs/adr/0045, the status
 board). Its state as badges, its cards (alert_cards.py), a chart fitted to
 the episode (`fitted`) in a wide and a phone layout, its time strip, the
 series phase machine around each edge as a marble diagram (marbles.py), and its
-episode timeline beside its versions' definitions.
+episode timeline beside its definition.
 
 Why a module of its own, apart from pages.py's check page: the two pages
 share only their parts (page_parts.py, alert_cards.py), and together they
@@ -18,15 +18,14 @@ from collections.abc import Collection, Mapping, Sequence
 from gregoreo.query.application.alert_cards import (
     episode_badges,
     episode_timeline,
+    judged,
     opening_threshold,
     status,
-    versions,
     who_knows,
     why,
 )
 from gregoreo.query.application.chart import ChartAnswer, Point
-from gregoreo.query.application.definitions import interpreted
-from gregoreo.query.application.evidence import EvidenceAnswer
+from gregoreo.query.application.evidence import EvidenceAnswer, judged_by
 from gregoreo.query.application.fact_text import title, words
 from gregoreo.query.application.fragments import stream_url
 from gregoreo.query.application.marbles import Decision, diagrams
@@ -43,8 +42,8 @@ from gregoreo.query.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.query.application.placing import place_at, placed, version_changes
-from gregoreo.query.application.strips import episode_strip, version_spans
+from gregoreo.query.application.placing import place_at, placed
+from gregoreo.query.application.strips import episode_strip
 from gregoreo.query.application.svg import chart_svg, defs, esc
 
 CHART_WIDTH = 800
@@ -133,17 +132,10 @@ def episode_page(
     goes stale without a word). A closed episode's facts are all in: its
     page opens no stream."""
 
-    def _changed_inside() -> bool:
-        """Whether a definition changed the episode's version inside [start, end): the
-        only case its strip draws a version lane. Two definitions known is not
-        enough (one may be the identity before the window)."""
-        return any(start <= t < end for t, _ in version_changes(evidence, facts))
-
     def _strips() -> str:
         """The time strip under each layout of the chart, on its plot's edges: the
         wide one under the wide chart, the phone's (its text 11 px on a phone)
         under the phone's."""
-        versions = _changed_inside()
         # The hatches once, in an SVG of their own that both layouts use: each
         # strip writing its own gave the page every hatch's id twice, and one
         # layout's is `display: none`, where a browser may not resolve a pattern.
@@ -153,7 +145,6 @@ def episode_page(
                 start,
                 end,
                 w,
-                versions=versions,
                 ident=ident,
                 hatches=False,
                 places=places,
@@ -211,16 +202,16 @@ def episode_page(
         dict[int, str],
         tuple[int, int],
     ]:
-        """The chart's threshold lines (per version band, when its definition
-        is recorded and interpreted), its decision dots (inputs with a finite value) and, by
+        """The chart's threshold line (when the definition is recorded and
+        interpreted), its decision dots (inputs with a finite value) and, by
         each dot's time, what the readout's label says of its decision."""
+        since, closed = evidence["opened"]["at"], evidence["closed"]
+        until = end if closed is None else place_at(closed["lsn"], facts, places)
         thresholds: list[tuple[int, int, float, str]] = []
-        for band in version_spans(evidence, facts, end, places):
-            entry = evidence["definitions"].get(band.kind)
-            definition = interpreted(None if entry is None else entry["definition"])
-            if definition is not None:
-                value = definition["threshold"]
-                thresholds.append((band.start, band.end, value, f"{band.kind}: threshold {value}"))
+        if (definition := judged_by(evidence)) is not None:
+            value = definition["threshold"]
+            said = f"{evidence['identity']}: threshold {value}"
+            thresholds.append((since, until, value, said))
         decided = [
             (s, row)
             for _, row in facts
@@ -238,9 +229,7 @@ def episode_page(
             s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
             for s, row in decided
         }
-        closed = evidence["closed"]
-        until = end if closed is None else place_at(closed["lsn"], facts, places)
-        return thresholds, markers, readouts, (evidence["opened"]["at"], until)
+        return thresholds, markers, readouts, (since, until)
 
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     # The path is the heading: status, the check, the group, then the h1,
@@ -307,7 +296,7 @@ def episode_page(
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
         f"{diagrams(evidence, [*lead, *chart['points']], decisions, unsent)}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
-        f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
+        f'<div class="column">{judged(evidence)}</div></div></main>{listener}'
     )
     # `stream is not None` again: `live` implies it, but mypy does not carry
     # a narrowing through a boolean variable.

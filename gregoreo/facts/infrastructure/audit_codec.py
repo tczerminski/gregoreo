@@ -85,9 +85,10 @@ from gregoreo.facts.infrastructure.wire import (
 # 4: a removed check's entry begins with its time (kind 1, docs/adr/0086).
 # 5: no entry lists the checks in force (kind 2 is gone, docs/adr/0086).
 # 6: a definition's entry says which one it replaced (kind 14, docs/adr/0087).
+# 7: no transition has a definition for its cause (code 1 is gone, docs/adr/0089).
 # Bumped with any change a reader of the previous one would misread;
 # no reader of an older number is kept (docs/adr/0042).
-AUDIT_FORMAT_VERSION = 6
+AUDIT_FORMAT_VERSION = 7
 
 
 class AuditKind(IntEnum):
@@ -273,7 +274,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             (value,) = _unpack(_VALUE, body, pos)
             pos += _VALUE.size
             sample = DecidingSample(labels, value)
-        elif cause is Cause.SERIES_DROPPED:
+        else:
             (code,) = _unpack(_REASON, body, pos)
             if code not in CODE_REASON:
                 raise WALCorrupted(f"unknown drop reason {code} in audit entry")

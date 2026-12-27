@@ -37,8 +37,8 @@ from gregoreo.query.application.strips import history_spans
 from gregoreo.query.domain.episodes import group_key
 from gregoreo.query.domain.shard_view import ShardView
 
-type Definition = Callable[[str], ParsedDefinition | None]
-"""An identity's definition, None when not recorded (Explorer.definition)."""
+type Definition = Callable[[int], ParsedDefinition | None]
+"""The definition in the fact at an LSN, None when not recorded (Explorer.definition)."""
 
 type OwedCase = Literal["failed", "waiting", "overdue"]
 """What the page says of the notifications owed (`board_model` decides it)."""
@@ -91,8 +91,8 @@ class BoardModel(TypedDict):
     checks: list[CheckRow]
 
 
-def unknown(_identity: str) -> None:
-    """No definition recorded for any identity."""
+def unknown(_lsn: int) -> None:
+    """No definition recorded at any LSN."""
 
 
 def threshold_of(definition: ParsedDefinition | None) -> float | None:
@@ -108,8 +108,8 @@ def board_alerts(
     view: ShardView, answer: ShardAnswer, definition: Definition, *, waiting: bool
 ) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: the
-    threshold of the version it was opened under, which judged the value beside
-    it (None when not recorded; the check may have another since), whether it was
+    threshold of its definition, which judged the value beside it (None when not
+    recorded; the check may have another definition since), whether it was
     sent (`ShardView.unsent` has none of its decisions, the rule
     every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
@@ -133,10 +133,11 @@ def board_alerts(
     for alert, episode in zip(answer["open_alerts"], view.open_alerts(), strict=True):
         sent = not view.unsent(episode)
         owed = waiting and bool(view.owed_decisions(episode))
+        judged_by = None if episode.definition is None else definition(episode.definition)
         out.append(
             {
                 **alert,
-                "threshold": threshold_of(definition(alert["opened"]["identity"])),
+                "threshold": threshold_of(judged_by),
                 "sent": sent,
                 "told": "sent" if sent else "owed" if owed else "not sent",
                 "quarantined": quarantined_since(episode) is not None,
