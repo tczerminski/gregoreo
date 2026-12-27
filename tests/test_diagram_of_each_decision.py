@@ -54,46 +54,50 @@ def _run(
 
 
 # The runs, then of the first alert the rule and the opening's columns, and of the second one the
-# rule and the resolving's. The first opens at the second sample and the definition closes it. The
+# rule, and the columns of the opening and of the resolving. The first opens at the second sample and the definition closes it. The
 # second opens at the first sample that is above the new threshold, and a sample closes it.
-type Alerts = tuple[Run, Run, tuple[str, str], tuple[str, str]]
+type Alerts = tuple[Run, Run, tuple[str, str], tuple[str, str, str]]
 OPENS = "0.1 OK . | 0.95 FIRE ●"
 TWO: dict[str, Alerts] = {
     "raised, closed below both": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.9), [0.96, 0.1]),
         ("threshold 0.8", OPENS),
-        ("threshold 0.9", "0.96 FIRE ● | 0.1 OK ○"),
+        ("threshold 0.9", "0.96 FIRE ● | 0.1 OK ○", "0.96 FIRE ● | 0.1 OK ○"),
     ),
     "raised, closed between the two": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.9), [0.96, 0.85]),
         ("threshold 0.8", OPENS),
-        ("threshold 0.9", "0.96 FIRE ● | 0.85 OK ○"),
+        ("threshold 0.9", "0.96 FIRE ● | 0.85 OK ○", "0.96 FIRE ● | 0.85 OK ○"),
     ),
     "raised, and one between the two first": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.9), [0.85, 0.96, 0.85]),
         ("threshold 0.8", OPENS),
-        ("threshold 0.9", "0.96 FIRE ● | 0.85 OK ○"),
+        ("threshold 0.9", "0.85 OK . | 0.96 FIRE ● | 0.85 OK ○", "0.96 FIRE ● | 0.85 OK ○"),
     ),
     "lowered, on between the two, closed below both": (
         (partial(_hot, 0.9), [0.1, 0.95]),
         (partial(_hot, 0.8), [0.85, 0.7]),
         ("threshold 0.9", OPENS),
-        ("threshold 0.8", "0.85 FIRE ● | 0.7 OK ○"),
+        ("threshold 0.8", "0.85 FIRE ● | 0.7 OK ○", "0.85 FIRE ● | 0.7 OK ○"),
     ),
     "a wait to resolve added": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.8, Samples(2)), [0.96, 0.1, 0.2]),
         ("threshold 0.8", OPENS),
-        ("threshold 0.8, resolve_debounce 2", "0.96 FIRE ● | 0.1 RESOLV . | 0.2 OK ○"),
+        (
+            "threshold 0.8, resolve_debounce 2",
+            "0.96 FIRE ● | 0.1 RESOLV . | 0.2 OK ○",
+            "0.96 FIRE ● | 0.1 RESOLV . | 0.2 OK ○",
+        ),
     ),
     "a wait to resolve taken away": (
         (partial(_hot, 0.8, Samples(2)), [0.1, 0.95]),
         (partial(_hot, 0.8), [0.96, 0.1]),
         ("threshold 0.8, resolve_debounce 2", OPENS),
-        ("threshold 0.8", "0.96 FIRE ● | 0.1 OK ○"),
+        ("threshold 0.8", "0.96 FIRE ● | 0.1 OK ○", "0.96 FIRE ● | 0.1 OK ○"),
     ),
 }
 
@@ -102,7 +106,7 @@ TWO: dict[str, Alerts] = {
 def test_the_diagrams_of_an_alert_are_drawn_by_the_rule_that_opened_it(
     tmp_path: Path, story: str
 ) -> None:
-    before, after, (old, opening), (new, resolving) = TWO[story]
+    before, after, (old, opening), (new, opens, resolving) = TWO[story]
     _run(tmp_path / "data", *(([check], values) for check, values in (before, after)))
     (first, one), (second, two) = alerts_of(tmp_path / "data")
     assert (one["identity"], one["closed"]["cause"]) == (before[0]().identity, "defined check")
@@ -121,6 +125,7 @@ def test_the_diagrams_of_an_alert_are_drawn_by_the_rule_that_opened_it(
         for svg in second.having("data-edge", edge):
             [said] = [t for t in svg.tagged("title") if t.attrs.get("id", "").endswith("-title")]
             assert said.children == [f"{title}, sample by sample: {new.replace(', ', ' · ')}"]
+    assert columns_in(second, "open") == opens
     assert columns_in(second, "resolve") == resolving
     assert withheld_in(first) == withheld_in(second) == []
 

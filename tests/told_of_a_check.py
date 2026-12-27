@@ -88,7 +88,7 @@ class Told:
         where = (self.name, "--group", key, "--opened", str(opened))
         assert json.loads(explained(self.data, *where, "--json")) == alert
         lines = explained(self.data, *where).splitlines()
-        [shown] = lines[lines.index("definitions") + 1 : lines.index("facts")]
+        [shown] = lines[lines.index("definition") + 1 : lines.index("facts")]
         assert json.loads(shown[shown.index("{") :]) == json.loads(definition)
         under = [line for line in lines if line.strip().startswith("under ")]
         assert under

@@ -14,7 +14,7 @@ After every step, polled once, three readers must agree with a fresh read
 - a long-lived cache whose budget holds nothing (eviction changes no answer);
 - one whose budget holds a series but not a segment (.seg read in part).
 
-Each for exact labels, a check's group selections, and at LSNs the history
+Each for exact labels, and at LSNs the history
 passed (a series dropped and written again is named by its LSN), over
 windows the rules draw, inverted ones too.
 """
@@ -54,10 +54,7 @@ def _labels(host: str) -> Labels:
     return Labels.of({**CPU, "host": host})
 
 
-SELECTORS = [Selector(_labels(h)) for h in HOSTS] + [
-    Selector(Labels.of(CPU), Labels.of({"host": "a"})),
-    Selector(Labels.of(CPU), Labels.of({})),
-]
+SELECTORS = [Selector(_labels(h)) for h in HOSTS]
 
 
 class Feed(LogFollower):

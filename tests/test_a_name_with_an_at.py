@@ -78,7 +78,7 @@ def _threshold(answer: dict[str, Any]) -> float:
 def _defines(page: str, said: str, identity: str) -> None:
     """The definition that the alert's page and `explain` show."""
     items = tree(page).by_id("definitions").having("data-identity")
-    text = said.partition("\ndefinitions\n")[2].partition("\nfacts\n")[0]
+    text = said.partition("\ndefinition\n")[2].partition("\nfacts\n")[0]
     assert [item.attrs["data-identity"] for item in items] == [identity]
     assert [line.split()[0] for line in text.splitlines()] == [identity]
 

@@ -647,7 +647,7 @@ def test_a_redefinition_is_a_step_between_the_rows_it_separates(tmp_path: Path) 
         f"            under {old}: definition not recorded: the audit holds none for {old}",
     ]
     # The one it opened under, in its own block. The other is named by the fact that closed it.
-    block = lines[lines.index("definitions") + 1 : lines.index("facts")]
+    block = lines[lines.index("definition") + 1 : lines.index("facts")]
     assert block == [f"  {old}  definition not recorded: the audit holds none for {old}"]
     assert "0.9" not in "\n".join(line for line in lines if old in line and "check def" not in line)
 
