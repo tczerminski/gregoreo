@@ -226,7 +226,10 @@ def test_an_id_never_given_ends_the_stream_as_a_bad_body_does(path: Path) -> Non
         assert written(store) == [("a", 1, 1.0)]
 
 
-def test_a_bundle_ends_its_stream_while_the_store_takes_none(path: Path) -> None:
+@pytest.mark.parametrize("facts", [(removed(),), ()], ids=["a removal", "no facts"])
+def test_a_bundle_ends_its_stream_while_the_store_takes_none(
+    path: Path, facts: tuple[bytes, ...]
+) -> None:
     """Once `ingest` judges bundles this goes, and the exchanges of
     vectors/port/bundle_exchanges/, played against a served `ingest`, take its place."""
     medium = MemoryMedium()
@@ -238,7 +241,7 @@ def test_a_bundle_ends_its_stream_while_the_store_takes_none(path: Path) -> None
         assert isinstance(ack, Acknowledged)
         assert (ack.up_to, written(store)) == (1, [("a", 1, 1.0)])
         before = files(medium)
-        client.sendall(framed(BUNDLE, bundled(removed())))
+        client.sendall(framed(BUNDLE, bundled(*facts)))
         loop.settle()
         answer, ended = received(client)
         # One frame: no acknowledgement of the bundle, so its fact stays open.

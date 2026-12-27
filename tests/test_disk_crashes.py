@@ -512,6 +512,35 @@ def test_a_store_alone_takes_the_next_batch_after_a_refused_write(tmp_path: Path
         assert s.append_batch(_batch(2)).lsns[0] is not None
 
 
+def test_a_store_alone_still_owes_what_a_refused_write_was_to_say(tmp_path: Path) -> None:
+    # Forgotten before the write, the notification would be gone with nothing in the log that
+    # says so: the next report of it is refused, and only a restart owes it again.
+    def owing(m: DiskMedium) -> tuple[TimeSeriesStore, list[NotificationName]]:
+        store = open_test_store(m, [deliveries.cpu()], None, Clock(7))
+        return store, deliveries.owing(store, "a", "b")
+
+    probe = CachingOps(tmp_path / "probe")
+    with DiskMedium(probe.root, base_of, ops=probe) as m:
+        store, owed = owing(m)
+        with store:
+            before = len(probe.calls)
+            assert store.report_delivered([deliveries.sent(owed[0])]) == []
+    write = probe.calls.index("write", before) + 1 - before
+    bare = CachingOps(tmp_path / "bare")
+    with DiskMedium(bare.root, base_of, ops=bare) as m:
+        store, owed = owing(m)
+        with store:
+            bare.fail_after(write, dies=False)
+            with pytest.raises(OSError, match="No space left on device") as refused:
+                store.report_delivered([deliveries.sent(owed[0])])
+            assert refused.value.errno == errno.ENOSPC
+            assert deliveries.names(store) == owed
+            assert store.report_delivered([deliveries.sent(owed[0])]) == []
+            assert deliveries.names(store) == owed[1:]
+            told = [e.event for e in events_from(log_of(store)) if isinstance(e.event, Delivered)]
+            assert [one.name for fact in told for one in fact.deliveries] == owed[:1]
+
+
 # --- a report of deliveries on a disk that fails -------------------------------------
 
 
