@@ -1569,7 +1569,7 @@ def _up_removed(log: LogWriter, definition: int) -> int:
 
 def _redefined(log: LogWriter, definition: bytes, replaced: int) -> int:
     recorded = append_reported(log, CheckDefined.of(definition, AT + 2), replaced)
-    log.audit([Audited(recorded.lsn, recorded.event)])
+    log.audit([Audited(recorded.lsn, recorded.event, context=recorded.context)])
     return recorded.lsn
 
 

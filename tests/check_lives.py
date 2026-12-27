@@ -120,7 +120,7 @@ class Shard:
         with self._log() as log:
             fact = CheckRemoved(old.name, old.version, self.now)
             written = append_reported(log, fact, cited)
-            log.audit([Audited(written.lsn, written.event)])
+            log.audit([Audited(written.lsn, written.event, context=written.context)])
 
     def samples(self, *values: float, host: str = "a") -> None:
         if self.form == "by ingest":
@@ -272,7 +272,7 @@ class Shard:
             replaced = self._definitions.held.get(check.name)
             cited = () if replaced is None else (replaced.lsn,)
             at = append_reported(log, CheckDefined.of(canonical(check), self.now), *cited)
-            entries = [Audited(at.lsn, at.event)]
+            entries = [Audited(at.lsn, at.event, context=at.context)]
             told = []
             if before is not None:
                 closing = CheckClosing(check.name, before.rpartition("@")[2], at.lsn)

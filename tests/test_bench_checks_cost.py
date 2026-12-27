@@ -24,7 +24,8 @@ import bench.__main__ as cli
 RECORD = 17
 SEGMENT_HEADER = RECORD + 16 + 8 + 32
 SNAPSHOT_END = RECORD
-EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 4 * 4  # as in tests/test_checks_cost.py
+EMPTY_SECTION = 8 + 4  # as in tests/test_checks_cost.py, and so the next one
+EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
 EMPTY_SEGMENT = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
 MANIFEST_ENTRY = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
 DEFINED = 1 + 8 + 2  # SIGNATURE, AT and LENGTH, before a definition in a snapshot
@@ -109,8 +110,9 @@ def test_a_small_run_prints_every_row(
     }
 
     for name, (count, size) in SHARDS.items():
-        section = 4 + count * (8 + 4 + DEFINED + size)
-        snapshot = EMPTY_SNAPSHOT - 4 + count * CHECK + SERIES_TIME + MANIFEST_ENTRY + section
+        section = EMPTY_SECTION + count * (8 + 4 + DEFINED + size)
+        rest = EMPTY_SNAPSHOT - EMPTY_SECTION + SERIES_TIME + MANIFEST_ENTRY
+        snapshot = rest + count * CHECK + section
         payloads = -(-snapshot // PAYLOAD)
         assert rows[f"S {name}"] == {
             "checks": count,

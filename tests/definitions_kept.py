@@ -8,7 +8,6 @@ the rule is written again here.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
 
 from gregoreo.facts.domain import DomainEvent, Recorded
 from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, CheckRemovedEntry
@@ -78,14 +77,14 @@ class Kept:
 
     @property
     def audited(self) -> list[tuple[int, DomainEvent]]:
-        """The same facts as the audit has them, of the whole life of the log. The audit
-        does not keep what a fact cites. A version that another took the place of is no
+        """The same facts as the audit has them, of the whole life of the log. Without what
+        they cite: the audit keeps it of a definition alone. A version that another took the place of is no
         fact of its own: `ended` has those."""
         found: list[tuple[int, DomainEvent]] = []
         definitions = {entry.lsn for entry in self.audit if isinstance(entry, CheckDefinedEntry)}
         for entry in self.audit:
             match entry:
-                case CheckDefinedEntry(lsn, defined):
+                case CheckDefinedEntry(lsn, defined, _):
                     found.append((lsn, defined))
                 case CheckRemovedEntry(lsn, check, version, at) if lsn not in definitions:
                     found.append((lsn, CheckRemoved(check, version, at)))
@@ -109,13 +108,19 @@ class Kept:
         return in_force(self.facts, self.first.definitions)
 
     @property
+    def newest_end(self) -> int:
+        """The LSN of the last removal, by the log alone; 0 if there never was one."""
+        removals = [entry.lsn for entry in self.facts if holds(entry, CheckRemoved)]
+        return max(removals, default=self.first.newest_end)
+
+    @property
     def in_force_by_audit(self) -> InForce:
-        """By the audit alone, which has every definition's LSN."""
+        """By the audit alone, which has every definition's LSN and the one it replaced."""
         held: InForce = {}
         for entry in self.audit:
             match entry:
-                case CheckDefinedEntry(lsn, defined):
-                    held[defined.check] = Recorded(lsn, defined)
+                case CheckDefinedEntry(lsn, defined, context):
+                    held[defined.check] = Recorded(lsn, defined, context=context)
                 case CheckRemovedEntry(_, check, version, _):
                     if check in held and held[check].event.version == version:
                         del held[check]
@@ -124,21 +129,16 @@ class Kept:
         return dict(sorted(held.items()))
 
 
-def as_held(entry: Recorded[Any]) -> Recorded[Any]:
-    """A definition as it is in force: its LSN and what it says, not what it replaced."""
-    return Recorded(entry.lsn, entry.event)
-
-
 def in_force(facts: Iterable[Fact], held: InForce | None = None) -> InForce:
-    """By name, in ascending order, each as a snapshot has it: its LSN and what it says. A
-    fact that cites anything but what is in force, or a removal of another version, is a fault
+    """By name, in ascending order, each as a snapshot has it: whole, with what it
+    replaced. A fact that cites anything but what is in force, or a removal of another version, is a fault
     of the log and fails here."""
     held = dict(held or {})
     for entry in facts:
         if holds(entry, CheckDefined):
             replaced = held.get(entry.event.check)
             assert entry.context == (() if replaced is None else (replaced.lsn,))
-            held[entry.event.check] = Recorded(entry.lsn, entry.event)
+            held[entry.event.check] = entry
         elif holds(entry, CheckRemoved):
             ended = held.pop(entry.event.check)
             assert (ended.event.version, (ended.lsn,)) == (entry.event.version, entry.context)

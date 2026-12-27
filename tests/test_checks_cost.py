@@ -37,10 +37,12 @@ RECORD = 17
 SEGMENT_HEADER = RECORD + 16 + 8 + 32  # the log's id, START, the hash before it
 SNAPSHOT_END = RECORD
 # VERSION, BODY_LENGTH and BODY_CRC32; then the LSN, the counts of the checks, the times, the
-# decided, the closed and the owed, no scrapers' config, and the counts of the leaders, the
-# problems, the manifest and the definitions.
-EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 4 * 4
-# Of a definition in a snapshot: SIGNATURE, AT and LENGTH, before its bytes.
+# decided, the closed and the owed, no scrapers' config, the counts of the leaders, the
+# problems and the manifest, and the definitions' section: NEWEST_END and a count.
+EMPTY_SECTION = 8 + 4
+EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
+# Of a first definition in a snapshot, which cites nothing: SIGNATURE, AT and LENGTH, before
+# its bytes.
 DEFINED = 1 + 8 + 2
 # Of one alone in its record: AT and the COUNT of facts, then KIND, SIGNATURE and LENGTH.
 ALONE = 8 + 4 + 1 + 1 + 2
@@ -199,19 +201,20 @@ def test_the_snapshot_of_many_checks_is_their_definitions_and_states() -> None:
     stream = b"".join(
         payload for _, kind, payload in whole_records(medium, newest) if kind == RecordType.SNAPSHOT
     )
-    # COUNT, then of each definition its LSN and LENGTH before what its record holds.
-    section = 4 + CHECKS * (8 + 4 + DEFINED + DEFINITION)
-    assert section == 273_004
+    # NEWEST_END and COUNT, then of each definition its LSN and LENGTH before its stored form.
+    section = EMPTY_SECTION + CHECKS * (8 + 4 + DEFINED + DEFINITION)
+    assert section == 273_012
     # The last section: read by a reader that takes nothing from gregoreo.
     told = definitions_section.told_by(stream[-section:], segment_start(newest))
     assert told is not None
-    assert {name: definition for name, (_, _, definition) in told.items()} == definitions
+    assert {name: one[2] for name, one in told.definitions.items()} == definitions
+    assert told.newest_end == 0  # nothing was removed
     # Before it, of each check: its identity (`c0000@` and 16 digits) with its LENGTH, and its
     # state with its own, a COUNT of no series. And the one closed segment in the manifest:
     # START, END, CHAIN_HASH, FORM, PHYSICAL_HASH, HAS_NEWEST, NEWEST, SIZE.
     states = CHECKS * ((2 + 6 + 16) + (4 + 4))
     manifest = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
-    assert len(stream) == EMPTY_SNAPSHOT - 4 + states + manifest + section == 305_156
+    assert len(stream) == EMPTY_SNAPSHOT - EMPTY_SECTION + states + manifest + section == 305_164
 
 
 def test_every_check_has_as_large_a_state_in_the_snapshot() -> None:

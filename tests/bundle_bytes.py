@@ -16,9 +16,10 @@ which lies before the fact's own record and never before the log's first byte. A
 bytes. In a record of the log: CRC u32 | LENGTH u32 | LSN u64 | TYPE u8 | payload, the CRC
 over the LSN, the type and the payload.
 
-Outside the log a definition is stored as SIGNATURE u8 (0) | AT i64 | DEFINITION, and the
-audit's entry of a removal is AT i64 | CHECK str | VERSION str; an entry of the audit is
-SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body. Every number is little-endian.
+Outside the log a definition is stored as SIGNATURE u8 | AT i64 | the LSN cited u64 for each
+role | DEFINITION: its own LSN stands beside it there, so what it cites is an LSN too and no
+distance, below its own. The audit's entry of a removal is AT i64 | CHECK str | VERSION str; an
+entry of the audit is SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body. Every number is little-endian.
 """
 
 import struct
@@ -142,22 +143,33 @@ def told_by(lsn: int, payload: bytes) -> tuple[int, list[Told]] | None:
 
 
 def stored_of(
-    definition: bytes, at: int = AT, *, signature: int = 0, length: int | None = None
+    definition: bytes,
+    at: int = AT,
+    *cited: int,
+    signature: int | None = None,
+    length: int | None = None,
 ) -> bytes:
-    """A stored definition; `signature` and `length` say something else than the truth if
-    given."""
+    """A stored definition, replacing the one at the LSN `cited` if given; `signature` and
+    `length` say something else than the truth if given."""
+    code = len(cited) if signature is None else signature
     said = len(definition) if length is None else length
-    return struct.pack("<BqH", signature, at, said) + definition
+    lsns = b"".join(struct.pack("<Q", one) for one in cited)
+    return struct.pack("<Bq", code, at) + lsns + struct.pack("<H", said) + definition
 
 
-def told_by_stored(stored: bytes) -> tuple[int, bytes] | None:
-    """The AT and the definition stored bytes hold; None if they are no stored definition."""
-    if len(stored) < 11 or stored[0] != 0:
+def told_by_stored(lsn: int, stored: bytes) -> tuple[int, bytes, tuple[int, ...]] | None:
+    """The AT, the definition and the LSNs cited that the stored bytes of a fact at `lsn`
+    hold; None if they are no stored definition."""
+    if stored[:1] not in (b"\0", b"\1"):
         return None
-    definition = stored[11:]
-    if int.from_bytes(stored[9:11], "little") != len(definition) or not is_stored(definition):
+    start = 9 + 8 * stored[0]
+    cited = (int.from_bytes(stored[9:17], "little"),) if stored[0] else ()
+    if len(stored) < start + 2 or any(one >= lsn for one in cited):
         return None
-    return int.from_bytes(stored[1:9], "little", signed=True), definition
+    length, definition = int.from_bytes(stored[start : start + 2], "little"), stored[start + 2 :]
+    if length != len(definition) or not is_stored(definition):
+        return None
+    return int.from_bytes(stored[1:9], "little", signed=True), definition, cited
 
 
 def removal_body(

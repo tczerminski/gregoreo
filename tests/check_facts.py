@@ -86,6 +86,8 @@ AT = 1_765_000_000_000
 # reported), AT i64 (0x0000_019A_F232_B200, lowest byte first), then DEFINITION: its length
 # as a u16 (145 is 0x0091) and its bytes.
 UP_DEFINED = bytes.fromhex("00 00b232f29a010000 9100") + UP
+# 164 bytes: `UP_07` in the place of the definition at LSN 500.
+UP_07_REPLACING = bytes.fromhex("01 00b232f29a010000 f401000000000000 9100") + UP_07
 
 # 30 bytes: the removal of `UP` at `AT` in the audit: AT, CHECK and VERSION, each of the
 # strings its length as a u16 and its bytes: 8 + 4 + 18.

@@ -37,26 +37,30 @@ type Fact = tuple[bytes, int] | Gone | DeliveryRestored
 class InForce:
     def __init__(self, start: Snapshot | None = None) -> None:
         self.held: Definitions = {} if start is None else dict(start.definitions)
+        # The LSN of the last removal met, 0 before the first.
+        self.newest_end = 0 if start is None else start.newest_end
 
     def met(self, entry: Recorded[Any]) -> None:
         if holds(entry, CheckDefined):
             replaced = self.held.get(entry.event.check)
             assert entry.context == (() if replaced is None else (replaced.lsn,))
-            self.held[entry.event.check] = Recorded(entry.lsn, entry.event)
+            self.held[entry.event.check] = entry
         elif holds(entry, CheckRemoved):
             ended = self.held.pop(entry.event.check)
             assert (ended.event.version, (ended.lsn,)) == (entry.event.version, entry.context)
+            self.newest_end = entry.lsn
 
     def said(self) -> Definitions:
         return dict(sorted(self.held.items()))
 
     def snapshot(self, lsn: int) -> Snapshot:
         """What a roll asks for."""
-        return snapshot_at(lsn, self.said())
+        return snapshot_at(lsn, self.said(), self.newest_end)
 
 
-def snapshot_at(lsn: int, said: Definitions) -> Snapshot:
-    return Snapshot(lsn, {}, (), empty_snapshot(lsn).open_alerts, {}, definitions=said)
+def snapshot_at(lsn: int, said: Definitions, newest_end: int = 0) -> Snapshot:
+    alerts = empty_snapshot(lsn).open_alerts
+    return Snapshot(lsn, {}, (), alerts, {}, definitions=said, newest_end=newest_end)
 
 
 def defined(definition: bytes = UP, at: int = AT) -> CheckDefined:
@@ -78,7 +82,7 @@ def append_fact(log: LogWriter, live: InForce, fact: Fact) -> Recorded[Any]:
         replaced = live.held.get(definition.check)
         cited = () if replaced is None else (replaced.lsn,)
         entry = append_reported(log, definition, *cited)
-    log.audit([Audited(entry.lsn, entry.event)])
+    log.audit([Audited(entry.lsn, entry.event, context=entry.context)])
     live.met(entry)
     return entry
 

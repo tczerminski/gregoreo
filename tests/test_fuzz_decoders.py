@@ -1731,14 +1731,36 @@ def _definitions_in_force(draw: st.DrawFn, below: int) -> dict[str, Recorded[Che
     """The definitions a snapshot at LSN `below` holds, by name: each written before it."""
     count = draw(st.sampled_from([0, 1, 1, 2, 3])) if below >= 1 else 0
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
-    # A record each, so no two at one LSN.
+    # Each where it alone begins, so no two at one LSN.
     drawn = {
-        fact.check: Recorded(lsn, fact)
+        fact.check: Recorded(lsn, fact, context=draw(_cited(lsn)))
         for lsn in draw(st.sets(lsns, max_size=count))
         for fact in [CheckDefined.of(draw(_STORED), draw(_I64))]
     }
     event(f"a snapshot with {len(drawn) if len(drawn) < 2 else 'several'} definitions")
+    if any(one.context for one in drawn.values()):
+        event("a snapshot with a definition that replaced one")
     return dict(sorted(drawn.items()))
+
+
+def _cited(lsn: int) -> st.SearchStrategy[tuple[int, ...]]:
+    """What a definition at `lsn` cites: nothing, or one LSN before its own."""
+    if lsn < 1:
+        return st.just(())
+    earlier = st.sampled_from([0, lsn - 1]) | st.integers(0, lsn - 1)
+    return st.just(()) | st.tuples(earlier)
+
+
+@st.composite
+def _newest_ends(draw: st.DrawFn, below: int, definitions: Collection[int]) -> int:
+    """The newest end in a snapshot at LSN `below` with definitions at these LSNs."""
+    if below < 2 or draw(st.booleans()):
+        event("a snapshot of no removal")
+        return 0
+    ends = st.sampled_from([1, below - 1]) | st.integers(1, below - 1)
+    end = draw(ends.filter(lambda one: one not in definitions))
+    event("a snapshot with a newest end")
+    return end
 
 
 @st.composite
@@ -1768,6 +1790,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         draw(_newest_samples(last_timestamps, lsn)),
         draw(_manifests(lsn)),
         definitions,
+        draw(_newest_ends(lsn, {definition.lsn for definition in definitions.values()})),
     )
 
 
@@ -1964,8 +1987,8 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
 def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
     lsn, owed = section
     # No checks, times, decided or closed alerts before it; no scrapers' config,
-    # leaders, problems, manifest or definitions after it.
-    body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 4)
+    # leaders, problems, manifest, newest end or definitions after it.
+    body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 3 + 8 + 4)
     raw = _HEAD.pack(definitions_section.VERSION, len(body), zlib.crc32(body)) + body
     try:
         snapshot = snapshot_codec.decode([raw])
@@ -1989,6 +2012,9 @@ _FAULTS_OF_A_SECTION = [
     "another version",
     "too late",
     "a payload's own",
+    "cites a later one",
+    "newest end too late",
+    "newest end a definition",
     "flip",
     "cut",
     "bytes after",
@@ -2002,7 +2028,8 @@ def _name_in(definition: bytes) -> str:
 
 @st.composite
 def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
-    """What was done, a definitions section after it, and the snapshot's LSN."""
+    """What was done, a definitions section after it, its newest end first, and the snapshot's
+    LSN."""
     how = draw(st.sampled_from(_FAULTS_OF_A_SECTION))
     lsn = draw(st.sampled_from([4, 256, 4096, 2**63 - 1]))
     least = (
@@ -2018,8 +2045,11 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
         st.lists(st.integers(0, lsn - 1), min_size=len(stored), max_size=len(stored), unique=True)
     )
     entries = [
-        (at, bundle_bytes.stored_of(one, draw(_I64))) for at, one in zip(lsns, stored, strict=True)
+        (at, bundle_bytes.stored_of(one, draw(_I64), *draw(_cited(at))))
+        for at, one in zip(lsns, stored, strict=True)
     ]
+    ends = [0, *(one for one in (1, lsn - 1, draw(st.integers(1, lsn - 1))) if one not in lsns)]
+    newest_end = draw(st.sampled_from(ends))
     at = draw(st.integers(0, max(0, len(entries) - 1)))
     match how:
         case "order":
@@ -2037,6 +2067,14 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
             entries[at] = (draw(st.sampled_from([lsn, lsn + 1, 2**64 - 1])), entries[at][1])
         case "a payload's own":
             entries[at] = (entries[at][0], draw(_stored_definitions())[1])
+        case "cites a later one":
+            own = entries[at][0]
+            cited = draw(st.sampled_from([own, own + 1, 2**64 - 1]))
+            entries[at] = (own, bundle_bytes.stored_of(stored[at], 0, cited))
+        case "newest end too late":
+            newest_end = draw(st.sampled_from([lsn, lsn + 1, 2**64 - 1]))
+        case "newest end a definition":
+            newest_end = entries[at][0]
         case _:
             pass
     items = [definitions_section.item(*entry) for entry in entries]
@@ -2044,7 +2082,7 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
         said = len(entries[at][1]) + draw(st.sampled_from([-1, 1, 12, -11]) | st.integers(1, 2**30))
         items[at] = definitions_section.item(*entries[at], length=said)
     count = draw(st.sampled_from([0, len(items) + 1, 2**32 - 1])) if how == "count" else len(items)
-    data = bytearray(definitions_section.section(*items, count=count))
+    data = bytearray(definitions_section.section(*items, count=count, newest_end=newest_end))
     if how == "flip":
         data[draw(st.integers(0, len(data) - 1))] ^= 1 << draw(st.integers(0, 7))
     elif how == "cut":
@@ -2062,18 +2100,24 @@ def test_any_definitions_section_decodes_exactly_or_is_corruption(
     how, data, lsn = drawn
     payloads = definitions_section.sealed(definitions_section.body(data, lsn))
     told = definitions_section.told_by(data, lsn)
-    size = "refused" if told is None else f"read, {len(told) if len(told) < 2 else 'several'}"
+    found = {} if told is None else told.definitions
+    size = "refused" if told is None else f"read, {len(found) if len(found) < 2 else 'several'}"
     event(f"a definitions section, {how}: {size}")
     if told is None:
         with pytest.raises(WALCorrupted):
             snapshot_codec.decode(payloads)
         return
     snapshot = snapshot_codec.decode(payloads)
+    if told.newest_end:
+        event("a definitions section read, with a newest end")
+    if any(cited for *_, cited in found.values()):
+        event("a definitions section read, with a definition that replaced one")
     assert snapshot_codec.encode(snapshot) == payloads
+    assert snapshot.newest_end == told.newest_end
     assert {
-        name: (entry.lsn, entry.event.at, entry.event.definition)
+        name: (entry.lsn, entry.event.at, entry.event.definition, entry.context)
         for name, entry in snapshot.definitions.items()
-    } == told
+    } == found
 
 
 # --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---
@@ -4134,21 +4178,20 @@ _STORED = st.one_of(
 )
 
 
-@given(_STORED, _I64, _U64)
+@given(_STORED, _I64, _U64, st.data())
 def test_a_stored_definition_decodes_to_what_was_encoded(
-    definition: bytes, at: int, lsn: int
+    definition: bytes, at: int, lsn: int, data: st.DataObject
 ) -> None:
     from gregoreo.facts.domain.audit import CheckDefinedEntry
-    from gregoreo.facts.infrastructure.check_fact_codec import (
-        decode_check_defined,
-        encode_check_defined,
-    )
+    from gregoreo.facts.infrastructure.bundle_codec import decode_stored, encode_stored
 
-    fact = CheckDefined.of(definition, at)
-    payload = encode_check_defined(fact)
-    assert payload == bundle_bytes.stored_of(definition, at)
-    assert decode_check_defined(payload) == fact
-    entry = CheckDefinedEntry(lsn, fact)
+    cited = data.draw(_cited(lsn))
+    event(f"a stored definition that cites {len(cited)}")
+    fact = Recorded(lsn, CheckDefined.of(definition, at), context=cited)
+    payload = encode_stored(fact)
+    assert payload == bundle_bytes.stored_of(definition, at, *cited)
+    assert decode_stored(lsn, payload) == fact
+    entry = CheckDefinedEntry(lsn, fact.event, cited)
     assert encode_write([entry]) == bundle_bytes.entry_of(lsn, payload)
     assert decode_write(bundle_bytes.entry_of(lsn, payload)) == [entry]
 
@@ -4161,7 +4204,10 @@ def test_a_valid_audit_write_with_definitions_round_trips(data: st.DataObject) -
     for _ in range(data.draw(st.integers(1, 2))):
         fact = CheckDefined.of(data.draw(_STORED), data.draw(_I64))
         place = data.draw(st.integers(0, len(entries)))
-        entries.insert(place, CheckDefinedEntry(data.draw(_U64), fact))
+        lsn = data.draw(_U64)
+        cited = data.draw(_cited(lsn))
+        event(f"an audit write with a definition that cites {len(cited)}")
+        entries.insert(place, CheckDefinedEntry(lsn, fact, cited))
     chunks = [decode_audit_record(r) for r in write_records(entries)]
     assert decode_write(b"".join(c for _, c in chunks)) == entries
 
@@ -4169,7 +4215,8 @@ def test_a_valid_audit_write_with_definitions_round_trips(data: st.DataObject) -
 @st.composite
 def _stored_definitions(draw: st.DrawFn) -> tuple[str, bytes]:
     """What was done, and a stored definition after it: a definition with a fault of
-    its own under a right LENGTH, or a sound one in stored bytes that are broken."""
+    its own under a right LENGTH, or a sound one in stored bytes that are broken. Half of
+    them replace the definition at an LSN near `_LSN`, or far from it."""
     how = draw(
         st.sampled_from(
             [
@@ -4177,6 +4224,7 @@ def _stored_definitions(draw: st.DrawFn) -> tuple[str, bytes]:
                 "other semantics",
                 "length",
                 "signature",
+                "cited",
                 "cut",
                 "bytes after",
                 "flip",
@@ -4186,6 +4234,7 @@ def _stored_definitions(draw: st.DrawFn) -> tuple[str, bytes]:
     )
     if how == "random":
         return how, draw(st.binary(max_size=200))
+    cited = draw(_cited(_LSN))
     if how == "other semantics":
         members = {**dict(draw(SOUND).members()), **draw(_OTHER_MEMBERS)}
         numbers = [b"2", b"3", b"10", b"18446744073709551616", b"0", b"-1", b"1.0", b"null"]
@@ -4194,17 +4243,23 @@ def _stored_definitions(draw: st.DrawFn) -> tuple[str, bytes]:
         ordered = sorted(members.items())
         definition = written(ordered) if fault == "none" else FAULTS[fault](draw, ordered)
         how = f"other semantics: {fault}"
-        return how, bundle_bytes.stored_of(definition[:65_535], draw(_I64))
+        return how, bundle_bytes.stored_of(definition[:65_535], draw(_I64), *cited)
     fault, definition = draw(hostile_definitions())
     if how == "the definition's own" and len(definition) < 65_536:
-        return f"the definition's own: {fault}", bundle_bytes.stored_of(definition, draw(_I64))
-    data = bytearray(bundle_bytes.stored_of(sound := written(draw(SOUND).members()), draw(_I64)))
+        stored = bundle_bytes.stored_of(definition, draw(_I64), *cited)
+        return f"the definition's own: {fault}", stored
+    sound = written(draw(SOUND).members())
+    data = bytearray(bundle_bytes.stored_of(sound, draw(_I64), *cited))
     match how:
         case "length":
             off = draw(st.sampled_from([-256, -1, 1, 256]) | st.integers(-(2**16), 2**16))
-            return how, bundle_bytes.stored_of(sound, length=(len(sound) + off) % 65_536)
+            said = (len(sound) + off) % 65_536
+            return how, bundle_bytes.stored_of(sound, 0, *cited, length=said)
         case "signature":
-            data[0] = draw(st.integers(1, 255))
+            data[0] = draw(st.sampled_from([0, 1, 2]) | st.integers(0, 255))
+        case "cited":
+            lsn = draw(st.sampled_from([0, _LSN - 1, _LSN, _LSN + 1, 2**63, 2**64 - 1]))
+            return how, bundle_bytes.stored_of(sound, 0, lsn)
         case "cut":
             del data[draw(st.integers(0, len(data) - 1)) :]
         case "flip":
@@ -4221,24 +4276,24 @@ def test_any_bytes_as_a_stored_definition_decode_exactly_or_are_corruption(
     drawn: tuple[str, bytes],
 ) -> None:
     from gregoreo.facts.domain.audit import CheckDefinedEntry
-    from gregoreo.facts.infrastructure.check_fact_codec import (
-        decode_check_defined,
-        encode_check_defined,
-    )
+    from gregoreo.facts.infrastructure.bundle_codec import decode_stored, encode_stored
 
     how, payload = drawn
-    told = bundle_bytes.told_by_stored(payload)
+    told = bundle_bytes.told_by_stored(_LSN, payload)
     event(f"a stored definition, {how}: {'refused' if told is None else 'read'}")
     if told is None:
-        with pytest.raises(WALCorrupted):
-            decode_check_defined(payload)
+        with pytest.raises(ValueError):  # noqa: PT011 (any of them, but no other type)
+            decode_stored(_LSN, payload)
         with pytest.raises(WALCorrupted):
             decode_write(bundle_bytes.entry_of(_LSN, payload))
         return
-    fact = decode_check_defined(payload)
-    assert (fact.at, fact.definition) == told
-    assert encode_check_defined(fact) == payload
-    assert decode_write(bundle_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]
+    at, definition, cited = told
+    event(f"a stored definition read, that cites {len(cited)}")
+    fact = Recorded(_LSN, CheckDefined.of(definition, at), context=cited)
+    assert decode_stored(_LSN, payload) == fact
+    assert encode_stored(fact) == payload
+    entry = CheckDefinedEntry(_LSN, fact.event, cited)
+    assert decode_write(bundle_bytes.entry_of(_LSN, payload)) == [entry]
 
 
 # --- the record of a bundle, and the causes its facts name -------------------------------

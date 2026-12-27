@@ -1,6 +1,7 @@
 """Random histories of definitions and removals: `DefinedChecks` against a plain model.
 
-The model is a dict, name -> (version, LSN of its definition). A definition is a fact unless
+The model is a dict, name -> (version, LSN of its definition), and beside it the LSN each
+definition in force replaced. A definition is a fact unless
 its identity is in force, cites the one the name had, if any, and closes it. A removal is
 one only of the identity in force, cites that LSN, and closes it. Three names in four versions each, so that
 names are redefined back and defined again after a removal. A decision may come to nothing,
@@ -89,6 +90,7 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         super().__init__()
         self.checks = DefinedChecks()
         self.model: dict[str, tuple[str, int]] = {}
+        self.replaced: dict[str, tuple[int, ...]] = {}
         self.history: list[Fact] = []
         self.lsn = 0
         self.at = AT
@@ -151,6 +153,7 @@ class DefinedChecksMachine(RuleBasedStateMachine):
                 without.apply(entry)
         self._written(entry, closing)
         self.model[name] = (version, self.lsn)
+        self.replaced[name] = cited
 
     @precondition(lambda self: self.model)
     @rule(data=st.data(), written=_WRITTEN, gap=st.integers(1, 300))
@@ -169,7 +172,7 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         self._reach("DEFINED -CheckRemoved-> UNDEFINED")
         without = self._without(cited)
         self._written(Recorded(self.lsn + gap, fact, context=(cited,)), f"{name}@{version}")
-        del self.model[name]
+        del self.model[name], self.replaced[name]
         with pytest.raises(NotDefined):
             without.remove(name, version, self.at)
 
@@ -272,6 +275,8 @@ class DefinedChecksMachine(RuleBasedStateMachine):
                 assert found == expected
             in_force = [(n, (e.event.version, e.lsn)) for n, e in checks.snapshot().items()]
             assert in_force == sorted(self.model.items())
+            # Restored or replayed, each still says which one it replaced.
+            assert {n: e.context for n, e in checks.snapshot().items()} == self.replaced
         assert self.checks.snapshot() == replayed.snapshot()
 
 

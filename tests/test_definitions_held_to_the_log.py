@@ -9,6 +9,7 @@ What stays unseen has its tests too: the first snapshot of a reading is taken at
 is the oldest one retained for `verify`, and the one of the newest closed segment for a start.
 """
 
+import dataclasses
 import re
 from collections.abc import Callable, Collection
 from functools import partial
@@ -16,7 +17,7 @@ from typing import NamedTuple
 
 import pytest
 
-from gregoreo.facts.domain import DeliveryRestored, Recorded
+from gregoreo.facts.domain import DeliveryRestored
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
@@ -44,9 +45,9 @@ class Written(NamedTuple):
     truth: Definitions
 
 
-# Two definitions, then a segment each of facts that are no check's. Nothing in the active one.
+# Two definitions in force, one of them in the place of another, then a segment each of facts that are no check's. Nothing in the active one.
 FACTS: list[list[Fact]] = [
-    [(UP, AT), (CPU_90, AT + 1)],
+    [(CPU_80, AT), (UP, AT), (CPU_90, AT + 1)],
     [DeliveryRestored(AT + 2)],
     [DeliveryRestored(AT + 3)],
     [DeliveryRestored(AT + 4)],
@@ -88,13 +89,16 @@ def test_the_log_without_a_lie_is_read() -> None:
 
 def _up_moved(said: Definitions) -> Definitions | None:
     entry = said["up"]
-    return said | {"up": Recorded(entry.lsn - 1, entry.event)}
+    return said | {"up": dataclasses.replace(entry, lsn=entry.lsn - 1)}
 
 
 # The first name, in their order, of which the snapshot and the log say something else.
+NOT_THE_FIRST = {
+    "a definition the log never had": ESCAPED_NAME,
+    "a first definition that replaced one": "up",
+}
 DIFFERS: dict[str, tuple[Lie, str]] = {
-    name: (lie, ESCAPED_NAME if name == "a definition the log never had" else "cpu_high")
-    for name, lie in LIES.items()
+    name: (lie, NOT_THE_FIRST.get(name, "cpu_high")) for name, lie in LIES.items()
 } | {"the second one, an LSN one byte lower": (_up_moved, "up")}
 
 
@@ -128,6 +132,17 @@ def test_the_refusal_tells_which_lsn_is_in_the_snapshot_and_which_in_the_log(
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
         verify_log(m, None)
     sides = rf"\b{lied}\b.* in the snapshot\b.*\b{lsn}\b.* in the log\b"
+    assert re.search(sides, str(refusal.value)), refusal.value
+
+
+def test_the_refusal_tells_what_was_replaced_by_each_side() -> None:
+    # All else is the same on both sides, so a refusal without it would say that a thing
+    # differs from itself.
+    m, starts, truth = _write(LIES["what a definition replaced a byte lower"], (4,))
+    [cited] = truth["cpu_high"].context
+    with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
+        verify_log(m, None)
+    sides = rf"\b{cited - 1}\b.* in the snapshot\b.*\b{cited}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
 
@@ -220,7 +235,8 @@ def test_a_snapshot_that_missed_the_last_fact_before_it_is_refused(last: Fact) -
     behind = live.said()
     append_fact(log, live, last)
     sound = copied(m)
-    assert log.roll(partial(snapshot_at, said=behind))
+    # The newest end is right, so that the definitions alone are behind.
+    assert log.roll(partial(snapshot_at, said=behind, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
@@ -241,8 +257,89 @@ def test_a_snapshot_that_keeps_a_removed_check_is_refused_wherever_the_log_rolle
     assert log.roll(live.snapshot)
     before = live.said()
     append_fact(log, live, Gone("up", AT + 1))
-    assert log.roll(partial(snapshot_at, said=before))
+    assert log.roll(partial(snapshot_at, said=before, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
     refused_as_found(m, _names(active))
+
+
+# --- the newest end ------------------------------------------------------------------------
+
+# One removal, in the second segment of five, then a segment each of facts that end nothing.
+ENDING: list[list[Fact]] = [
+    [(UP, AT), (CPU_90, AT)],
+    [Gone("up", AT + 1), (UP, AT + 1)],
+    [(CPU_80, AT + 2)],
+    [DeliveryRestored(AT + 3)],
+]
+ENDS: dict[str, Callable[[int], int]] = {
+    "none": lambda _: 0,
+    "a byte lower": lambda end: end - 1,
+    "a byte higher": lambda end: end + 1,
+}
+
+
+def _write_ends(
+    lie: Callable[[int], int], lied: Collection[int]
+) -> tuple[MemoryMedium, list[int], int]:
+    """The log of `ENDING`, a roll after each; the snapshots whose number is in `lied` have a
+    newest end that is a lie, and definitions that are none. With the segments' starts, and
+    the true newest end."""
+    m = MemoryMedium()
+    log = recovered(m, 1)
+    live = InForce()
+    for number, facts in enumerate(ENDING, 1):
+        for fact in facts:
+            append_fact(log, live, fact)
+        end = lie(live.newest_end) if number in lied else live.newest_end
+        assert log.roll(partial(snapshot_at, said=live.said(), newest_end=end))
+    starts = [s.start for s in log.segments()]
+    log.close()
+    assert starts[1] < live.newest_end < starts[2]
+    return m, starts, live.newest_end
+
+
+def _names_end(start: int) -> str:
+    return rf"newest end in segment {start}'s snapshot disagrees? with the log"
+
+
+@pytest.mark.parametrize("number", [2, 3, 4])
+@pytest.mark.parametrize("lie", ENDS)
+def test_a_newest_end_the_log_does_not_say_is_found(lie: str, number: int) -> None:
+    m, starts, _ = _write_ends(ENDS[lie], (number,))
+    verify_refuses(m, _names_end(starts[number]))
+    refused_as_found(m, _names_end(starts[number]), full_read=True)
+    if number == 2:
+        # In a segment no start reads.
+        recovered(copied(m)).close()
+    else:
+        # In the first one a start reads it is taken at its word, and the next contradicts it.
+        refused_as_found(m, _names_end(starts[4]))
+
+
+def test_a_newest_end_before_anything_ended_is_found() -> None:
+    m, starts, _ = _write_ends(lambda _: 1, (1,))
+    verify_refuses(m, _names_end(starts[1]))
+
+
+def test_the_refusal_tells_which_newest_end_is_in_the_snapshot_and_which_in_the_log() -> None:
+    m, starts, end = _write_ends(ENDS["a byte lower"], (4,))
+    with pytest.raises(WALCorrupted, match=_names_end(starts[4])) as refusal:
+        verify_log(m, None)
+    sides = rf"\b{end - 1}\b.* in the snapshot\b.*\b{end}\b.* in the log\b"
+    assert re.search(sides, str(refusal.value)), refusal.value
+
+
+def test_the_newest_end_of_the_oldest_retained_snapshot_is_taken_at_its_word() -> None:
+    # As a definition there: the removal's record is gone, and nothing contradicts it.
+    m, starts, end = _write_ends(ENDS["a byte lower"], (2, 3, 4))
+    log = recovered(m, 1)
+    for start in starts[:2]:
+        delete_first(log, start)
+        log.audit([])  # as `ingest` leaves it, or the next segment is not deleted
+    log.close()
+    verify_log(m, None)
+    log = recovered(m, full_read=True)
+    assert log.first_snapshot().newest_end == end - 1
+    log.close()

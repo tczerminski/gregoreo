@@ -133,6 +133,9 @@ count, then 1 of kind, 1 of signature, 2 of length and the canonical JSON. That 
 more where the definition replaces another, whose distance it has. So the LSNs are 15 more after the first three
 definitions, and 28 more after the second `hot`. The audit's writes did not change, nor did the places in it.
 
+Then a snapshot began to say the newest end, 8 bytes, and the log begins with a snapshot: every LSN is 8 more. A
+definition's write in the audit says the LSN of the one it replaced, 8 bytes: a place after the second `hot` is 8 more.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

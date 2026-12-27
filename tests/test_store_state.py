@@ -32,7 +32,9 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools, restart_tools
+from tests.bundle_bytes import FIRST
 from tests.definitions_kept import Kept, cpu, up
+from tests.medium_tools import segment_start, segments
 from tests.stores import copied, holds, log_of, memory_events, open_test_store, written
 from tests.test_retention import Clock
 
@@ -396,10 +398,12 @@ def test_live_and_a_restart_hold_the_same_at_every_step(m: MemoryMedium) -> None
 def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMedium) -> None:
     # Three definitions of two names, over changes of the config, rolls and retention. What
     # a restart holds comes from the snapshot, the hot tail or both; the fold of the whole
-    # log (tests/definitions_kept.py) is what both are held to.
+    # log (tests/definitions_kept.py) is what both are held to. The newest end is held to the
+    # removals this test asks for: a name that goes, at the start whose config lacks it.
     sets: list[list[float | None]]
     sets = [[90.0], [90.0, None], [None], [80.0, None], [80.0], [], [90.0, None], [None]]
     clock, sizes = Clock(1), set[tuple[int, bool]]()
+    names, newest_end, ends = set[str](), 0, set[tuple[bool, bool]]()
     for thresholds in sets:
 
         def opened(medium: MemoryMedium, thresholds: list[float | None] = thresholds) -> Any:
@@ -407,7 +411,17 @@ def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMed
             retention = Retention(ttl_ms=20)
             return _store(medium, checks=checks, clock=clock, segment_size=512, retention=retention)
 
+        end = segment_start(segments(m)[-1]) + m.size(segments(m)[-1]) if names else 0
+        gone = names - {"up" if t is None else "cpu_high" for t in thresholds}
+        names = {"up" if t is None else "cpu_high" for t in thresholds}
         with opened(m) as store:
+            if gone:
+                # Removals are written first, one a name, each alone in a record.
+                [ended] = gone
+                newest_end = end + FIRST
+                at_it = [entry.event for entry in Kept.of(m).facts if entry.lsn == newest_end]
+                assert [type(event) for event in at_it] == [CheckRemoved]
+                assert at_it[0].check == ended
             for _ in range(12):
                 clock.now += 1
                 store.append(CPU, clock.now, 0.1)
@@ -415,8 +429,13 @@ def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMed
                 live = store.snapshot(1 << 40)
                 kept = Kept.of(m)
                 assert live.definitions == kept.in_force == kept.in_force_by_audit, clock.now
+                assert live.newest_end == kept.newest_end == newest_end, clock.now
+                ends.add((newest_end > 0, kept.first.lsn > newest_end))
                 with opened(copied(m)) as restarted:
                     assert restarted.snapshot(1 << 40) == live, clock.now
                 sizes.add((len(live.definitions), kept.first.lsn > 0))
     # Nothing, one and two in force, each after the first segment is gone.
     assert {(n, True) for n in range(3)} <= sizes
+    # None yet, one whose record is retained, and one whose record is gone.
+    assert {(True, False), (True, True)} <= ends
+    assert any(not removed for removed, _ in ends)
