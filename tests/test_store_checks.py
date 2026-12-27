@@ -210,7 +210,7 @@ def test_a_config_with_two_checks_of_one_name_is_refused_and_writes_nothing() ->
     twice = [Check(name, CPU, at) for name in ("disk", "cpu_high") for at in (0.9, 0.8)]
     config = Config(Retention(1_000), 1 << 20, (Check("mem", CPU, 0.9), *twice))
     medium = MemoryMedium()
-    with pytest.raises(ValueError, match="names: cpu_high, disk$"):
+    with pytest.raises(ValueError, match=r"names: cpu_high, disk$"):
         open_store(medium, config)
     assert files(medium) == {}
 
