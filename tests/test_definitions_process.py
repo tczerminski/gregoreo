@@ -29,7 +29,7 @@ from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY
 from tests.definitions_kept import Kept
-from tests.ingest_process import GREGOREO, ROOT, IngestProcess, series, write
+from tests.ingest_process import GREGOREO, ROOT, IngestProcess, ServerProcess, series, write
 from tests.port_client import socket_directory
 from tests.proc import until
 from tests.shard_processes import CHECK, ShardProcesses, delivered
@@ -294,6 +294,74 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         }
         [open_alert] = get_json(query, "/api/shard")[1]["open_alerts"]
         assert (open_alert["check"], open_alert["group"]) == ("hot", {"host": "a"})
+    finally:
+        shard.close()
+
+
+@pytest.mark.process
+def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver_that_is_killed(
+    tmp_path: Path, directory: Path
+) -> None:
+    """300 redefinitions are two records of the log, and what the first decided is one write of
+    the audit in several records. `deliver` follows as they come, and is killed between the
+    closing of a check and its announcement. It reports 100 at a time, so the next one tells
+    again what the last hundred begun had, and nothing else twice."""
+    count, line = 300, 352  # an even line: the announcement of the 176th check
+
+    def files(threshold: float) -> list[File]:
+        # Names of one length, so one matcher: one sample is every check's.
+        made = [sized(f"c{n:03}", 250, threshold) for n in range(count)]
+        return [
+            {"type": "threshold", "name": one.name, "matcher": matcher_of(one)}
+            | {"threshold": threshold}
+            for one in made
+        ]
+
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver"])
+    gateway = f"http://{shard.processes['gateway'].listening()}"
+
+    def lines() -> list[tuple[int, str, str]]:
+        # Whole ones: `deliver` may be writing the last.
+        said = [json.loads(each) for each in shard.journal.read_bytes().split(b"\n")[:-1]]
+        return [(one["lsn"], one["notification"], one["check"]) for one in said]
+
+    def started(threshold: float) -> None:
+        configure(shard.config, *files(threshold))
+        shard.start("ingest")
+        shard.processes["ingest"].listening()
+
+    def nothing_owed() -> bool:
+        return bool(json.loads(get(gateway, "/status")[2])["owed"]["count"] == 0)
+
+    try:
+        started(0.5)
+        batch = [series(files(0.5)[0]["matcher"], int(time.time() * 1000), 0.95)]
+        until(lambda: write(gateway, batch) == 204, "a 204")
+        until(lambda: shard.journal.exists() and len(lines()) == count, "every alert to be told")
+        until(nothing_owed, "every alert to be reported")
+        shard.stop("deliver")
+        shard.stop("ingest")
+        where = ["--data", shard.data, "--journal", shard.journal, "--socket", shard.socket]
+        command = [sys.executable, "-m", "tests.dying_deliver", "before", line, "deliver", *where]
+        shard.processes["deliver"] = ServerProcess([str(each) for each in command])
+        started(0.6)
+        assert shard.processes["deliver"].proc.wait(30) == -signal.SIGKILL
+        first = lines()[count:]
+        shard.start("deliver")
+        until(nothing_owed, "every notification to be reported")
+        again = lines()[count + len(first) :]
+        shard.stop("ingest")
+        found = verified(shard.data)
+        wanted = [
+            (fact.lsn, notification, fact.event.check)
+            for fact in found.facts[count:]
+            for notification in ("check_removed", "alert_transition")
+        ]
+        assert len(wanted) == 2 * count
+        assert first == wanted[: line - 1]
+        assert again == wanted[(line - 1) // 100 * 100 :]
+        assert set(delivered(shard.data).values()) == {1}
+        assert [name.lsn for name in delivered(shard.data)][count:] == [lsn for lsn, *_ in wanted]
     finally:
         shard.close()
 
