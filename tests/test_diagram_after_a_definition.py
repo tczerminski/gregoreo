@@ -39,6 +39,8 @@ def _up(threshold: float, wait: int | None = None, name: str = "up") -> bytes:
 
 
 type Step = Callable[[History], object]
+type Life = bytes | tuple[int, float] | None
+"""A definition, a sample with its time, or a drop of the series."""
 
 
 def _defined(threshold: float, wait: int | None = None, name: str = "up") -> Step:
@@ -200,6 +202,61 @@ def test_what_a_definition_saw_is_told_of_the_series_that_is_drawn(
         for at in (5, 6, 7):
             _written(0, at, 0.86)
     assert _opening(_last_alert(data)) == WAITED
+
+
+# A drop ends the life of a series. Its next one has a clock of its own, and may begin earlier.
+LIVES: dict[str, tuple[list[Life], str]] = {
+    "back after the definition": (
+        [_up(0.9, 3), (101, 0.1), (102, 0.85), None, _up(0.8, 3), (5, 0.86), (6, 0.86), (7, 0.86)],
+        WAITED,
+    ),
+    "back after the definition, below the threshold first": (
+        [
+            *(_up(0.9, 3), (101, 0.1), None, _up(0.8, 3)),
+            *((5, 0.1), (6, 0.86), (7, 0.86), (8, 0.86)),
+        ],
+        f"0.1 . OK . | {WAITED}",
+    ),
+    "back after the definition, and past the time it had": (
+        [_up(0.9, 3), (6, 0.85), None, _up(0.8, 3), (5, 0.86), (6, 0.86), (7, 0.86)],
+        WAITED,
+    ),
+    "back before the definition": (
+        [
+            *(_up(0.9, 3), (101, 0.1), None, (3, 0.85), (4, 0.85)),
+            *(_up(0.8, 3), (5, 0.86), (6, 0.86), (7, 0.86)),
+        ],
+        WAITED,
+    ),
+    "dropped after the definition": (
+        [
+            *(_up(0.9, 3), (101, 0.85), _up(0.8, 3), (102, 0.86), None),
+            *((5, 0.86), (6, 0.86), (7, 0.86)),
+        ],
+        WAITED,
+    ),
+}
+
+
+@pytest.mark.parametrize("story", LIVES)
+def test_what_a_definition_saw_of_a_series_that_came_back_is_told_by_its_own_clock(
+    tmp_path: Path, story: str
+) -> None:
+    """The times of the life before say nothing of the one that the alert is of."""
+    steps, columns = LIVES[story]
+    data = tmp_path / "data"
+    labels = {**MATCHER, "host": "a"}
+    with open_disk_store(data, [], Receipts(), lambda: 0) as store:
+        for step in steps:
+            if step is None:
+                store.drop_series(labels, "the host is gone")
+            elif isinstance(step, bytes):
+                change(store, {"up": step})
+            else:
+                assert store.append(labels, *step) is not None
+    section = _last_alert(data)
+    assert withheld_in(section) == []
+    assert _opening(section) == columns
 
 
 def test_a_resolvings_diagram_begins_inside_its_alert(history: History) -> None:
