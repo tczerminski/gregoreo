@@ -1253,6 +1253,17 @@ def test_a_snapshot_of_version_9_is_refused_by_its_number() -> None:
             snapshot_codec.decode(_stream(body, version=9))
 
 
+@pytest.mark.parametrize("version", [9, 11])
+def test_another_version_is_told_by_its_number_whatever_follows_it(version: int) -> None:
+    # What follows the number is that version's own: a length or a CRC that is wrong by this
+    # one's layout is no damage. Told so, it would send an operator to look for a bad disk.
+    [stream] = _stream(_body(), version=version)
+    _, length, crc = struct.unpack_from("<BQI", stream)
+    for head in ((version, length + 1, crc), (version, length, crc ^ 1)):
+        with pytest.raises(WALCorrupted, match=f"unknown snapshot version {version}$"):
+            snapshot_codec.decode([struct.pack("<BQI", *head) + _body()])
+
+
 def test_decode_refuses_version_3() -> None:
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):

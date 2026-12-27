@@ -11,6 +11,7 @@ tests/test_bundle_record.py.
 
 import dataclasses
 import hashlib
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -197,8 +198,19 @@ def test_a_cited_lsn_anywhere_before_the_fact_is_kept(lsn: int, cited: int) -> N
 @pytest.mark.parametrize("cited", [(900,), (901,), (2**64,), (-1,), (500, 400), (500, 500)])
 def test_the_encoder_refuses_what_no_definition_cites(cited: tuple[int, ...]) -> None:
     # Its own LSN, a later one, one no log has, one before the log, and two of them.
-    with pytest.raises(ValueError, match="check defined can't be encoded"):
+    # Told with both: which of them is wrong cannot be known.
+    said = rf"check defined can't be encoded.*\b900\b.*{re.escape(str(cited))}"
+    with pytest.raises(ValueError, match=said):
         encoded(defined(UP_07), *cited, lsn=900)
+
+
+def test_a_stored_definition_is_refused_with_what_is_wrong_in_it() -> None:
+    with pytest.raises(ValueError, match=r"\b900\b.*\b901\b"):
+        decoded(stored_of(UP_07, AT, 901), 900)
+    # As its first byte: whatever follows is of a layout that nobody knows, too little included.
+    for stored in (stored_of(UP, signature=7), stored_of(UP, signature=7)[:9]):
+        with pytest.raises(ValueError, match=r"signature 7\b"):
+            decoded(stored, 900)
 
 
 @pytest.mark.parametrize("at", [-(2**63), -1, 0, 1, 2**32, 2**63 - 1])

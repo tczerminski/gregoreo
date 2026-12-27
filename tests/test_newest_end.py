@@ -101,7 +101,8 @@ def test_a_removal_that_is_not_after_the_newest_end_is_illegal(lsn: int) -> None
     reported, checks = _reported()
     checks.restore({"up": _defined(UP, 300)})
     reported.restore(1200)
-    with pytest.raises(IllegalFact, match=rf"\b{lsn}\b.*\b1200\b"):
+    said = rf"{UP_IDENTITY}\b.*\b{lsn}\b.*\b1200\b"
+    with pytest.raises(IllegalFact, match=said):
         reported.apply(_removed(UP_IDENTITY, lsn, 300))
     assert (reported.newest_end, checks.snapshot()) == (1200, {"up": _defined(UP, 300)})
     reported.apply(_removed(UP_IDENTITY, 1201, 300))

@@ -146,6 +146,15 @@ def test_the_refusal_tells_what_was_replaced_by_each_side() -> None:
     assert re.search(sides, str(refusal.value)), refusal.value
 
 
+def test_the_refusal_tells_when_each_side_was_written() -> None:
+    m, starts, truth = _write(LIES["another time"], (4,))
+    at = next(iter(truth.values())).event.at
+    with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
+        verify_log(m, None)
+    sides = rf"\b{at ^ 1}\b.* in the snapshot\b.*\b{at}\b.* in the log\b"
+    assert re.search(sides, str(refusal.value)), refusal.value
+
+
 @pytest.mark.parametrize("number", [1, 2, 3, 4])
 @pytest.mark.parametrize("lie", LIES)
 def test_a_lie_in_any_snapshot_is_found_by_verify_and_a_full_read(lie: str, number: int) -> None:
