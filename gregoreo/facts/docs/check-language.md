@@ -609,6 +609,9 @@ end while the check that reads it lives (Appendix A.11).
   its check's definition. So an escalation that is changed while the
   alert it watches stands delivered stays silent until that alert opens
   again.
+- **Open:** `absent` knows only the keys that reported since its check's
+  definition. So a check changed while a key is silent, its alert open,
+  says nothing of that key until it reports and stops again.
 - From then on the state is part of a snapshot. A start takes it from
   there, so it does not begin a check anew.
 - A check that names another knows nothing of what that check decided or
@@ -2217,9 +2220,9 @@ State bound: 3 cells per key, whatever the history: O(1).
 
 This state depends on every value since the key began, or since the
 check was defined if that is later (Section 6.7). No later value makes
-it quite forget where it began. `delivery` (Section 9.13) is the other
-operator whose value can depend on that without a bound in time: a
-delivery from before the definition is unknown to it.
+it quite forget where it began. The values of `delivery` (Section 9.13)
+and `absent` (Section 9.10) can depend on the definition's place without
+a bound in time too (Section 6.7).
 
 **Evidence.** `inputs`: the arriving point. Added members: `mean`,
 `deviation` (`sqrt(var)`), both from before the point, `alpha`, and
@@ -2949,12 +2952,12 @@ lives.
 
 | | `all_firing` | `any_firing` |
 |---|---|---|
-| some named check has never evaluated the key | `none` | `none` |
+| some named check has not evaluated the key since this check was defined | `none` | `none` |
 | otherwise | `1.0` when every one is FIRING, else `0.0` | `1.0` when at least one is FIRING, else `0.0` |
 
-A check that has never evaluated the key gives no value, not `0`: the
-rule of a missing side of a join (Section 9.5), and `none` never moves a
-phase (Section 4.6). A check that has evaluated it and never fired is
+A check that has not evaluated the key since then gives no value, not
+`0`: the rule of a missing side of a join (Section 9.5), and `none` never
+moves a phase (Section 4.6). A check that has evaluated it and never fired is
 OK. So `any_firing` fires with the first side that fires, once every
 named check has seen a sample for the key (Appendix A.19).
 
@@ -3002,11 +3005,11 @@ A key does not end while the check that reads it lives, as for
   `check`, `version`, `group` and the alert's state after it: OK, or
   FIRING when the alert opened before this check was defined (Section
   6.7);
-- for a check that has never evaluated the key: a claim with
-  `"value": null`.
+- for a check that has not evaluated the key since this check was
+  defined: a claim with `"value": null`.
 
-Added member `missing`: `[]`, or the names of the checks that have never
-evaluated the key.
+Added member `missing`: `[]`, or the names of the checks that have not
+evaluated the key since this check was defined.
 
 **Errors.** GRG0208: `checks` has fewer than 2 or more than 8
 references, is not in ascending order, or holds two equal references.
