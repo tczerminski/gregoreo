@@ -97,6 +97,23 @@ def _quarantine_of(identity: str, snapshot: Snapshot) -> Snapshot:
     return dataclasses.replace(snapshot, problems=(of_another,))
 
 
+def _refuses(data: Path, lied: int, forgotten: str, read: Callable[[DiskMedium], object]) -> None:
+    """`read` refuses the log in `data` for the snapshot at `lied`, which has nothing of
+    `forgotten`, and changes no file."""
+    before = {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
+    with (
+        DiskMedium(data, base_of, read_only=read is verify_log) as medium,
+        pytest.raises(WALCorrupted) as refusal,
+    ):
+        read(medium)
+    said = str(refusal.value)
+    identities = (HOT_60_IDENTITY, HOT_65_IDENTITY, NEW_IDENTITY)
+    assert [one for one in identities if one in said] == [forgotten]
+    assert str(lied) in said
+    after = {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
+    assert after == before
+
+
 @pytest.mark.parametrize("wanted", [None, BOTH, {}], ids=["no config", "the same", "none"])
 @pytest.mark.parametrize("rolled", [False, True], ids=["fact replayed", "fact before the hot tail"])
 @pytest.mark.parametrize(
@@ -131,22 +148,43 @@ def test_a_snapshot_that_forgot_a_check_in_force_is_refused(
         with _opened(medium) as store:
             assert log_of(store).roll(lambda lsn: damage(store.snapshot(lsn)))
             lied = log_of(store).segments()[-1].start
-    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    _refuses(tmp_path, lied, forgotten, lambda medium: _opened(medium, wanted).close())
+    _refuses(tmp_path, lied, forgotten, verify_log)
 
-    def _refused(read: Callable[[], object]) -> None:
-        with pytest.raises(WALCorrupted) as refusal:
-            read()
-        said = str(refusal.value)
-        identities = (HOT_60_IDENTITY, HOT_65_IDENTITY, NEW_IDENTITY)
-        assert [one for one in identities if one in said] == [forgotten]
-        assert str(lied) in said
 
+def test_a_quarantine_of_the_life_before_explains_no_missing_section(tmp_path: Path) -> None:
+    """The same bytes again are a second life, and they are well: what is known of the first says
+    nothing of it."""
     with DiskMedium(tmp_path, base_of) as medium:
-        _refused(lambda: _opened(medium, wanted).close())
-    with DiskMedium(tmp_path, base_of, read_only=True) as medium:
-        _refused(lambda: verify_log(medium))
-    after = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
-    assert after == before
+        with _opened(medium, BOTH, Lives(hot=[Raises]), segment_size=1 << 20) as store:
+            store.append(TEMP_A, AT, 62.0)
+            [of_the_first] = store.snapshot(log_of(store).segments()[-1].end).problems
+        _opened(medium, {"new": NEW}, segment_size=1 << 20).close()
+        with _opened(medium, BOTH) as store:
+            assert log_of(store).roll(
+                lambda lsn: dataclasses.replace(
+                    _without_section(HOT_60_IDENTITY, store.snapshot(lsn)), problems=(of_the_first,)
+                )
+            )
+            lied = log_of(store).segments()[-1].start
+    _refuses(tmp_path, lied, HOT_60_IDENTITY, lambda medium: _opened(medium).close())
+    _refuses(tmp_path, lied, HOT_60_IDENTITY, verify_log)
+
+
+def test_the_first_snapshot_of_what_a_start_replays_is_judged_too(tmp_path: Path) -> None:
+    """A check of it may have ended since, and then the newest snapshot says nothing of it. It
+    decided in what is replayed, so it must run there, and cannot. `verify` starts at the oldest
+    snapshot of the log, which here is another: this one it holds to its bytes alone."""
+    with DiskMedium(tmp_path, base_of) as medium:
+        with _opened(medium, BOTH, segment_size=1 << 20) as store:
+            store.append(TEMP_A, AT, 62.0)
+        with _opened(medium, segment_size=300) as store:
+            forgets = partial(_without_section, HOT_60_IDENTITY)
+            assert log_of(store).roll(lambda lsn: forgets(store.snapshot(lsn)))
+            lied = log_of(store).segments()[-1].start
+            store.append_batch([(TEMP_A, AT + n, 62.0) for n in range(1, 20)])  # and rolls
+            assert [one.start for one in log_of(store).segments()][-2] == lied
+    _refuses(tmp_path, lied, HOT_60_IDENTITY, lambda medium: _opened(medium).close())
 
 
 # --- what comes near it, and is no damage ----------------------------------------------------
