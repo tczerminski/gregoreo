@@ -1,11 +1,10 @@
 # A shard written by another revision
 
-`config/` was written on 2026-12-26. `data/` was written on 2026-12-27 by a trial of the snapshot version 10 and the audit
-format 6, made to prove its tests and in no commit: the first directory with them, not written by the code that reads it
-here. The one of the versions before, of c19f98bd, is `tests/fixtures/snapshot-v9/`, which is refused. Its `deliver`
-found no room for its first line and ended, and nobody started it again. So four notifications are owed and the delivery
-problem is open. Each format is there: the WAL with its snapshots (version 10), three `.col` files (1), the catalog and
-the audit (6). The check's definition is a fact of the log, and in the snapshots.
+`config/` was written on 2026-12-26, `data/` on 2026-12-27 by ad846ce6, the first revision with the snapshot version 10
+and the audit format 6. The one of the versions before, of c19f98bd, is `tests/fixtures/snapshot-v9/`, which is refused.
+Its `deliver` found no room for its first line and ended, and nobody started it again. So four notifications are owed
+and the delivery problem is open. Each format is there: the WAL with its snapshots (version 10), three `.col` files (1),
+the catalog and the audit (6). The check's definition is a fact of the log, and in the snapshots.
 
 `tests/test_directory_of_the_release_before.py` serves a copy of it. When a format's version is raised, that test fails
 on purpose, as no reader of an older one is kept (ADR 0042). Then replace `data/` by one that the first revision with the
