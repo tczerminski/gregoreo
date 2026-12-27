@@ -29,7 +29,7 @@ from tests.definitions_in_force import (
     Gone,
     InForce,
     append_fact,
-    snapshot_at,
+    rolled_at,
     state_of,
 )
 from tests.definitions_section import identity_of
@@ -66,7 +66,7 @@ def _write(lie: Lie, lied: Collection[int]) -> Written:
             append_fact(log, live, fact)
         said: Definitions | None = lie(live.said()) if number in lied else live.said()
         assert said is not None
-        assert log.roll(partial(snapshot_at, said=said))
+        assert log.roll(partial(rolled_at, said=said))
     starts = [s.start for s in log.segments()]
     log.close()
     return Written(m, starts, live.said())
@@ -261,7 +261,7 @@ def test_a_snapshot_that_missed_the_last_fact_before_it_is_refused(last: Fact) -
     append_fact(log, live, last)
     sound = copied(m)
     # The newest end is right, so that the definitions alone are behind.
-    assert log.roll(partial(snapshot_at, said=behind, newest_end=live.newest_end))
+    assert log.roll(partial(rolled_at, said=behind, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
@@ -282,7 +282,7 @@ def test_a_snapshot_that_keeps_a_removed_check_is_refused_wherever_the_log_rolle
     assert log.roll(live.snapshot)
     before = live.said()
     append_fact(log, live, Gone("up", AT + 1))
-    assert log.roll(partial(snapshot_at, said=before, newest_end=live.newest_end))
+    assert log.roll(partial(rolled_at, said=before, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
@@ -318,7 +318,7 @@ def _write_ends(
         for fact in facts:
             append_fact(log, live, fact)
         end = lie(live.newest_end) if number in lied else live.newest_end
-        assert log.roll(partial(snapshot_at, said=live.said(), newest_end=end))
+        assert log.roll(partial(rolled_at, said=live.said(), newest_end=end))
     starts = [s.start for s in log.segments()]
     log.close()
     assert starts[1] < live.newest_end < starts[2]

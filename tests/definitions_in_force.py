@@ -5,12 +5,19 @@ it. Whether the log rolls between two facts, and where, changes nothing. Takes n
 the code under test but the facts.
 """
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
 from gregoreo.facts.domain import DeliveryRestored, Recorded
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.checks.definition import (
+    CheckDefined,
+    CheckRemoved,
+    InvalidDefinition,
+    check_of,
+)
+from gregoreo.facts.domain.events import CheckQuarantined, ErrorValue
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium
@@ -55,12 +62,29 @@ class InForce:
 
     def snapshot(self, lsn: int) -> Snapshot:
         """What a roll asks for."""
-        return snapshot_at(lsn, self.said(), self.newest_end)
+        return rolled_at(lsn, self.said(), self.newest_end)
 
 
 def snapshot_at(lsn: int, said: Definitions, newest_end: int = 0) -> Snapshot:
+    """The definitions alone, for the bytes of their section. A log that has it is damaged."""
     alerts = empty_snapshot(lsn).open_alerts
     return Snapshot(lsn, {}, (), alerts, {}, definitions=said, newest_end=newest_end)
+
+
+def rolled_at(lsn: int, said: Definitions, newest_end: int = 0) -> Snapshot:
+    """What a store writes as it rolls, with these definitions and no series: of each check its
+    section, or its quarantine if the bytes cannot run."""
+    sections: dict[str, bytes] = {}
+    out: list[Recorded[CheckQuarantined]] = []
+    for entry in sorted(said.values(), key=lambda entry: entry.lsn):
+        identity = entry.event.identity
+        try:
+            sections[identity] = check_of(entry.event.definition).snapshot()
+        except InvalidDefinition as error:
+            fact = CheckQuarantined(identity, entry.lsn, None, ErrorValue.of(error), AT)
+            out.append(Recorded(entry.lsn + 1, fact))
+    bare = snapshot_at(lsn, said, newest_end)
+    return dataclasses.replace(bare, checks=sections, problems=tuple(out))
 
 
 def defined(definition: bytes = UP, at: int = AT) -> CheckDefined:

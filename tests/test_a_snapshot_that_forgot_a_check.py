@@ -1,0 +1,265 @@
+"""A definition in force that a snapshot has no more of is damage (docs/adr/0089).
+
+Of each check in force a snapshot has the section, or the fact that says why there is none: its
+`CheckQuarantined`. One with neither is of a check that no start could run and nobody would hear
+of. So such a log is refused, by a start and by `verify`, and left as it was found.
+
+The writer has no way to leave one. The log rolls at the end of a batch or a drop alone, never
+in a start, and a check that is out has its fact in the log by then. The second half of this
+module goes the ways that come near: cut at each write, over retention, and with versions that
+ended before the snapshot.
+"""
+
+import dataclasses
+from collections.abc import Callable, Mapping
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+from gregoreo.facts.domain import CheckDefined, CheckQuarantined, Recorded
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.definition import check_of
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_store_over
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from gregoreo.verify import verify_log
+from tests.check_facts import (
+    AT,
+    HOT_60,
+    HOT_60_IDENTITY,
+    HOT_65,
+    HOT_65_IDENTITY,
+    NEW,
+    NEW_IDENTITY,
+    OTHER_SEMANTICS,
+    OTHER_SEMANTICS_IDENTITY,
+)
+from tests.medium_tools import files
+from tests.shard_starts import TEMP_A, Lives
+from tests.stores import append_reported, copied, holds, log_of, with_log
+from tests.test_checks_from_the_log import Raises
+
+type Damage = Callable[[Snapshot], Snapshot]
+
+BOTH = {"hot": HOT_60, "new": NEW}
+
+
+def _opened(
+    medium: Medium,
+    definitions: Mapping[str, bytes] | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
+    *,
+    segment_size: int = 1,
+    retention: Retention | None = None,
+    now: int = AT,
+) -> TimeSeriesStore:
+    """A store as the roots build it. By default the log rolls after each batch."""
+    log = LogWriter(medium, segment_size)
+    store = open_store_over(
+        log,
+        (),
+        lambda: now,
+        retention=retention,
+        scrapers=None,
+        definitions=definitions,
+        check_of=check_of,
+    )
+    return with_log(store, log, medium)
+
+
+# --- the damage ------------------------------------------------------------------------------
+
+
+def _without_section(identity: str, snapshot: Snapshot) -> Snapshot:
+    assert identity in snapshot.checks
+    kept = {one: section for one, section in snapshot.checks.items() if one != identity}
+    return dataclasses.replace(snapshot, checks=kept)
+
+
+def _without_quarantine(snapshot: Snapshot) -> Snapshot:
+    assert HOT_60_IDENTITY not in snapshot.checks
+    assert len(snapshot.problems) == 1
+    return dataclasses.replace(snapshot, problems=())
+
+
+def _quarantine_of(identity: str, snapshot: Snapshot) -> Snapshot:
+    """The quarantine there is, said of another check."""
+    [entry] = snapshot.problems
+    assert holds(entry, CheckQuarantined)
+    of_another = Recorded(entry.lsn, dataclasses.replace(entry.event, identity=identity))
+    return dataclasses.replace(snapshot, problems=(of_another,))
+
+
+@pytest.mark.parametrize("wanted", [None, BOTH, {}], ids=["no config", "the same", "none"])
+@pytest.mark.parametrize(
+    ("damage", "forgotten"),
+    [
+        # `hot` is out and says so: what is known of one check explains no other.
+        (partial(_without_section, NEW_IDENTITY), NEW_IDENTITY),
+        (_without_quarantine, HOT_60_IDENTITY),
+        (partial(_quarantine_of, HOT_65_IDENTITY), HOT_60_IDENTITY),
+    ],
+    ids=["no section", "no quarantine", "the quarantine of another version"],
+)
+def test_a_snapshot_that_forgot_a_check_in_force_is_refused(
+    tmp_path: Path, damage: Damage, forgotten: str, wanted: Mapping[str, bytes] | None
+) -> None:
+    """Whatever the config wants: one that removes the check would hide that it did not run."""
+    with DiskMedium(tmp_path, base_of) as medium:
+        with _opened(medium, BOTH, Lives(hot=[Raises]), segment_size=1 << 20) as store:
+            store.append(TEMP_A, AT, 62.0)
+        with _opened(medium) as store:
+            assert log_of(store).roll(lambda lsn: damage(store.snapshot(lsn)))
+            lied = log_of(store).segments()[-1].start
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    def _refused(read: Callable[[], object]) -> None:
+        with pytest.raises(WALCorrupted) as refusal:
+            read()
+        said = str(refusal.value)
+        identities = (HOT_60_IDENTITY, HOT_65_IDENTITY, NEW_IDENTITY)
+        assert [one for one in identities if one in said] == [forgotten]
+        assert str(lied) in said
+
+    with DiskMedium(tmp_path, base_of) as medium:
+        _refused(lambda: _opened(medium, wanted).close())
+    with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+        _refused(lambda: verify_log(medium))
+    after = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
+
+
+# --- what comes near it, and is no damage ----------------------------------------------------
+
+
+def _newest_snapshot(medium: MemoryMedium) -> Snapshot:
+    log = LogWriter(copied(medium))
+    try:
+        snapshot, _ = log.recover()
+    finally:
+        log.close()
+    assert snapshot is not None
+    return snapshot
+
+
+def _out(medium: MemoryMedium) -> list[str]:
+    """The checks in force that the newest snapshot has no section of. The snapshot says why."""
+    snapshot = _newest_snapshot(medium)
+    without = [
+        entry.event.identity
+        for entry in snapshot.definitions.values()
+        if entry.event.identity not in snapshot.checks
+    ]
+    said = [e.event.identity for e in snapshot.problems if holds(e, CheckQuarantined)]
+    assert without == said
+    return without
+
+
+def _is_accepted(medium: MemoryMedium, out: list[str]) -> None:
+    """A start runs all but `out`, the next one writes nothing, and `verify` finds no fault."""
+    again = medium.crash()
+    with _opened(again) as store:
+        assert [problem.subject for problem in store.problems()] == out
+    before = files(again)
+    with _opened(again) as store:
+        assert [problem.subject for problem in store.problems()] == out
+    assert files(again) == before
+    verify_log(again)
+
+
+def _defined_by_hand(medium: MemoryMedium, definition: bytes) -> None:
+    """Put in force by a record alone: what a start leaves that was killed right after it."""
+    log = LogWriter(medium)
+    try:
+        for _ in log.recover()[1]:
+            pass
+        log.finish_recovery()
+        append_reported(log, CheckDefined.of(definition, AT))
+    finally:
+        log.close()
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
+@pytest.mark.parametrize("ill", ["cannot run", "raises"])
+def test_no_cut_between_a_check_that_goes_out_and_its_quarantine_forgets_it(
+    ill: str, *, torn: bool
+) -> None:
+    """A start and three batches, each of which rolls, killed at each of their writes: with
+    bytes that cannot run, which the start finds, and with a check that raises at a sample."""
+    rolled_since = 0
+    for write in range(1, 100):
+        medium = MemoryMedium()
+        if ill == "cannot run":
+            _opened(medium, {"hot": HOT_60}).close()
+            _defined_by_hand(medium, OTHER_SEMANTICS)
+            identity, kinds = OTHER_SEMANTICS_IDENTITY, Lives()
+        else:
+            _opened(medium, {"hot": HOT_60}).close()
+            identity, kinds = HOT_60_IDENTITY, Lives(hot=[Raises])
+        medium = medium.crash()
+        medium.fail_after(write, torn=torn)
+        try:
+            with _opened(medium, check_of=kinds) as store:
+                for n in range(3):
+                    store.append(TEMP_A, AT + n, 62.0)
+        except SimulatedCrash:
+            done = False
+        else:
+            done = True
+        medium = medium.crash()
+        # The fact is in a snapshot or after the newest; or there is none yet, and then the
+        # definition is after the newest snapshot or its section is in it.
+        out = _out(medium)
+        assert out in ([], [identity])
+        rolled_since += out == [identity]
+        with _opened(medium) as store:
+            found = [problem.subject for problem in store.problems()]
+        assert found in ([], [identity])
+        assert found == [identity] or ill == "raises"  # it is well now, and no fact says no
+        assert not out or found == out
+        _is_accepted(medium, found)
+        if done:
+            break
+    else:
+        pytest.fail("never ran to its end")
+    assert out == [identity]
+    assert rolled_since > 1
+
+
+def test_a_quarantine_whose_fact_retention_took_is_in_the_snapshot() -> None:
+    medium, retention = MemoryMedium(), Retention(1_000)
+    with _opened(medium, BOTH, Lives(hot=[Raises]), retention=retention) as store:
+        store.append(TEMP_A, AT, 62.0)
+        [problem] = store.problems()
+    for now in (AT + 2_000, AT + 4_000, AT + 6_000):
+        with _opened(medium, retention=retention, now=now) as store:
+            store.append(TEMP_A, now, 62.0)
+    assert _out(medium) == [HOT_60_IDENTITY]
+    with _opened(medium, retention=retention, now=AT + 6_000) as store:
+        assert problem.id < log_of(store).segments()[0].start
+        assert store.problems() == (problem,)
+    verify_log(medium)
+
+
+@pytest.mark.parametrize("kinds", [[], [Raises]], ids=["well", "quarantined"])
+@pytest.mark.parametrize("then", [{"hot": HOT_65}, {}], ids=["redefined", "removed"])
+def test_a_version_that_ended_before_the_snapshot_is_not_missed_in_it(
+    then: Mapping[str, bytes], kinds: list[type[Raises]]
+) -> None:
+    medium = MemoryMedium()
+    with _opened(medium, {"hot": HOT_60}, Lives(hot=kinds)) as store:
+        store.append(TEMP_A, AT, 62.0)
+    with _opened(medium, then) as store:
+        store.append(TEMP_A, AT + 1, 62.0)  # and rolls
+    snapshot = _newest_snapshot(medium)
+    assert HOT_60_IDENTITY not in snapshot.checks
+    assert list(snapshot.checks) == ([HOT_65_IDENTITY] if then else [])
+    assert _out(medium) == []
+    _is_accepted(medium, [])

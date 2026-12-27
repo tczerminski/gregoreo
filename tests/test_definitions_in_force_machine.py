@@ -21,7 +21,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.verify import verify_log
 from tests.check_facts import AT, CPU_80, CPU_90, EVERY_KEY, OTHER_SEMANTICS, UP
 from tests.definition_lies import LIES
-from tests.definitions_in_force import Fact, Gone, InForce, append_fact, snapshot_at, state_of
+from tests.definitions_in_force import Fact, Gone, InForce, append_fact, rolled_at, state_of
 from tests.definitions_section import identity_of
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule
@@ -129,7 +129,7 @@ class DefinitionsMachine(RuleBasedStateMachine):
             lies |= {"no newest end": (truth, 0)}
         name = data.draw(st.sampled_from(sorted(lies)))
         said, newest_end = lies[name]
-        assert log.roll(partial(snapshot_at, said=said, newest_end=newest_end))
+        assert log.roll(partial(rolled_at, said=said, newest_end=newest_end))
         log.close()
         event(f"a lie: {name}")
         for full_read in (False, True):
