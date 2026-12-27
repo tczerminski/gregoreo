@@ -20,11 +20,13 @@ is beyond retention (tests/test_verify.py).
 
 import contextlib
 from collections.abc import Callable, Iterator
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
 
+from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     Delivered,
     DeliveryRestored,
@@ -124,6 +126,8 @@ def test_the_kinds_of_fact_a_bundle_holds_have_a_row_each() -> None:
     rows: Any = FACT_ROWS
     with pytest.raises(TypeError):
         del rows[FactKind.CHECK_REMOVED]
+    with pytest.raises(FrozenInstanceError):
+        rows[FactKind.CHECK_REMOVED].ends = False
 
 
 def test_the_numbers_of_the_record_and_of_the_signatures() -> None:
@@ -463,20 +467,26 @@ SPOILT: dict[str, tuple[bytes, str]] = {
     "a COUNT one over": (payload_of(definition_of(UP), count=2), ""),
     "a COUNT one under": (payload_of(definition_of(UP), removal_of(300), count=1), ""),
     "the greatest COUNT": (payload_of(definition_of(UP), count=2**32 - 1), ""),
+    # Below 0 as an i32: a loop of that many facts makes none, and nothing is left over.
+    "a COUNT of 2^31 and no fact": (payload_of(count=2**31), "truncated"),
+    "the greatest COUNT and no fact": (payload_of(count=2**32 - 1), "truncated"),
     # The kinds, and the signatures of each, are closed lists.
     "kind 0": (payload_of(b"\0" + definition_of(UP)[1:]), "kind"),
     "kind 3": (payload_of(b"\3" + definition_of(UP)[1:]), "kind"),
     "kind 255 behind a sound fact": (
         payload_of(definition_of(UP), b"\xff" + removal_of(300)[1:]),
-        "kind",
+        r"kind of fact 255\b",
     ),
     "a definition of signature 2": (payload_of(definition_of(UP, signature=2)), "signature"),
     "a definition of signature 255": (
         payload_of(definition_of(UP, 300, signature=255)),
-        "signature",
+        r"signature 255\b",
     ),
     "a removal of signature 1": (payload_of(removal_of(300, signature=1)), "signature"),
-    "a removal of signature 255": (payload_of(removal_of(300, signature=255)), "signature"),
+    "a removal of signature 255": (
+        payload_of(removal_of(300, signature=255)),
+        r"signature 255\b",
+    ),
     # The signature fixes how many roles there are, with no count to disagree: a role less
     # or more moves every field after it.
     "a replacing definition with no distance": (payload_of(definition_of(UP, signature=1)), ""),
@@ -503,6 +513,11 @@ SPOILT: dict[str, tuple[bytes, str]] = {
         "distance",
     ),
     "a length of 65,535 and 3 bytes": (payload_of(b"\1\0\xff\xff" + UP[:3]), ""),
+    # As an i16 it is -17: from the definition's place, a byte before the record's end.
+    "a length of 65,519, a byte and a fact more": (
+        payload_of(definition_of(UP, length=65_519) + b"\0", count=2),
+        "",
+    ),
     "a length one over": (payload_of(definition_of(UP, length=146)), ""),
     "a length one under": (payload_of(definition_of(UP, length=144)), ""),
     "a name longer than the record": (payload_of(removal_of(300)[:10] + b"\xff\xffabc"), ""),
@@ -636,6 +651,28 @@ def test_each_fact_is_written_with_the_distance_to_what_it_cites() -> None:
         assert _read(m, full_read=full_read)[-2:] == written
 
 
+def test_the_lsn_after_a_name_counts_its_bytes_and_not_its_letters() -> None:
+    from gregoreo.facts.infrastructure.bundle_codec import fact_lsns
+
+    # KIND, SIGNATURE, the distance, 4 letters in 7 bytes, and the version, each with a LENGTH.
+    size = 2 + 8 + 2 + 7 + 2 + 16
+    first = LSN + FIRST
+    assert list(fact_lsns(LSN, [(removed("żółw", "f28eb6c4bca665e9"), (300,))])) == [
+        first,
+        first + size,
+    ]
+
+
+def test_the_log_that_keeps_nothing_answers_for_a_bundle_too() -> None:
+    # The store's log in a benchmark, whose LSNs count the facts.
+    log = MemoryEventLog()
+    log.append_bundle([(defined(UP), ())], AT)
+    assert log.append_bundle([(defined(UP_07), (0,)), (defined(HOT_60), ())], AT) == [
+        Recorded(1, defined(UP_07), context=(0,)),
+        Recorded(2, defined(HOT_60)),
+    ]
+
+
 def _cpu_removed() -> CheckRemoved:
     check, version = CPU_90_IDENTITY.split("@")
     return removed(check, version)
@@ -680,6 +717,7 @@ def test_one_fact_that_cannot_be_written_refuses_the_whole_bundle() -> None:
         ([sound, (removed(), ())], ValueError),
         ([(removed(), ()), sound], ValueError),
         ([sound, (removed(at=AT + 1), (at.up,))], ValueError),
+        ([(removed(at=AT + 1), (at.up,))], ValueError),  # alone, of another time than AT
         ([], ValueError),
         ([sound, *_many(4, 16_384)], TooLargeForTheLog),
     ):
@@ -710,10 +748,10 @@ ELSEWHERE: dict[str, Callable[[Facts], int]] = {
     "the byte before the fact": lambda at: at.end + FIRST - 1,
 }
 CITING: dict[str, tuple[Callable[[int], bytes], str]] = {
-    "replaced": (lambda back: definition_of(UP_07, back), UP_07_IDENTITY),
-    "defined": (removal_of, UP_IDENTITY),
+    "replaced": (lambda back: definition_of(UP_07, back), f"{UP_07_IDENTITY} defined"),
+    "defined": (removal_of, f"{UP_IDENTITY} removed"),
 }
-"""A fact by its role: its bytes, given the distance, and its identity."""
+"""A fact by its role: its bytes, given the distance, and what a refusal says of it."""
 
 
 @pytest.mark.parametrize("case", ELSEWHERE)
@@ -722,11 +760,11 @@ def test_a_fact_that_cites_anything_but_the_definition_refuses_the_log(
     role: str, case: str
 ) -> None:
     m, at = _log()
-    write, identity = CITING[role]
+    write, said = CITING[role]
     cited = ELSEWHERE[case](at)
     payload = payload_of(write(at.end + FIRST - cited))
     assert append_record(m, segment_file(0), BUNDLE, payload) == at.end
-    says = rf"{identity}.*\b{cited}\b"
+    says = rf"{said}.*\b{cited}\b"
     refused_as_found(m, says)
     refused_as_found(m, says, full_read=True)
     verify_refuses(m, says)
@@ -736,14 +774,14 @@ def test_a_fact_that_cites_anything_but_the_definition_refuses_the_log(
 def test_a_fact_that_cites_a_removal_refuses_the_log(role: str) -> None:
     # Of the same check, and a fact that begins at the LSN cited: only its kind is wrong.
     m, at = _log()
-    write, identity = CITING[role]
+    write, said = CITING[role]
     log = recovered(m)
     removal = append_reported(log, removed(), at.up).lsn
     log.close()
     second = m.size(segment_file(0))
     payload = payload_of(write(second + FIRST - removal))
     assert append_record(m, segment_file(0), BUNDLE, payload) == second
-    says = rf"{identity}.*\b{removal}\b"
+    says = rf"{said}.*\b{removal}\b"
     refused_as_found(m, says)
     refused_as_found(m, says, full_read=True)
     verify_refuses(m, says)
@@ -793,6 +831,19 @@ def test_facts_that_cite_what_they_should_are_read() -> None:
             Recorded(first, defined(UP_07), context=(at.up,)),
             Recorded(second, _cpu_removed(), context=(at.cpu,)),
         ]
+
+
+def test_a_definition_that_cites_its_own_version_is_read_and_refused_by_the_start() -> None:
+    # The log holds the reference alone, and that is sound: a definition of this name. That a
+    # version in force is not defined again is the rule of what is in force.
+    m, at = _log()
+    payload = payload_of(definition_of(UP, at.end + FIRST - at.up))
+    append_record(m, segment_file(0), BUNDLE, payload)
+    for full_read in (False, True):
+        assert _read(m, full_read=full_read)[-1] == Recorded(
+            at.end + FIRST, defined(UP), context=(at.up,)
+        )
+    verify_refuses(m, rf"{UP_IDENTITY}.*\b{at.end + FIRST}\b")
 
 
 # --- a start: the definition cited was not the one in force ----------------------------

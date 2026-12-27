@@ -1678,6 +1678,20 @@ def test_a_wrong_cause_nobody_can_look_up_is_refused_all_the_same(back: int, rol
     _start_refuses(lives.medium, says)
 
 
+@pytest.mark.parametrize("role", _ENDING)
+def test_the_log_looks_a_cause_up_from_the_first_segment_it_reads(role: str) -> None:
+    # A byte before it, nothing was read that says what is there. At its first byte is a
+    # header, and no definition.
+    lives = _Lives.written()
+    first = lives.log.segments()[-2].start
+    lives.damaged_by(role, first - 1)
+    log_tools.recovered(lives.medium, 1).close()
+    lives = _Lives.written()
+    lives.damaged_by(role, first)
+    with pytest.raises(WALCorrupted, match=rf"{_ENDING[role]}.*\b{first}\b"):
+        log_tools.recovered(lives.medium, 1)
+
+
 def _start_refuses(medium: MemoryMedium, match: str) -> None:
     """With the check that is said to be removed or redefined, and without it."""
     before = medium_tools.files(medium)
