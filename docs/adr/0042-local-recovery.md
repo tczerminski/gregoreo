@@ -779,8 +779,11 @@ the line `check sections checked at the codec level only`.
 
 `verify` accepted logs that a start refuses. A start takes the first snapshot from the hot tail, and
 refuses one that lacks the section of a check in force. A full read takes the first from the oldest
-segment, and never asks the one that the start asks. So a full read that lost no file is followed by a
-start's own read, in the same pass and under the same retry. A refusal found only there begins
+segment, and never asks the one that the start asks. So each full read that stands is followed by a
+start's own read, in the same pass and under the same retry. A full read during which files went stands
+once the facts explain them, and is followed by it too: an `ingest` that compacts or deletes each hour does so in
+every full read of a long log, and leaving the start's read out there would leave it out always. A refusal found only there begins
 `as a start reads it: `. Options were asking every snapshot of the full read (a second copy of what a
 start asks, and refusals of snapshots that no start uses) or this. Cost: one start more for each
-`verify`.
+`verify`. What stays open: a start also writes to the audit what it lacks, and `verify` writes nothing. So an
+`audit.log` put back from an older copy can stop a start that `verify` let pass.

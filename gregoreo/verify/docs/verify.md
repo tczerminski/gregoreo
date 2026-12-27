@@ -24,15 +24,20 @@ So it accepts what a full-read start accepts. Then it reads the log as a start d
 ## Then as a start reads it
 
 After a sound full read, the same pass reads the log once more as the next start will: the catalog and
-the hot tail, under a read-only store. So `verify` refuses what a start refuses. The two reads take their
+the hot tail, under a read-only store. So `verify` refuses what a start refuses
+as it reads. The two reads take their
 state from different places. A full read takes the first snapshot from the oldest segment. A start
 takes it from the hot tail, and asks that snapshot for the section of each check in force. What only
 this read refuses begins `as a start reads it: `, for example `as a start reads it: snapshot: segment
 1770's section of hot@d5917603778777ea: none, and no fact says the check is out`.
 
-This read is left out when a segment that the full read had opened is gone by its end. A retention that
-runs during the pass does that, and so does a compaction. The full read then stands alone, if a fact says why the
-segment went. To have both, run `verify` again.
+It is made after every full read that stands, also after one during which files went, once the facts
+have said why. A file that goes during this read makes the pass one to repeat
+([below](#beside-a-log-that-moves)).
+
+**What a start can still refuse:** a start also writes to the audit what the audit lacks, and `verify`,
+which writes nothing, does not. So an `audit.log` put back from an older copy can stop a start that
+`verify` let pass.
 
 ## What it reports
 
@@ -64,7 +69,7 @@ stale catalog generation. Two rules keep `verify` honest there:
 - A segment the pass read whole whose file is gone at the end stands only
   if the manifest, read again locally, says a fact made it go (retention
   below every retained segment, or a compaction that listed it compacted).
-  It is not read again. No fact explaining it is damage.
+  The full read is not made again, and the start's read follows. No fact explaining it is damage.
 - A pass that fails is read again only if the log visibly moved: the
   manifest changed between the local reads before and after it, a file went
   while it was read again, or a missed file is one a local start would do

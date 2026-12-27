@@ -21,8 +21,9 @@ nothing but `gregoreo/__main__.py` imports it. Terms are defined in the
 ## Reads and writes
 
 It reads the log in `--data` through a read-only `DiskMedium`: every record
-through a `LogReader(full_read=True)` under a store that takes no writes, the
-layout through a local `LogReader`. No lock, no sync, no file created or
+through a `LogReader(full_read=True)` under a store that takes no writes, then the hot tail through a
+local `LogReader` under another such store, as a start does. The layout, to see whether the log moved, it
+reads through a local `LogReader` alone. No lock, no sync, no file created or
 deleted. So it runs beside `ingest`. It writes its verdict as one line to stdout or stderr,
 and after a sound one a line for each finding that is no damage ([verify.md](docs/verify.md),
 "What it reports").

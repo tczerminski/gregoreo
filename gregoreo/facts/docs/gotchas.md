@@ -546,7 +546,8 @@ root [gotchas](../../../docs/gotchas.md).
 - **What to do:** bring `audit.log` back from the newest copy of the same log, but
   only if the copy holds more entries than the file it replaces. A start adds to
   it only what follows its last entry and is in the hot tail, so an older copy
-  can lose more than it brings back.
+  can lose more than it brings back. It can also stop the start that is to add to it, and
+  `gregoreo verify` does not say so beforehand: it writes nothing, so it does not try.
 - **Why:** a crash leaves the audit behind by the last write at most, and that is
   what a start makes good. What could close it is `verify` deriving the audit
   again over its full read.
