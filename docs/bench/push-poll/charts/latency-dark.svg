@@ -2,12 +2,12 @@
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg xmlns:xlink="http://www.w3.org/1999/xlink" width="576pt" height="360pt" viewBox="0 0 576 360" xmlns="http://www.w3.org/2000/svg" version="1.1">
- <title>Push fires 71.5 µs after the anomalous sample is written at the median, with 10,000 series</title>
+ <title>Push fires 113 µs after the anomalous sample is written at the median, with 10,000 series</title>
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:title>Push fires 71.5 µs after the anomalous sample is written at the median, with 10,000 series</dc:title>
+    <dc:title>Push fires 113 µs after the anomalous sample is written at the median, with 10,000 series</dc:title>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -179,9 +179,9 @@ L -3 0
     </g>
    </g>
    <g id="line2d_13">
-    <path d="M 94.288335 190.05647 
-L 256.767459 192.670853 
-L 419.246584 194.761857 
+    <path d="M 94.288335 155.374493 
+L 256.767459 147.640043 
+L 419.246584 152.73243 
 " clip-path="url(#p18de62a3e7)" style="fill: none; stroke: #5a9cf0; stroke-width: 2; stroke-linecap: square"/>
     <defs>
      <path id="mde6666a2fd" d="M 0 4 
@@ -197,20 +197,20 @@ z
 " style="stroke: #212121; stroke-width: 1.5"/>
     </defs>
     <g clip-path="url(#p18de62a3e7)">
-     <use xlink:href="#mde6666a2fd" x="94.288335" y="190.05647" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
-     <use xlink:href="#mde6666a2fd" x="256.767459" y="192.670853" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
-     <use xlink:href="#mde6666a2fd" x="419.246584" y="194.761857" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="94.288335" y="155.374493" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="256.767459" y="147.640043" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="419.246584" y="152.73243" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
     </g>
    </g>
    <g id="line2d_14">
-    <path d="M 94.288335 115.367627 
-L 256.767459 144.893859 
-L 419.246584 155.896413 
+    <path d="M 94.288335 118.731139 
+L 256.767459 106.886214 
+L 419.246584 107.951081 
 " clip-path="url(#p18de62a3e7)" style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #5a9cf0; stroke-width: 2"/>
     <g clip-path="url(#p18de62a3e7)">
-     <use xlink:href="#mde6666a2fd" x="94.288335" y="115.367627" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
-     <use xlink:href="#mde6666a2fd" x="256.767459" y="144.893859" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
-     <use xlink:href="#mde6666a2fd" x="419.246584" y="155.896413" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="94.288335" y="118.731139" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="256.767459" y="106.886214" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
+     <use xlink:href="#mde6666a2fd" x="419.246584" y="107.951081" style="fill: #5a9cf0; stroke: #212121; stroke-width: 1.5"/>
     </g>
    </g>
    <g id="patch_3">
@@ -224,20 +224,20 @@ L 437.76 266.71
 " style="fill: none; stroke: #5c5c5c; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_15">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #5a9cf0" x="427.246584" y="197.099748" transform="rotate(-0 427.246584 197.099748)">■</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #5a9cf0" x="427.246584" y="155.070321" transform="rotate(-0 427.246584 155.070321)">■</text>
    </g>
    <g id="text_16">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #e6e6e6" x="438.246584" y="197.100099" transform="rotate(-0 438.246584 197.100099)">push, median: 71.5 µs</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #e6e6e6" x="438.246584" y="155.070672" transform="rotate(-0 438.246584 155.070672)">push, median: 113 µs</text>
    </g>
    <g id="text_17">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #5a9cf0" x="427.246584" y="158.234304" transform="rotate(-0 427.246584 158.234304)">■</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #5a9cf0" x="427.246584" y="110.288972" transform="rotate(-0 427.246584 110.288972)">■</text>
    </g>
    <g id="text_18">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #e6e6e6" x="438.246584" y="158.234656" transform="rotate(-0 438.246584 158.234656)">push, p99: 110 µs</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #e6e6e6" x="438.246584" y="110.289323" transform="rotate(-0 438.246584 110.289323)">push, p99: 158 µs</text>
    </g>
   </g>
   <g id="text_19">
-   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #e6e6e6" transform="translate(11.52 29.055078)">Push fires 71.5 µs after the anomalous sample is written at the median,</text>
+   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #e6e6e6" transform="translate(11.52 29.055078)">Push fires 113 µs after the anomalous sample is written at the median,</text>
    <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #e6e6e6" transform="translate(11.52 44.440781)">with 10,000 series</text>
   </g>
   <g id="text_20">
@@ -245,7 +245,7 @@ L 437.76 266.71
    <text style="font-size: 9.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #a6a6a6" transform="translate(11.52 75.253906)">scenario, K=1 check, memory mode. Poll's data-time delay is in the key table.</text>
   </g>
   <g id="text_21">
-   <text style="font-size: 6.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #a6a6a6" x="11.52" y="349.798477" transform="rotate(-0 11.52 349.798477)">gregoreo 855223d · fdatasync · Python 3.14.4 · AMD EPYC 9V45 96-Core Processor · Linux 7.0.0-1024-azure · preset full</text>
+   <text style="font-size: 6.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #a6a6a6" x="11.52" y="349.798477" transform="rotate(-0 11.52 349.798477)">gregoreo c515193 · fdatasync · Python 3.14.4 · AMD EPYC 7763 64-Core Processor · Linux 7.0.0-1024-azure · preset full</text>
   </g>
   <g id="text_22">
    <text style="font-size: 7.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #a6a6a6" transform="translate(11.52 329.405459)">Processing times come from a busy loop. A process that sleeps between scrapes runs slower, so push latency and utilizations far below 1.0</text>
