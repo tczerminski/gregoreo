@@ -10,7 +10,9 @@
   amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): a section with the
   definitions in force; amended 2026-12-26: no config in the snapshot, version 9;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the newest end,
-  and what a definition replaced, version 10
+  and what a definition replaced, version 10;
+  amended 2026-12-27 by [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  no definition as the cause of a notification, version 11
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)

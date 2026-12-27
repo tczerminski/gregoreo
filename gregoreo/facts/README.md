@@ -25,7 +25,7 @@ share only what is in this package.
 - `infrastructure/`: the log's formats and their versions (the record
   file, the segment's EVENTS, its bundles of reported facts and the stored form of a
   definition in the audit and a snapshot (`bundle_codec.py`), the records of single
-  facts, the snapshot (version 10, with the definitions in force and the newest
+  facts, the snapshot (version 11, with the definitions in force and the newest
   end), the `.col`, the catalog, the audit), the medium they are written on
   (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and

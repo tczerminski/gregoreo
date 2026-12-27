@@ -576,7 +576,9 @@ root [gotchas](../../../docs/gotchas.md).
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
   version 9 and the audit format 5. Since a definition says which one it replaced (ADR
   [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)) the snapshot is
-  version 10, with the newest end too, and the audit format 6. Where the
+  version 10, with the newest end too, and the audit format 6. Since no alert is caused by a definition (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md))
+  the snapshot is version 11 and the audit format 7. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.

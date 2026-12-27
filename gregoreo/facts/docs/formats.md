@@ -52,6 +52,10 @@ connection's opening.
 
 Surprising behaviour of these formats is in [gotchas.md](gotchas.md).
 
+**The cause of a decision** is a `u8` in the audit and in a snapshot: 0 a sample, 2 a dropped series. Code
+1 was a definition's. It is retired: refused as unknown, and never given to another cause (ADR
+[0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+
 ## The DELIVERED record
 
 Record type 28 in a segment, and the body of the audit's kind 6, byte for byte the same
