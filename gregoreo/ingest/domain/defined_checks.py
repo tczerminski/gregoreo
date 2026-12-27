@@ -20,6 +20,7 @@ from gregoreo.facts.domain.checks.definition import (
     check_of,
 )
 from gregoreo.facts.domain.events import Recorded
+from gregoreo.ingest.domain.reported import IllegalFact
 
 # How many names may be defined at once. Every definition in force is in the snapshot each
 # segment begins with, so this bounds that snapshot: at 250 bytes a definition 100,000 are
@@ -36,11 +37,6 @@ class NotDefined(ValueError):
 
 class TooManyChecks(ValueError):
     """Another name would be over MAX_CHECKS."""
-
-
-class IllegalFact(ValueError):
-    """A fact of the log that the lifecycle of its entity does not allow. Of its own
-    type, so that a start refuses the log that holds it as corrupted (`open_store_over`)."""
 
 
 class DefinedChecks:

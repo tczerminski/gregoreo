@@ -260,7 +260,8 @@ The body of the audit's kind 1 since format 4, 30 bytes for `up@e1b2d5cd41b197ca
 Two facts have this entry, each at its own LSN and with its own AT: a `CheckRemoved`, and a
 `CheckDefined` that gives a name another version, for the version it ends. It is never the time the entry
 was written: a start writes the entries a crash kept back, and they must be the same bytes. The
-definition a fact cites is not in the entry.
+definition a fact cites is not in the entry. Beside a `CheckDefined` that replaced nothing (SIGNATURE 0) the
+entry is refused: a name's first definition ended no version.
 
 ## What is owed, in a snapshot
 
@@ -287,7 +288,11 @@ which checks run at the snapshot's LSN. Little endian:
 | LENGTH | `u32` | how many bytes of payload follow |
 | PAYLOAD | bytes | the definition, as in the audit (above) |
 
-Each name is there once, and each definition has an LSN of its own. The definition of `up` above,
+Each name is there once, and each definition has an LSN of its own. The LSNs in REPLACED are other ones
+again: none is the LSN of a definition in the section, none is NEWEST_END (unless that is 0, none), and no
+two are the same. What was replaced is in force no more, and one definition ended it, not a removal.
+
+The definition of `up` above,
 defined at LSN 300 and written at 1765000000000, is the whole section of a shard
 with that one check, whose last removal was at LSN 1200, in 180 bytes:
 

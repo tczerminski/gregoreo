@@ -8,7 +8,11 @@ from typing import Protocol
 from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedEvent
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain.defined_checks import IllegalFact
+
+
+class IllegalFact(ValueError):
+    """A fact of the log that the lifecycle of its entity does not allow. Of its own
+    type, so that a start refuses the log that holds it as corrupted (`open_store_over`)."""
 
 
 class Lifecycle(Protocol):

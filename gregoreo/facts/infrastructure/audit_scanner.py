@@ -130,8 +130,11 @@ class AuditScanner:
                 case CheckRemovedEntry():
                     if isinstance(fact, CheckDefinedEntry):
                         defined = fact.defined
+                        # A name's first definition cites none, and ended none.
                         return (
-                            decision.check == defined.check and decision.version != defined.version
+                            bool(fact.context)
+                            and decision.check == defined.check
+                            and decision.version != defined.version
                         )
                     return fact is decision
                 case TransitionEntry(cause=Cause.CHECK_DEFINED):

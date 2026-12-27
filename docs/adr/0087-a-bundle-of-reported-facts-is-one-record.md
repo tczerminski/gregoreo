@@ -123,7 +123,12 @@ question what a rule replaced has an answer once retention deleted the record.
 | the LSN cited | `u64` | with SIGNATURE 1 alone; below the definition's own |
 | LENGTH, DEFINITION | `u16`, bytes | |
 
-A removal has none. A snapshot holds what is in force, and the audit's entry of a removal is shared
+A fact is ended once. So a snapshot is refused, by its writer and its reader, if a definition in it
+replaced one that is in force there too, or that another one replaced, or the newest end; and the
+audit if a version ends beside a definition that replaced nothing. The oldest snapshot retained and the
+audit have no log before them to contradict them, so they are held to what they say themselves.
+
+A removal has no stored form. A snapshot holds what is in force, and the audit's entry of a removal is shared
 with the version that another one ends (ADR 0086).
 
 ### The newest end

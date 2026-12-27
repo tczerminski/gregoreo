@@ -14,7 +14,7 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config
-from gregoreo.ingest.domain.defined_checks import IllegalFact
+from gregoreo.ingest.domain.reported import IllegalFact
 
 
 class LogKeptMoving(Exception):

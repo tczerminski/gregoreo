@@ -212,7 +212,10 @@ class Succession:
                 held = table.get(first)
                 if held is None:
                     return "none"
-                return f"LSN {held.lsn}, written at {held.event.at}, citing {held.context}"
+                return (
+                    f"{held.event.identity} at LSN {held.lsn}, written at {held.event.at}, "
+                    f"citing {held.context}"
+                )
 
             first = min(i for i in said.keys() | replayed.keys() if said.get(i) != replayed.get(i))
             raise WALCorrupted(

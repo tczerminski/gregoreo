@@ -242,7 +242,8 @@ def check_definitions(snapshot: Snapshot) -> None:
     """ValueError unless the snapshot's definitions and its newest end are what it can hold:
     each definition under its check's name, from a fact of its own before the snapshot; one of
     every check that has a section, in the version that has it; and the newest end before the
-    snapshot too, at the LSN of no definition.
+    snapshot too. The LSNs of the definitions, the newest end and the LSNs cited as replaced all
+    differ: what was replaced is in force no more, and one fact ended it, no removal.
 
     The rule of the sections is all that holds the oldest snapshot retained, which nothing in
     the log contradicts. A deciding projection that is no `Check` has no section, and needs no
@@ -259,6 +260,15 @@ def check_definitions(snapshot: Snapshot) -> None:
     # 0 is none: a log begins with its first segment's header, so nothing ended there.
     if (end := snapshot.newest_end) and (end >= snapshot.lsn or end in at):
         raise ValueError(f"a newest end at LSN {end}, after its snapshot or a definition's LSN")
+    taken = at | {end} if end else at
+    for defined in snapshot.definitions.values():
+        for cited in defined.context:
+            if cited in taken:
+                raise ValueError(
+                    f"{defined.event.identity} replaced a definition at LSN {cited}, which is "
+                    "in force, was removed or was replaced by another"
+                )
+            taken.add(cited)
     in_force = {defined.event.identity for defined in snapshot.definitions.values()}
     if undefined := snapshot.checks.keys() - in_force:
         raise ValueError(f"no definition of {min(undefined)}, a check with a section")
