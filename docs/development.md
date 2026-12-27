@@ -253,7 +253,8 @@ Four more markers are left out of the plain run too:
   branch, in the `dev` service, and nightly or on demand in CI, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
   `tests/test_check_lives_timelapse.py`, checks that come, change, go and come back, runs one week in
-  the gate and four here.
+  the gate and four here. `tests/test_lives_of_many_checks.py`, 24 random lives of shards whose
+  starts write several records and are cut anywhere, runs here alone.
 
 The machines run a few dozen examples each in the plain run, to keep it
 a gate run before each commit. The deep run is the same tests with 300

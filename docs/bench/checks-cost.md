@@ -147,6 +147,9 @@ been read; that a start does not grow with the closed segments is measured by
 | Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.34 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
 | Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
 
+The 33,554,432 bytes, half a segment, are the bound planned for the definitions that come through the
+ingest port. Nothing holds a shard to it today, and a start is not to be held to it.
+
 Open: whether the pass is sliced, and whether it is left out while no segment of the hot tail
 holds a sample. Both are decided with the change that lets checks come to a running shard; these
 are the numbers it starts from.
