@@ -1,0 +1,423 @@
+"""Random histories of two clients that report bundles, lose answers and report again:
+`Entities.judge` against a plain model.
+
+Each client reads the log up to some fact, which may be an old one, and decides from what it
+read. A bundle is judged and its answer comes, or is lost, or the bundle itself is on its way
+still. Any bundle that was ever sent may arrive again, unchanged, at any later step. After a
+refusal because of another's change (15) or an end (19) a client reads again, and reports
+again by itself only if it read nothing new about the entities of its bundle, three times at
+most. Else a person decides, from what is in force.
+
+The model is the list of the facts written. It is asked for the same verdict. And what the
+rule is for is asserted of the list alone, with no word of the rule: whoever wrote a fact
+knew every earlier one about its entity, and a bundle that was accepted once writes nothing
+when it comes again. From these two no change is undone by one who has not seen it, and no
+entity that ended comes back.
+"""
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import ClassVar, NamedTuple
+
+from hypothesis import event, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    invariant,
+    precondition,
+    run_state_machine_as_test,
+)
+
+from gregoreo.facts.domain.bundle import Bundle, ReportedFact
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.events import Recorded
+from gregoreo.facts.domain.port import RefusalCode
+from gregoreo.ingest.domain import entities
+from tests.check_facts import AT
+from tests.drawn_definitions import up_with
+from tests.drawn_types import initialize, rule
+from tests.hypothesis_profiles import examples
+from tests.reported_kinds import DEFINED, LOG_ID, Shard, define, refused, remove
+
+NAMES = ("hot", "new", "up")
+CONTENTS = {
+    name: [up_with(name=b'"%s"' % name.encode(), threshold=t) for t in (b"0.5", b"1.5", b"2.5")]
+    # Of semantics nobody implements here: in force only since an earlier release.
+    + [b'{"name":"%s","semantics":2}' % name.encode()]
+    for name in NAMES
+}
+NAME_OF = {content: name for name, contents in CONTENTS.items() for content in contents}
+OTHER_SEMANTICS = {contents[-1] for contents in CONTENTS.values()}
+NOTHING = b"{"  # names no entity
+ANOTHER_LOG = bytes(16)
+BEFORE_A_FACT = 29  # bytes of a record before its first fact
+
+
+def name_of(fact: ReportedFact) -> str | None:
+    return NAME_OF.get(fact.content) if fact.kind is DEFINED else fact.content.decode()
+
+
+class Written(NamedTuple):
+    lsn: int
+    name: str
+    content: bytes | None  # None: the entity ended
+    cited: tuple[int, ...]
+
+
+class Model:
+    """The facts written, and what the rule says of them. It shares no code with the subject."""
+
+    def __init__(self) -> None:
+        self.facts: list[Written] = []
+
+    def in_force(self, up_to: int) -> dict[str, Written]:
+        newest = {fact.name: fact for fact in self.facts if fact.lsn <= up_to}
+        return {name: fact for name, fact in newest.items() if fact.content is not None}
+
+    def news(self, names: set[str | None], since: int) -> list[Written]:
+        return [fact for fact in self.facts if fact.lsn > since and fact.name in names]
+
+    def newest_end(self) -> int:
+        return max((fact.lsn for fact in self.facts if fact.content is None), default=0)
+
+    def verdict(self, bundle: Bundle, end: int) -> tuple[list[tuple[int, int, int]], list[object]]:
+        """The refusals: place, code and LSN. And for each fact in its place the LSN it has
+        already, or None if it is to be written."""
+        if bundle.log_id != LOG_ID:
+            return [(1, 20, 0)], []
+        if bundle.read_up_to > end:
+            return [(1, 19, self.newest_end())], []
+        refusals, answers = [], list[object]()
+        for place, fact in enumerate(bundle.facts, 1):
+            name, ends = name_of(fact), fact.kind is not DEFINED
+            now = self.in_force(end).get(name or "")
+            lsn = now.lsn if now else 0
+            code, said, answer = 0, 0, None
+            if name is None or (ends and not fact.replaces):
+                code = 16
+            elif name in [name_of(before) for before in bundle.facts[: place - 1]]:
+                code = 17
+            elif fact.replaces > end:
+                code, said = 15, lsn
+            elif now and now.content == fact.content:
+                answer = lsn
+            elif ends and not now:
+                answer = 0
+            elif fact.replaces != lsn:
+                code, said = 15, lsn
+            elif not now and bundle.read_up_to < self.newest_end():
+                code, said = 19, self.newest_end()
+            elif fact.content in OTHER_SEMANTICS:
+                code = 16
+            if code:
+                refusals.append((place, code, said))
+            answers.append(answer)
+        return refusals, answers
+
+
+@dataclass
+class Sent:
+    client: int
+    bundle: Bundle
+    tries: int = 1
+    accepted: bool = False
+    answered: bool = True
+
+
+_CLIENTS = st.integers(0, 1)
+_ONE_EACH = st.lists(st.sampled_from(NAMES), min_size=1, max_size=3, unique=True)
+_ANY_NAMES = st.lists(st.sampled_from(NAMES), min_size=1, max_size=3)
+_FATES = st.sampled_from(["answered", "answered", "the answer lost", "on its way"])
+_ARRIVED = st.sampled_from(["answered", "the answer lost"])
+
+REACHED = {
+    "written: a first definition",
+    "written: a redefinition",
+    "written: a removal",
+    "so already: a definition",
+    "so already: a removal",
+    "refused: 15 with the LSN in force",
+    "refused: 15 with nothing in force",
+    "refused: a REPLACES beyond the end of the log",
+    "refused: 16 before the rules",
+    "refused: 16 after the rules",
+    "refused: 17",
+    "refused: 19 after an end",
+    "refused: 19 beyond the end of the log",
+    "refused: 20",
+    "a bundle written in part",
+    "a repeat with nothing changed",
+    "a repeat after another client's change",
+    "a repeat after another client's end",
+    "a repeat after its own client's change",
+    "a repeat of a bundle that never arrived",
+    "a repeat of a refused bundle",
+    "a repeat of a first definition that somebody ended",
+    "a report again by itself",
+    "a report again by itself, accepted",
+    "left to a person",
+    "left to a person after three tries",
+    "of semantics no longer implemented, no news",
+    "restored",
+}
+
+
+class TwoClientsMachine(RuleBasedStateMachine):
+    # Over the examples of a run, for the test of the reach below.
+    reached: ClassVar[Counter[str]] = Counter()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shard = Shard()
+        self.model = Model()
+        self.end = 100
+        self.restored_at = 0  # the end of the log then: once more at the same one says nothing
+        self.sent: list[Sent] = []
+        self.refused: list[Sent] = []  # those whose client has yet to read again
+        self.wrote: dict[int, int] = {}  # by LSN: which client wrote it
+
+    def _reach(self, what: str) -> None:
+        TwoClientsMachine.reached[what] += 1
+        event(what)
+
+    # --- a client ---
+
+    def _read(self, data: st.DataObject) -> int:
+        """Up to where a client read: the newest fact, any earlier one, or none."""
+        lsns = [0, *(fact.lsn for fact in self.model.facts)]
+        return lsns[-1] if data.draw(st.booleans()) else data.draw(st.sampled_from(lsns))
+
+    @rule(data=st.data(), client=_CLIENTS, fate=_FATES)
+    def report(self, data: st.DataObject, client: int, fate: str) -> None:
+        read_up_to = self._read(data)
+        view = self.model.in_force(read_up_to)
+        facts = []
+        for name in data.draw(_ONE_EACH | _ONE_EACH | _ANY_NAMES):
+            known = view[name].lsn if name in view else 0
+            if known and data.draw(st.booleans()):
+                facts.append(remove(name, known))
+            else:
+                # What is in force already, too, as whoever runs a command twice does.
+                same = [view[name].content or b""] * 2 if known else []
+                content = data.draw(st.sampled_from(CONTENTS[name] + CONTENTS[name][:3] + same))
+                facts.append(define(content, known))
+        self._send(Sent(client, Bundle(LOG_ID, read_up_to, tuple(facts))), fate)
+
+    @precondition(lambda self: self._behind())
+    @rule(data=st.data(), client=_CLIENTS)
+    def report_a_first_definition_read_before_an_end_elsewhere(
+        self, data: st.DataObject, client: int
+    ) -> None:
+        """Refused though nothing happened to its entity: the client may do it again by itself.
+        The other rules hardly ever lead there."""
+        name, read_up_to = data.draw(st.sampled_from(self._behind()))
+        fact = define(data.draw(st.sampled_from(CONTENTS[name][:3])))
+        self._send(Sent(client, Bundle(LOG_ID, read_up_to, (fact,))), "answered")
+
+    def _behind(self) -> list[tuple[str, int]]:
+        """The names with nothing in force and nothing new after a fact below the newest end,
+        each with the LSN of that fact."""
+        newest, in_force = self.model.newest_end(), self.model.in_force(self.end)
+        return [
+            (name, fact.lsn)
+            for name in NAMES
+            for fact in self.model.facts
+            if name not in in_force and fact.lsn < newest and not self.model.news({name}, fact.lsn)
+        ]
+
+    @precondition(lambda self: len(self.sent) % 3 == 2)
+    @rule(data=st.data(), client=_CLIENTS)
+    def report_in_error(self, data: st.DataObject, client: int) -> None:
+        """A client with a fault, or of another log: of what it says nothing may be written
+        that its bundle does not entitle it to."""
+        name = data.draw(st.sampled_from(NAMES))
+        lsns = [0, self.end, *(fact.lsn for fact in self.model.facts)]
+        # Or where the next fact will lie: a repeat could then match it by accident.
+        ahead = self.end + BEFORE_A_FACT
+        lsn = ahead if data.draw(st.booleans()) else data.draw(st.sampled_from(lsns))
+        wrong = [define(NOTHING), remove(name, 0), remove(name, lsn)]
+        wrong += [define(content, lsn) for content in CONTENTS[name]]
+        facts = tuple(data.draw(st.lists(st.sampled_from(wrong), min_size=1, max_size=2)))
+        log_id = data.draw(st.sampled_from([LOG_ID, LOG_ID, ANOTHER_LOG]))
+        read_up_to = data.draw(st.sampled_from([self._read(data), self.end, self.end + 1]))
+        self._send(Sent(client, Bundle(log_id, read_up_to, facts)), "the answer lost")
+
+    @precondition(lambda self: self.sent)
+    @rule(data=st.data(), fate=_ARRIVED)
+    def repeat(self, data: st.DataObject, fate: str) -> None:
+        # Of an accepted one more often than their share: that is what the rule is about.
+        accepted = [sent for sent in self.sent if sent.accepted]
+        biased = data.draw(st.booleans())
+        sent = data.draw(st.sampled_from(accepted if accepted and biased else self.sent))
+        names = {name_of(fact) for fact in sent.bundle.facts}
+        news = self.model.news(names, sent.bundle.read_up_to)
+        if not sent.answered:
+            self._reach("a repeat of a bundle that never arrived")
+        elif not sent.accepted:
+            self._reach("a repeat of a refused bundle")
+        else:
+            own = [fact for fact in news if self.wrote.get(fact.lsn) == sent.client]
+            others = [fact for fact in news if fact not in own]
+            if others:
+                self._reach("a repeat after another client's change")
+            if any(fact.content is None for fact in others):
+                self._reach("a repeat after another client's end")
+            if len(own) > len(sent.bundle.facts):
+                self._reach("a repeat after its own client's change")
+        self._arrives(sent, fate)
+
+    @precondition(lambda self: self.refused)
+    @rule(data=st.data(), fate=_FATES)
+    def read_again(self, data: st.DataObject, fate: str) -> None:
+        sent = self.refused.pop(data.draw(st.integers(0, len(self.refused) - 1)))
+        read_up_to = max(self._read(data), sent.bundle.read_up_to)  # it may lag still
+        names = {name_of(fact) for fact in sent.bundle.facts}
+        news = [f for f in self.model.news(names, sent.bundle.read_up_to) if f.lsn <= read_up_to]
+        if news:
+            self._reach("left to a person")
+        elif sent.tries == 3:
+            self._reach("left to a person after three tries")
+        else:
+            self._reach("a report again by itself")
+            again = Bundle(LOG_ID, read_up_to, sent.bundle.facts)
+            self._send(Sent(sent.client, again, sent.tries + 1), fate)
+
+    # --- on the way, and there ---
+
+    def _send(self, sent: Sent, fate: str) -> None:
+        self.sent.append(sent)
+        if fate == "on its way":
+            sent.answered = False
+        else:
+            self._arrives(sent, fate)
+
+    def _arrives(self, sent: Sent, fate: str) -> None:
+        bundle = sent.bundle
+        verdict = self.shard.judge(
+            *bundle.facts, read_up_to=bundle.read_up_to, log_id=bundle.log_id, end=self.end
+        )
+        refusals, answers = self.model.verdict(bundle, self.end)
+        repeated, sent.answered = sent.accepted, True
+        if refusals:
+            assert refused(verdict) == refusals
+            for place, code, lsn in refusals:
+                self._refusal(sent, place, code, lsn)
+            by_others = {15, 19} >= {code for _, code, _ in refusals}
+            if by_others and bundle.read_up_to <= self.end and fate == "answered":
+                self.refused.append(sent)
+            return
+
+        assert isinstance(verdict, entities.Judged)
+        assert verdict.known == {p: lsn for p, lsn in enumerate(answers, 1) if lsn is not None}
+        assert [p for p, _, _ in verdict.written] == [
+            p for p, lsn in enumerate(answers, 1) if lsn is None
+        ]
+        # The rule's end: a bundle accepted once is so, or refused, for good.
+        assert not (repeated and verdict.written)
+        if repeated:
+            self._reach("a repeat with nothing changed")
+        elif sent.tries > 1:
+            self._reach("a report again by itself, accepted")
+        if verdict.written and verdict.known:
+            self._reach("a bundle written in part")
+        for place in verdict.known:
+            self._known(bundle.facts[place - 1])
+        sent.accepted = True
+        self._write(sent, verdict)
+
+    def _known(self, fact: ReportedFact) -> None:
+        if fact.content in OTHER_SEMANTICS:
+            self._reach("of semantics no longer implemented, no news")
+        kind = "a definition" if fact.kind is DEFINED else "a removal"
+        self._reach(f"so already: {kind}")
+
+    def _refusal(self, sent: Sent, place: int, code: int, lsn: int) -> None:
+        if code == RefusalCode.ANOTHER_IN_FORCE:
+            if sent.bundle.facts[place - 1].replaces > self.end:
+                self._reach("refused: a REPLACES beyond the end of the log")
+            self._reach(f"refused: 15 with {'the LSN' if lsn else 'nothing'} in force")
+        elif code == RefusalCode.INVALID_CONTENT:
+            sound = sent.bundle.facts[place - 1].content in OTHER_SEMANTICS
+            self._reach(f"refused: 16 {'after' if sound else 'before'} the rules")
+        elif code == RefusalCode.ENDED_SINCE_READ:
+            beyond = sent.bundle.read_up_to > self.end
+            self._reach(f"refused: 19 {'beyond the end of the log' if beyond else 'after an end'}")
+            if sent.accepted and not beyond:
+                self._reach("a repeat of a first definition that somebody ended")
+        else:
+            self._reach(f"refused: {code}")
+
+    def _write(self, sent: Sent, verdict: entities.Judged) -> None:
+        self.end += BEFORE_A_FACT
+        for place, fact, cited in verdict.written:
+            lsn, asked = self.end, sent.bundle.facts[place - 1]
+            self.end += 40
+            # Of the list of facts alone: its client knew all there is about the entity, for
+            # it read so far or names the newest one.
+            knew = max(sent.bundle.read_up_to, asked.replaces)
+            assert self.model.news({fact.check}, knew) == []
+            before = self.model.in_force(lsn).get(fact.check)
+            assert cited == (() if before is None else (before.lsn,))
+            if isinstance(fact, CheckDefined):
+                assert (fact.definition, asked.kind) == (asked.content, DEFINED)
+                content: bytes | None = asked.content
+                self._reach(f"written: a {'redefinition' if before else 'first definition'}")
+            else:
+                assert before is not None
+                assert before.content is not None
+                old = CheckDefined.of(before.content, AT)
+                assert fact == CheckRemoved(fact.check, old.version, AT)
+                content = None
+                self._reach("written: a removal")
+            self.shard.apply(Recorded(lsn, fact, context=cited))  # type: ignore[arg-type]
+            self.wrote[lsn] = sent.client
+            # After the assertions: two facts of a bundle are about two entities.
+            self.model.facts.append(Written(lsn, fact.check, content, cited))
+
+    # --- the shard ---
+
+    @initialize(name=st.sampled_from([*NAMES, None]))
+    def begin_with_a_definition_of_an_earlier_release(self, name: str | None) -> None:
+        if name is None:
+            return
+        content = CONTENTS[name][-1]
+        self.shard.apply(Recorded(self.end, CheckDefined.of(content, AT)))
+        self.model.facts.append(Written(self.end, name, content, ()))
+        self.end += 40
+
+    @precondition(lambda self: self.end != self.restored_at)
+    @rule()
+    def restore(self) -> None:
+        self._reach("restored")
+        self.restored_at = self.end
+        fresh = Shard()
+        fresh.checks.restore(self.shard.checks.snapshot())
+        fresh.entities.restore(self.shard.entities.newest_end)
+        self.shard = fresh
+
+    @invariant()
+    def equals_the_model(self) -> None:
+        assert self.shard.entities.newest_end == self.model.newest_end()
+        assert {
+            name: (held.lsn, held.event.definition, held.context)
+            for name, held in self.shard.checks.snapshot().items()
+        } == {
+            name: (fact.lsn, fact.content, fact.cited)
+            for name, fact in self.model.in_force(self.end).items()
+        }
+
+
+TwoClientsMachine.TestCase.settings = settings(
+    max_examples=examples(60), stateful_step_count=40, deadline=None
+)
+test_no_repeat_undoes_what_another_client_did = TwoClientsMachine.TestCase
+
+
+def test_the_machine_reaches_what_it_is_for() -> None:
+    # The same examples at each run, so the reach is a fact about the rules above.
+    TwoClientsMachine.reached.clear()
+    fixed = settings(
+        max_examples=200, stateful_step_count=40, deadline=None, derandomize=True, database=None
+    )
+    run_state_machine_as_test(TwoClientsMachine, settings=fixed)
+    assert TwoClientsMachine.reached.keys() == REACHED
