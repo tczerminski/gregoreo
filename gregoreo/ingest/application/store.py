@@ -400,9 +400,8 @@ class TimeSeriesStore:
         def _resume(snapshot: Snapshot) -> None:
             """Replay reached this snapshot: each check that waits for it takes its section and
             runs, unless it is out since before."""
-            # A quarantined check has no section to trust. One may be there: written while the
-            # check ran, before a restart quarantined it earlier than live (see _obey).
-            self._obey(snapshot.lsn - 1)
+            # First, as a check that is out has no section: it no longer waits for one.
+            self._obey(snapshot.lsn)
             # The store writes a section for each check in force, or it is quarantined and the
             # snapshot's problems say so. Asked of the snapshot alone: the retained records may
             # say so too, but only until their segment is deleted. Options were to run such a
@@ -439,8 +438,6 @@ class TimeSeriesStore:
         def _restore(snapshot: Snapshot) -> list[Notification]:
             """Replay reached the newest snapshot: take its state; returns what it owes."""
             _resume(snapshot)
-            # What was decided before is accounted for there (in its `owed`, or settled).
-            self._salvaged, self._touched = [], {}
             labels = self._registry.labels()
             try:
                 self._registry.restore_last_timestamps(snapshot.last_timestamps)
@@ -466,18 +463,17 @@ class TimeSeriesStore:
             # The open problems: delivery's, so a restart while it fails writes no
             # second DeliveryFailed, and the quarantines.
             self._problems.restore(snapshot.problems)
-            # Not the decisions of a check quarantined before the snapshot, from
-            # its L on: a full replay drops what it decided from L, as
-            # a live quarantine does. A snapshot can still hold some: one
-            # written while the check ran, before a restart quarantined it
-            # earlier than live (an L' below the fact's L, see recover). Options
-            # were trusting the snapshot (a restart from a snapshot owing what a
-            # replay of the whole log doesn't) or this.
+            # What a check decided before it went out is as true as it was, and stays owed.
+            # From there on nothing is: a replay of the whole log drops it, as a live
+            # quarantine does. The snapshot holds some if another release ran the check and
+            # this one cannot (docs/adr/0056): it is out since its definition. Options were
+            # trusting the snapshot (a start would owe what a replay of the whole log, and
+            # the audit, do not) or this. A closing of the identity is of a life before this
+            # one, so it is always kept.
             return [
                 n
                 for n in snapshot.owed
-                if isinstance(n, CheckClosing)
-                or (out := self._quarantined.get(NotificationName.of(n).identity)) is None
+                if (out := self._quarantined.get(NotificationName.of(n).identity)) is None
                 or n.lsn < out.lsn
             ]
 
@@ -676,12 +672,6 @@ class TimeSeriesStore:
         self._mismatched(self._ledger.close())
         if awaiting is not None:
             decided = _restore(awaiting)
-        # Facts no retained entry reached: a snapshot's quarantine whose L
-        # and fact are older than every retained record, and nothing at or
-        # after L left to replay. Retention always keeps the newest closed
-        # segment, so the store's own logs never leave one; a log that does
-        # still gets its checks taken out.
-        self._obey(None)
         if (writer := self._writer) is None:
             # Everything a start checks was checked: what follows writes.
             return
@@ -1671,14 +1661,15 @@ class TimeSeriesStore:
             if replaced is not None:
                 ended = replaced.event.identity
                 self._quarantined.pop(ended, None)
-                if (check := self._lives.stop(ended)) is not None:
-                    # What it decided before is still to be told.
-                    self._touched.pop(ended, None)
-                    self._salvaged += check.drain()
+                # What it decided before is still to be told: it is in `_touched` until _change
+                # settles, right after this.
+                self._lives.stop(ended)
             if not holds(entry, CheckDefined):
                 return
             self._begin(entry)
-            # On a replay, a fact may say that it was out since here.
+            # On a replay, a fact may say that it was out since here: it raised as it was told
+            # of its series. Now, as before `_begin` there was no check to take out, and after
+            # the lines below it would have been told of them again.
             self._obey(entry.lsn)
             if (check := self._lives.running.get(entry.event.identity)) is not None:
                 # docs/adr/0089. It is told of the live series it follows, each as if it were
@@ -1808,10 +1799,9 @@ class TimeSeriesStore:
                 _apply_to(self._unobserving)
             case SegmentCompacted():
                 # A fact about the log's storage, not about series, alerts or
-                # the store's health. Options were every projection, as
-                # RetentionForced (each roll's compaction would touch, so
-                # drain, every check, and a check that read it could decide
-                # by how far compaction had got, which a store that never
+                # the store's health. Options were every projection (each roll's
+                # compaction would touch, so drain, every check, and a check
+                # that read it could decide by how far compaction had got, which a store that never
                 # compacts would not reproduce: the equivalence with an
                 # uncompacted store, docs/adr/0040), none at all (an audit
                 # projection could not see it), or every projection that is
@@ -1834,8 +1824,9 @@ class TimeSeriesStore:
             # writes, which make nothing else. (The registry, which ran
             # first, ignores what it doesn't know: it guards nothing here.)
             case RetentionForced():  # pragma: no branch (the fifteen kinds are every event)
-                # To every projection: rare, and a fact an audit projection may want.
-                _apply_to((*self._lives.running.values(), *self._projections.values()))
+                # To every plain projection: rare, and a fact an audit projection may want.
+                # Not to a check, as the problem facts above: it decides by no deletion.
+                _apply_to([*self._projections.values()])
 
     def _begin(self, definition: Recorded[CheckDefined]) -> None:
         """Begin the life of a definition's check; it is out at once if this release cannot run
@@ -1845,11 +1836,12 @@ class TimeSeriesStore:
         except InvalidDefinition as error:
             self._quarantine(definition.event.identity, definition, error)
 
-    def _obey(self, upto: int | None) -> None:
+    def _obey(self, upto: int) -> None:
         """On replay: quarantine each check whose fact's failed LSN is at or before
-        `upto` (every one left, for None), before it applies anything there (see
-        _prepass). Live there is no fact left."""
-        while self._facts and (upto is None or self._facts[0].failed_lsn <= upto):
+        `upto`, before it applies anything there (see _prepass). None is left at the end of
+        the replay: a fact comes after the LSN it names, in the log or in a snapshot, so it
+        is obeyed there at the latest. Live there is no fact left."""
+        while self._facts and self._facts[0].failed_lsn <= upto:
             fact = self._facts.popleft()
             # None: its life ended before what is replayed, or replay quarantined it already,
             # earlier than its fact says (it raised at L' before L this time). It
@@ -1869,7 +1861,8 @@ class TimeSeriesStore:
         by its identity alone."""
         # The sample a check was applying: labels, time, value and its LSN; None if the entry
         # was not a sample (a series' definition, a drop, its own definition). None for a plain
-        # projection, of which no fact is written.
+        # projection, of which no fact is written: one that `subscribe` warms up may raise at
+        # a sample of a series dropped since, whose labels the registry no longer has.
         cause = None
         if isinstance(out, Check) and isinstance(entry.event, SampleAppended):
             sample = entry.event.sample

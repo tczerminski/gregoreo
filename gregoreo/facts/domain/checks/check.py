@@ -80,7 +80,7 @@ class Check:
     counts in a window nor breaks one.
 
     Two levels (gregoreo/facts/docs/checks.md, docs/adr/0028). Evaluation is per series:
-    state, the for/resolve clocks and warm-up are facts about one series'
+    state and the debounce windows are facts about one series'
     history; a state shared by the series would add up samples of different
     series into a duration no series held. The alert is per group of
     `independent_by` values (by default one per check): FIRING when its
