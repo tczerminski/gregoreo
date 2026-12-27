@@ -121,6 +121,11 @@ sound only if 0 <= F - D < R. Whoever reports a fact learns its LSN from the ans
 a citation within the bundle is damage or a mistake (ADR
 [0067](../../../docs/adr/0067-facts-form-a-causal-dag.md), Decision 7).
 
+**A record has one fact about a check at most**, by its name, whatever the two kinds are. A bundle is one
+decision about each check it names, and a removal and a definition of one check would be a
+redefinition that says it replaced nothing (ADR
+[0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
+
 A payload has at most 65,536 bytes. Three facts in the record at LSN 1000, 355 bytes: `up` defined,
 `hot` defined in the place of the definition at LSN 500, and `new@48bcbc1c83bafadc`, defined at
 LSN 700, removed:
@@ -167,7 +172,7 @@ With the 17 bytes of its header, the record is 372.
 
 What a payload is refused for: a COUNT of 0, or one that is not how many facts there are; another
 KIND, or a SIGNATURE its kind does not have; a distance that ends in this record,
-0 included, or reaches past LSN 0; bytes that are no stored definition; a string that is no UTF-8;
+0 included, or reaches past LSN 0; bytes that are no stored definition; a string that is no UTF-8; a second fact about one check;
 a byte too few or too many. No log ever held anything before LSN 0, so that is damage and never
 "beyond retention".
 

@@ -137,7 +137,7 @@ _TTL = struct.Struct("<qIQQ")
 # SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
-# CHECK_DEFINED: the stored definition, as in a snapshot (bundle_codec.py).
+# CHECK_DEFINED: the stored form of the definition, as in a snapshot (bundle_codec.py).
 # CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED: the WAL's payloads, as the
 # facts' own records hold them (event_log.py).
 # Why the WAL's payload and not an audit-only layout: each fact already names everything by labels

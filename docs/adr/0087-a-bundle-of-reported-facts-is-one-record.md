@@ -62,6 +62,22 @@ The payload:
   numbers. No reader of them is kept, as nothing is deployed (ADR
   [0042](0042-local-recovery.md)).
 
+### A record has one fact about an entity at most
+
+About a check, by its name: the kind of entity is that of `BUNDLE_FACTS`. The options were:
+
+- **Any facts that the entity's lifecycle allows in their order.** A removal of `up` and a first
+  definition of it, in one record, are then sound. Together they are a redefinition that says it
+  replaced nothing, and they move the newest end, which a redefinition does not. And a bundle is
+  judged as a whole: two facts about one entity need an order among them, and the second may have to
+  cite an LSN that is not given yet.
+- **One (chosen).** The writer refuses a second with `ValueError` and writes nothing, and a record that
+  has one is damage (`WALCorrupted`), to a start and to `verify`. Both name the check. Cost: whoever
+  wants both writes two bundles, and a crash between them leaves the first.
+
+It can be loosened later and every log written still reads. The other could not be tightened once a
+log holds such a record. A start is not touched: it has one fact about a name.
+
 ### A fact's LSN is that of its first byte
 
 As for an entry of an `EVENTS` record. In a record at LSN 1000 the first fact is at 1029: 17 bytes
@@ -130,8 +146,16 @@ A fact is ended once. So a snapshot is refused, by its writer and its reader, if
 replaced one that is in force there too, or that another one replaced, or the newest end; and the
 audit if a version ends beside a definition that replaced nothing. The oldest snapshot retained and the
 audit have no log before them to contradict them, so they are held to what they say themselves.
-Two things are not looked for: in the audit a `replacing` definition with no version ended beside it,
-and in a snapshot a newest end that lies inside its segment's header.
+
+Two things are not looked for:
+
+- **In the audit, a `replacing` definition with no version ended beside it.** The entries of one LSN are
+  of one write, so it could be asked at the end of each. But a start writes such an audit itself. If
+  the last writes of the audit were lost, the next start derives them again from the log. A definition
+  from before the newest snapshot is audited then, but its closing only if the snapshot still owes it:
+  one already delivered is in no place left to read. Refused, that audit would stop every later start.
+- **In a snapshot, a newest end that lies inside its segment's header.** No fact lies there, and
+  every later one is past it, so it refuses nothing it should accept.
 
 A removal has no stored form. A snapshot holds what is in force, and the audit's entry of a removal is shared
 with the version that another one ends (ADR 0086).
@@ -224,5 +248,5 @@ Counted on a disk medium, with definitions of 250 bytes. Each write has its sync
   hot tail alone, so without them a start would go on and write.
 - Every snapshot is 8 bytes longer, for the newest end.
 - `append` takes no context any more: only a fact in a bundle cites others.
-- Two decisions of which one ends the other, such as a definition and its removal, take two
-  bundles.
+- Two facts about one entity, such as a definition and a removal of one check, take two bundles, in
+  either order.

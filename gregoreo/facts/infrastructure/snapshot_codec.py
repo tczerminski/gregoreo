@@ -160,7 +160,7 @@ _SEG_FORM, _COL_FORM = 0, 1
 _NO_HASH = bytes(32)
 # NEWEST_END u64: the LSN of the last fact that ended an entity, 0 before the first.
 # DEFINITIONS, the last section: COUNT, then per definition in force, ascending by
-# check name: LSN u64 (of the fact) | LENGTH u32, then the stored definition
+# check name: LSN u64 (of the fact) | LENGTH u32, then its stored form
 # (bundle_codec.py). The name is read from the definition.
 _DEFINITION = struct.Struct("<QI")
 _ALERT_KIND, _CLOSING_KIND = 0, 1

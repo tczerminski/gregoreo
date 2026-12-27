@@ -25,7 +25,14 @@ mistake (docs/adr/0067). Options were this, or to accept an earlier fact of the 
 be loosened later and every log written still reads; the other could not be tightened. No count
 of the distances is stored, the signature says it.
 
-A stored definition (docs/adr/0085):
+A record has one fact about an entity at most: about a check, by its name. Options were this, or
+two that the lifecycle allows in their order. Then a removal and a definition of one check are a
+redefinition that says it replaced nothing, and moves the newest end. And a bundle is judged as a
+whole: two facts of one entity need an order among them, and an LSN not given yet to cite. This
+too may be loosened later, and not tightened once logs hold such records. Cost: whoever wants
+both writes two bundles.
+
+The stored form of a definition (docs/adr/0085):
 
     SIGNATURE u8 | AT i64 | the LSN cited u64 for each role | DEFINITION (LENGTH u16, bytes)
 
@@ -70,15 +77,18 @@ _HEAD = struct.Struct("<qI")  # AT|COUNT
 _FACT = struct.Struct("<BB")  # KIND|SIGNATURE
 _U64 = struct.Struct("<Q")  # a distance, or an LSN cited
 _LENGTH = struct.Struct("<H")  # of a definition
-_STORED = struct.Struct("<Bq")  # SIGNATURE|AT, of a stored definition
+_STORED = struct.Struct("<Bq")  # SIGNATURE|AT, of the stored form
 
 
 def encode_bundle(lsn: int, at: int, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> bytes:
     """The payload of the record at `lsn` with these facts, each with the LSNs it cites.
 
     ValueError for what no record can say: no fact, a fact of another time than `at` (the
-    record has one), LSNs that are no signature's roles, or one that is not an LSN of the log
-    before `lsn`. TooLargeForTheLog, naming the first fact that does not fit."""
+    record has one), LSNs that are no signature's roles, one that is not an LSN of the log
+    before `lsn`, or two facts about one entity. TooLargeForTheLog, naming the first
+    fact that does not fit."""
+
+    about: set[tuple[str, str]] = set()  # the entities so far: kind and name
 
     def _fact(own: int, event: BundleFact, cited: tuple[int, ...]) -> bytes:
         if isinstance(event, CheckDefined):
@@ -98,6 +108,10 @@ def encode_bundle(lsn: int, at: int, facts: Sequence[tuple[BundleFact, tuple[int
                 f"{event.identity} can't be encoded at LSN {own}, in a record of {at}: "
                 f"written at {event.at}, citing {cited}"
             )
+        entity = BUNDLE_FACTS[kind].entity, event.check
+        if entity in about:
+            raise ValueError(f"a bundle can't be encoded: two facts about {' '.join(entity)}")
+        about.add(entity)
         return _FACT.pack(kind, code) + b"".join(_U64.pack(own - c) for c in cited) + body
 
     if not facts:
@@ -149,6 +163,7 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[BundleFact]]:
     if count == 0:
         raise WALCorrupted("bundle record of no fact")
     facts: list[Recorded[BundleFact]] = []
+    about: set[tuple[str, str]] = set()  # the entities so far: kind and name
     # Nothing is made from COUNT: one of 4 billion fails at the first fact that isn't there.
     for _ in range(count):
         own = lsn + HEADER_SIZE + pos
@@ -168,7 +183,12 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[BundleFact]]:
                     f"`{role.name}`, which is no LSN of the log before this record"
                 )
             cited.append(own - back)
-        facts.append(Recorded(own, _event(kind), context=tuple(cited)))
+        event = _event(kind)
+        entity = BUNDLE_FACTS[BundleFactKind(kind)].entity, event.check
+        if entity in about:
+            raise WALCorrupted(f"bundle record with two facts about {' '.join(entity)}")
+        about.add(entity)
+        facts.append(Recorded(own, event, context=tuple(cited)))
     if pos != len(payload):
         raise WALCorrupted("bundle record that does not end where its last fact does")
     return facts
@@ -204,8 +224,8 @@ def fits(facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
 
 
 def encode_stored(entry: Recorded[CheckDefined]) -> bytes:
-    """A stored definition. ValueError, before anything is written, for an AT past an i64, more
-    than one LSN cited, and one that is not an earlier LSN of the log."""
+    """The stored form of a definition. ValueError, before anything is written, for an AT past
+    an i64, more than one LSN cited, and one that is not an earlier LSN of the log."""
     event, cited = entry.event, entry.context
     if len(cited) > 1 or any(not 0 <= one < entry.lsn for one in cited):
         raise ValueError(f"check defined can't be encoded: at LSN {entry.lsn}, citing {cited}")

@@ -296,7 +296,8 @@ tests, in the test's own process (`compact_inline`). See *Build*.
 
 **Bundle (`BUNDLE`, `append_bundle`).** Facts reported together: decisions about *entities*, which
 pass together or not at all. In the log one record of at most 64 KiB, with one time for all, so a
-crash leaves all of them or none; each fact has an LSN of its own in it. Not a batch, which is of
+crash leaves all of them or none; each fact has an LSN of its own in it, and no two are about one
+entity. Not a batch, which is of
 samples: each is judged alone, and a batch may be cut into several records. A start writes its
 definitions and removals as bundles, as many to each as fit. Planned: a client reports bundles
 through the *ingest port*.
@@ -2318,6 +2319,12 @@ accepts; of another it is a *definition of other semantics*. `query` keeps its k
 parsed (`ParsedDefinition`), and not the bytes.
 → [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#the-stored-definition),
 `query/application/definitions.py`, [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)
+
+**Stored form (`encode_stored`, `decode_stored`).** A `CheckDefined` as the audit and a snapshot hold
+it: its *signature*, its time, the LSN of the definition it replaced, if any, and its *stored
+definition*. In the log the fact is in the record of a *bundle*, and cites by a distance.
+→ [`facts/docs/formats.md`](../gregoreo/facts/docs/formats.md#a-definition-in-the-audit-and-in-a-snapshot),
+`facts/infrastructure/bundle_codec.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.

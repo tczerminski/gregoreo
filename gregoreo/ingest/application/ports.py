@@ -140,9 +140,10 @@ class Log(ReadableLog, Protocol):
         role each (docs/adr/0067), and `at`, the time of all of them, is in each.
 
         ValueError, with nothing written, for no fact, more than one record holds
-        (TooLargeForTheLog, naming the first fact with no room), a time past an i64, and LSNs
-        that are not one per role, each before the record. Whether a definition begins at
-        an LSN cited is not asked: the caller took it from the definitions in force."""
+        (TooLargeForTheLog, naming the first fact with no room), two facts about one entity, a
+        time past an i64, and LSNs that are not one per role, each before the record.
+        Whether a definition begins at an LSN cited is not asked: the caller took it from the
+        definitions in force."""
         ...
 
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
