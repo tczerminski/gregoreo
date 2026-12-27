@@ -18,6 +18,7 @@ from typing import override
 
 import pytest
 
+from gregoreo.facts.domain import bundle
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
@@ -147,6 +148,8 @@ def test_every_kind_ingest_sends_is_given(port: Port) -> None:
         ProblemClosed(2),
         Owed.Summary(1, 3),
         ACK,
+        bundle.Accepted(1, (900,)),
+        bundle.Refused(2, (bundle.BundleRefusal(1, 15, 1_200, "old"),)),
         ended,
     ]
     _says(its, *frames)
@@ -169,7 +172,7 @@ def test_an_answer_in_parts_is_read_to_its_end_and_no_further(port: Port) -> Non
     assert [ours.receive(), ours.receive()] == [ACK, Owed.Summary(0, 0)]
 
 
-@pytest.mark.parametrize("kind", [1, 2, 4, 127, 133, 255])
+@pytest.mark.parametrize("kind", [1, 2, 4, 5, 127, 135, 255])
 def test_a_kind_ingest_has_no_name_for_is_skipped_with_its_body(port: Port, kind: int) -> None:
     ours, its = port.connected()
     # LENGTH 5, so 3 bytes of padding, and a BODY that is no frame of any kind. A client's

@@ -45,12 +45,13 @@ def path() -> Iterator[Path]:
         yield directory / "port"
 
 
-def _blocks() -> list[bytes]:
-    """The bytes of each block of the example: on a line, the pairs of hex digits up to
+def _blocks(heading: str = "## Example") -> list[bytes]:
+    """The bytes of each block of a section: on a line, the pairs of hex digits up to
     the two spaces before what they mean."""
-    _, _, example = PAGE.read_text(encoding="utf-8").partition("\n## Example\n")
+    _, _, section = PAGE.read_text(encoding="utf-8").partition(f"\n{heading}\n")
+    section = re.split(r"^##", section, maxsplit=1, flags=re.MULTILINE)[0]
     found = []
-    for block in re.findall(r"^```text\n(.*?)^```$", example, re.DOTALL | re.MULTILINE):
+    for block in re.findall(r"^```text\n(.*?)^```$", section, re.DOTALL | re.MULTILINE):
         lines = [line for line in block.splitlines() if line]
         pairs = [re.match(r"(?:[0-9a-f]{2} )*[0-9a-f]{2}(?=  |$)", line) for line in lines]
         assert all(pairs), f"a line that does not start with bytes in: {block}"
@@ -85,6 +86,21 @@ def test_a_vector_that_claims_to_be_the_example_is() -> None:
         assert bytes.fromhex(json.loads(file.read_text(encoding="utf-8"))["bytes"]) in example
 
 
+@pytest.mark.parametrize(
+    ("heading", "names"),
+    [
+        ("### BUNDLE (5)", ["bundle_a_check_defined", "bundle_a_check_removed"]),
+        ("### ACCEPTED (133)", ["accepted_one_fact", "accepted_no_facts"]),
+        ("### REFUSED (134)", ["refused_another_definition_in_force"]),
+    ],
+)
+def test_the_frames_drawn_on_the_page_are_vectors(heading: str, names: list[str]) -> None:
+    # The page's own examples, written out by hand twice: there and in the vectors.
+    files = [VECTORS / f"{name}.json" for name in names]
+    vectors = [json.loads(file.read_text(encoding="utf-8"))["bytes"] for file in files]
+    assert [block.hex(" ") for block in _blocks(heading)] == vectors
+
+
 def test_the_page_plans_no_kind_that_ingest_takes() -> None:
     # A client is written from the page: "planned" on a kind that works keeps one from
     # being written, and one missing there is known to this implementation only.
@@ -99,14 +115,28 @@ def test_the_page_plans_no_kind_that_ingest_takes() -> None:
         (2, "DELIVERED", ""),
         (3, "DELIVERY_FAILED", ""),
         (4, "LABELLED_SAMPLES", ""),
+        (5, "BUNDLE", ""),
+    ]
+    assert [(int(kind), name) for kind, name, _, sender in table if sender != "client"] == [
+        (128, "ACKNOWLEDGED"),
+        (129, "STREAM_ENDED"),
+        (130, "PROBLEM_OPEN"),
+        (131, "PROBLEM_CLOSED"),
+        (132, "OWED"),
+        (133, "ACCEPTED"),
+        (134, "REFUSED"),
     ]
     headings = re.findall(r"^### ([A-Z_]+ \(\d+\).*)$", page, re.MULTILINE)
     assert {"DELIVERED (2)", "DELIVERY_FAILED (3)"} <= set(headings)
+    assert {"BUNDLE (5)", "ACCEPTED (133)", "REFUSED (134)"} <= set(headings)
 
 
 def test_the_page_gives_the_codes_of_a_delivery_and_no_promise_against_them() -> None:
     page = PAGE.read_text(encoding="utf-8")
-    kinds = dict(re.findall(r"^\| (\d+) \| [^|]+ \| ([^|]+) \|$", page, re.MULTILINE))
+    # The table of ACKNOWLEDGED: that of REFUSED has some of its codes and no kinds.
+    _, _, rows = page.partition("\n| Code | Refusal | Kinds |\n")
+    table, _, _ = rows.partition("\n\n")
+    kinds = dict(re.findall(r"^\| (\d+) \| [^|]+ \| ([^|]+) \|$", table, re.MULTILINE))
     assert kinds["12"] == "both kinds of samples, DELIVERED, DELIVERY_FAILED"
     assert kinds["13"] == "DELIVERED, DELIVERY_FAILED"
     assert "never refused for its size" not in " ".join(page.split())

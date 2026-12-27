@@ -1,0 +1,17 @@
+{
+  "name": "bundle a definition that is no check",
+  "from": "client",
+  "bytes": "29 00 00 00 05 00 00 00 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 02 00 7b 7d 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "BUNDLE",
+    "log_id": "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f",
+    "read_up_to": 0,
+    "facts": [
+      {
+        "fact_kind": 1,
+        "replaces": 0,
+        "definition": "{}"
+      }
+    ]
+  }
+}

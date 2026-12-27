@@ -1,0 +1,6 @@
+{
+  "name": "refused nothing",
+  "from": "ingest",
+  "bytes": "0c 00 00 00 86 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

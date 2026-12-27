@@ -15,6 +15,7 @@ from typing import override
 
 import pytest
 
+from gregoreo.facts.domain import bundle
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     BadFrame,
@@ -538,6 +539,14 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
     # Each question is a frame of no facts, so each answer is current.
     assert [frame in (Samples(()), LabelledSamples(())) for frame in sent(end)] == [True] * 5
+
+
+def test_an_answer_to_a_bundle_says_nothing_of_the_state() -> None:
+    # The gateway sends no BUNDLE, so it has no use for these two kinds and skips them.
+    refused = bundle.Refused(1, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
+    end = Scripted(says(Owed.Summary(1, 3), bundle.Accepted(1, (900,)), refused, ack(0)))
+    stream = IngestStream(Connects(end), clock=Clock())
+    assert stream.state() == Known((), Owed.Summary(1, 3), waited=0.0, overdue=False)
 
 
 def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> None:

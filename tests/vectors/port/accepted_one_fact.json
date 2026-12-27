@@ -1,0 +1,12 @@
+{
+  "name": "accepted one fact",
+  "from": "ingest",
+  "bytes": "18 00 00 00 85 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 84 03 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACCEPTED",
+    "up_to": 1,
+    "lsns": [
+      900
+    ]
+  }
+}

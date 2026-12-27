@@ -27,7 +27,7 @@ from collections.abc import Buffer, Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Self
 
-from gregoreo.facts.domain import port
+from gregoreo.facts.domain import bundle, port
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -46,9 +46,11 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.infrastructure.port_codec import OPENING, decode, encode, head
 
 # The kinds of `ingest`'s frames the page describes; a client skips any other.
-_KNOWN = range(128, 133)
+_KNOWN = range(128, 135)
 
 type Reported = Samples | LabelledSamples | port.ReportedDelivered | port.ReportedDeliveryFailed
+type Answer = bundle.Accepted | bundle.Refused
+"""What a BUNDLE gets, where any other frame gets ACKNOWLEDGED."""
 
 
 class StreamOver(Exception):
@@ -78,7 +80,8 @@ class PortClient:
         self._received = bytearray()
         self._over = False  # nothing more comes
         self._reported = 0  # the number of the last fact sent
-        self._waiting: list[tuple[int, int, int]] = []  # each frame's facts, last number, series
+        # Each frame's facts, last number and series; None for a BUNDLE, which has none.
+        self._waiting: list[tuple[int, int, int | None]] = []
         self.problems: dict[int, ProblemOpen] = {}
         self.owed: Owed.Summary | None = None
         self.settled = 0
@@ -120,17 +123,19 @@ class PortClient:
 
     # Sending ----------------------------------------------------------------------
 
-    def send(self, frame: Reported) -> None:
+    def send(self, frame: Reported | bundle.Bundle) -> None:
         """Send `frame` without waiting for its acknowledgement."""
-        series = 0
+        series: int | None = 0
         if isinstance(frame, Samples):
             facts = sum(len(block.values) for block in frame.blocks)
         elif isinstance(frame, LabelledSamples):
             facts, series = sum(len(one.samples) for one in frame.series), len(frame.series)
         elif isinstance(frame, port.ReportedDelivered):
             facts = len(frame.deliveries)
-        else:
+        elif isinstance(frame, port.ReportedDeliveryFailed):
             facts = len(frame.failures)
+        else:
+            facts, series = len(frame.facts), None
         self._reported += facts
         self._waiting.append((facts, self._reported, series))
         self.send_bytes(encode(frame))
@@ -182,6 +187,17 @@ class PortClient:
     def acknowledged(self) -> Acknowledged:
         """The acknowledgement of the oldest frame that waits for one, the state told
         before it taken in. StreamOver if the stream ends first."""
+        ack = self._settled()
+        assert isinstance(ack, Acknowledged)  # `_check` has said so
+        return ack
+
+    def answered(self) -> Answer:
+        """The same for a BUNDLE."""
+        answer = self._settled()
+        assert not isinstance(answer, Acknowledged)
+        return answer
+
+    def _settled(self) -> Acknowledged | Answer:
         while True:
             match self.read():
                 case ProblemOpen() as opened:
@@ -198,6 +214,10 @@ class PortClient:
                     raise StreamOver(None)
                 case Owed.Summary() as owed:
                     self.owed = owed
+                case (bundle.Accepted() | bundle.Refused()) as answer:
+                    self._check(answer)
+                    self.settled = answer.up_to
+                    return answer
                 case other:
                     raise AssertionError(f"a client's own frame from ingest: {other}")
 
@@ -207,17 +227,30 @@ class PortClient:
         self.send(frame)
         return self.acknowledged()
 
+    def report_bundle(self, frame: bundle.Bundle) -> Answer:
+        """Send `frame` and wait for its answer."""
+        assert not self._waiting, "an earlier frame still waits for its acknowledgement"
+        self.send(frame)
+        return self.answered()
+
     def rest(self) -> list[Frame]:
         """Every frame up to the end of the stream."""
         return list(iter(self.read, None))
 
-    def _check(self, ack: Acknowledged) -> None:
+    def _check(self, ack: Acknowledged | Answer) -> None:
         """The client counts too: both sides must mean the same facts."""
         assert self._waiting, f"an acknowledgement of nothing: {ack}"
         facts, last, series = self._waiting.pop(0)
         assert ack.up_to == last, f"settled up to {ack.up_to}, not {last}"
-        assert len(ack.series) == series, f"{len(ack.series)} series named, not {series}"
-        places = [refusal.place for refusal in ack.refused]
+        assert isinstance(ack, Acknowledged) == (series is not None), f"the wrong answer: {ack}"
+        if isinstance(ack, Acknowledged):
+            assert len(ack.series) == series, f"{len(ack.series)} series named, not {series}"
+            places = [refusal.place for refusal in ack.refused]
+        elif isinstance(ack, bundle.Refused):
+            places = [refusal.place for refusal in ack.refusals]
+        else:
+            assert len(ack.lsns) == facts, f"{len(ack.lsns)} LSNs of {facts} facts"
+            places = []
         assert places == sorted(set(places)), f"places out of order: {places}"
         assert all(1 <= place <= facts for place in places), f"{places} in a frame of {facts}"
         assert self.owed is not None, "acknowledged before the state was told"

@@ -50,6 +50,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    bundle,
     port,
 )
 from gregoreo.facts.domain.audit import (
@@ -175,8 +176,9 @@ from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
-from tests import bundle_bytes, definitions_section, gateway_serving
+from tests import bundle_bytes, definitions_section, gateway_serving, port_bundles
 from tests import port_deliveries as reports
+from tests.check_facts import UP
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
 from tests.explain_store import WALL, A, Receipts, hot
@@ -204,6 +206,7 @@ from tests.test_compacted import (
     stream_records,
 )
 from tests.test_port_codec import bits, framed, read
+from tests.test_port_reference import agreed
 from tests.test_query_http import serving
 
 _LSN = 4096
@@ -3861,7 +3864,8 @@ def test_any_bytes_as_a_build_frame_decode_exactly_or_are_refused(data: bytes) -
 # --- the port's frames (gregoreo/facts/docs/port.md) ----------------------------------
 #
 # The vectors (tests/vectors/port/) hold the page's bytes; here the two directions
-# are held against each other, on frames and damage nobody thought of.
+# are held against each other and against the reference (tests/port_reference.py), on
+# frames and damage nobody thought of.
 
 # Text whose UTF-8 is of every length, and what a cut or a tidy-up would change.
 _PORT_TEXT = st.sampled_from(["", "__name__", "up", "a", "é", "€", "😀", "\0", "\u2028"]) | st.text(
@@ -3971,7 +3975,55 @@ def _port_delivery_failed(draw: st.DrawFn) -> port.Frame:
     return port.ReportedDeliveryFailed(tuple(draw(st.lists(one, max_size=3))))
 
 
+# Up to the greatest content of each kind of fact. The bound on their count, and each bound
+# passed by one, are in tests/test_port_bundle_frames.py.
+@st.composite
+def _port_bundles(draw: st.DrawFn) -> port.Frame:
+    contents = {
+        bundle.BundleFactKind.CHECK_DEFINED: _PORT_TEXT
+        | _port_long(16_384)
+        | st.sampled_from([UP.decode(), "{}"]),
+        bundle.BundleFactKind.CHECK_REMOVED: _PORT_TEXT | _port_long(255),
+    }
+    facts = []
+    for kind in draw(st.lists(st.sampled_from(bundle.BundleFactKind), max_size=4)):
+        content = draw(contents[kind]).encode()
+        facts.append(bundle.ReportedFact(kind, draw(_PORT_U64), content))
+    log_id = draw(st.binary(min_size=16, max_size=16))
+    return bundle.Bundle(log_id, draw(_PORT_U64), tuple(facts))
+
+
+@st.composite
+def _port_accepted(draw: st.DrawFn) -> port.Frame:
+    return bundle.Accepted(draw(_PORT_U64), tuple(draw(st.lists(_PORT_U64, max_size=4))))
+
+
+@st.composite
+def _port_refused(draw: st.DrawFn) -> port.Frame:
+    places = st.integers(1, 5) | st.integers(1, 2**32 - 1)
+    refusals = tuple(
+        bundle.BundleRefusal(
+            place,
+            draw(st.sampled_from(port.RefusalCode) | st.integers(0, 2**16 - 1)),
+            draw(_PORT_U64),
+            draw(_PORT_REFUSAL_TEXT),
+        )
+        for place in sorted(draw(st.sets(places, min_size=1, max_size=4)))
+    )
+    if draw(st.integers(0, 3)) == 0:
+        # Past the hundredth no text is sent, as in ACKNOWLEDGED.
+        text = draw(_PORT_REFUSAL_TEXT)
+        refusals = tuple(
+            bundle.BundleRefusal(place, 16, 0, text)
+            for place in range(1, draw(st.integers(100, 103)))
+        )
+    return bundle.Refused(draw(_PORT_U64), refusals)
+
+
 _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
+    _port_bundles(),
+    _port_accepted(),
+    _port_refused(),
     _port_delivered(),
     _port_delivery_failed(),
     st.builds(port.Samples, st.lists(_port_blocks(), max_size=3).map(tuple)),
@@ -4020,8 +4072,32 @@ def test_a_port_frame_decodes_to_what_was_encoded(frame: port.Frame) -> None:
             event("a text cut")
         cut = [dataclasses.replace(r, text=t) for r, t in zip(frame.refused, sent, strict=True)]
         frame = dataclasses.replace(frame, refused=tuple(cut))
+    elif isinstance(frame, bundle.Refused):
+        told = [
+            dataclasses.replace(
+                r, text=r.text.encode()[:256].decode(errors="ignore") if i < 100 else ""
+            )
+            for i, r in enumerate(frame.refusals)
+        ]
+        event(f"a bundle's refusals: {'over' if len(told) > 100 else 'up to'} 100")
+        frame = dataclasses.replace(frame, refusals=tuple(told))
     assert bits(decoded) == bits(frame)
     assert port_codec.encode(decoded) == data
+
+
+@settings(max_examples=examples(500))
+@given(_PORT_FRAMES)
+def test_the_codec_and_the_reference_write_the_same_bytes(frame: port.Frame) -> None:
+    # `agreed` holds the meaning the reference reads to the frame the codec reads, and the
+    # bytes each of them writes for it to these.
+    data = port_codec.encode(frame)
+    event(type(frame).__name__)
+    read = agreed(data, from_ingest=_from_ingest(data))
+    assert isinstance(read, tuple)
+    assert read[1] == len(data)
+
+
+_PORT_KINDS = [1, 2, 3, 4, 5, 128, 129, 130, 131, 132, 133, 134]
 
 
 @st.composite
@@ -4051,13 +4127,13 @@ def _damaged_port_frames(draw: st.DrawFn) -> bytes:
     elif how == "longer":
         body += draw(st.binary(min_size=1, max_size=24) | st.just(bytes(8)))
     elif how == "another kind":
-        kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]))
+        kind = draw(st.sampled_from(_PORT_KINDS))
     return framed(kind, bytes(body))
 
 
 @st.composite
 def _any_port_frames(draw: st.DrawFn) -> bytes:
-    kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
+    kind = draw(st.sampled_from(_PORT_KINDS) | st.integers(0, 255))
     return framed(kind, draw(st.binary(max_size=96)))
 
 
@@ -4137,6 +4213,91 @@ def test_a_report_with_a_fault_of_the_page_s_is_a_bad_body(drawn: tuple[bytes, b
     with pytest.raises(port.BadFrame) as refused:
         read(data)
     assert refused.value.code == 4
+
+
+@st.composite
+def _hostile_bundles(draw: st.DrawFn) -> tuple[bytes, int | None]:
+    """A BUNDLE put together from the page, and the code it ends the stream with, None for a
+    sound one. It has faults of the page's own, each in a place where random damage seldom
+    puts one, and numbers at the edges of a `u64`, which are no fault: the first fault met
+    gives the code."""
+    faults: dict[str, tuple[int, Callable[[], bytes]]] = {
+        "a kind nobody knows": (
+            2,
+            lambda: (
+                bytes([draw(st.just(0) | st.integers(3, 255))])
+                + port_bundles.removed()[1 : draw(st.sampled_from([1, 5, None]))]
+            ),
+        ),
+        "a definition too long": (
+            4,
+            lambda: port_bundles.defined("x" * draw(st.integers(16_385, 16_390))),
+        ),
+        "a name too long": (
+            4,
+            lambda: port_bundles.removed(draw(st.sampled_from(["x" * 256, "é" * 128]))),
+        ),
+        "not text": (
+            4,
+            lambda: draw(st.sampled_from([port_bundles.defined, port_bundles.removed]))(
+                draw(st.sampled_from([b"\xff", b"\xc3", b"\xed\xa0\x80"]))
+            ),
+        ),
+        "a length past the end": (
+            4,
+            lambda: struct.pack("<BQH", draw(st.sampled_from([1, 2])), 0, 0xFFFF) + b"abc",
+        ),
+    }
+    code: int | None = None
+    facts = []
+    for _ in range(draw(st.integers(0, 3))):
+        fault = draw(st.sampled_from(["none", "none", *faults]))
+        if fault == "none":
+            of = draw(st.sampled_from([port_bundles.defined, port_bundles.removed]))
+            facts.append(of(draw(_PORT_TEXT), replaces=draw(_PORT_U64)))
+            continue
+        event(f"a bundle with a fault: {fault}")
+        its, made = faults[fault]
+        facts.append(made())
+        code = code or its
+    count = len(facts)
+    how = draw(st.sampled_from(["true", "true", "true", "over", "under", "hostile"]))
+    if how == "over":
+        # The last fact is asked for only when those before it are sound.
+        count, code = count + 1, code or 4
+    elif how == "under" and facts and code is None:
+        count, code = count - 1, 4
+    elif how == "hostile":
+        count, code = draw(st.sampled_from([4_097, 2**29, 2**31, 2**32 - 1])), 4
+    event(f"a bundle's count: {how}")
+    body = port_bundles.bundled(
+        *facts,
+        log_id=draw(st.binary(min_size=16, max_size=16)),
+        read_up_to=draw(_PORT_U64),
+        count=count,
+    )
+    return framed(5, body), code
+
+
+@settings(max_examples=examples(300))
+@given(_hostile_bundles())
+def test_a_bundle_ends_the_stream_with_the_code_of_its_first_fault(
+    drawn: tuple[bytes, int | None],
+) -> None:
+    data, code = drawn
+    event(f"a bundle ends with: {code}")
+    read = agreed(data, from_ingest=False)
+    if code is None:
+        assert isinstance(read, tuple)
+    else:
+        assert read == code
+
+
+@settings(max_examples=examples(500))
+@given(_damaged_port_frames() | _any_port_frames())
+def test_the_codec_and_the_reference_refuse_the_same_bytes(data: bytes) -> None:
+    read = agreed(data, from_ingest=_from_ingest(data))
+    event("read by both" if isinstance(read, tuple) else f"refused by both with code {read}")
 
 
 @given(st.binary(min_size=8, max_size=8), st.booleans())

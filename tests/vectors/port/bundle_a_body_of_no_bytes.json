@@ -1,6 +1,6 @@
 {
-  "name": "kind 5",
+  "name": "bundle a body of no bytes",
   "from": "client",
   "bytes": "00 00 00 00 05 00 00 00",
-  "ends_with": 2
+  "ends_with": 4
 }

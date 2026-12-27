@@ -1,0 +1,11 @@
+{
+  "name": "bundle no facts of a log and an lsn nobody has",
+  "from": "client",
+  "bytes": "1c 00 00 00 05 00 00 00 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "BUNDLE",
+    "log_id": "ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff",
+    "read_up_to": 18446744073709551615,
+    "facts": []
+  }
+}

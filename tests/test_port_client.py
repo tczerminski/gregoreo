@@ -10,7 +10,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from gregoreo.facts.domain import ErrorValue, port
+from gregoreo.facts.domain import ErrorValue, bundle, port
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
@@ -25,7 +25,9 @@ from gregoreo.facts.domain.port import (
     StreamEnded,
 )
 from gregoreo.facts.infrastructure.port_codec import encode
+from tests import port_bundles
 from tests.port_client import PortClient, Reporter, StreamOver
+from tests.test_port_codec import framed
 
 ONE = LabelledSamples((LabelledSeries((("__name__", "up"),), ((1, 1.0), (2, 1.0))),))
 # PROBLEM_OPEN, delivery, fact 3, at 0: written by hand from the page.
@@ -95,6 +97,57 @@ def test_it_refuses_an_acknowledgement_of_other_facts(
     client, its = ends
     _answers(its, Owed.Summary(0, 0), wrong)
     with pytest.raises(AssertionError):
+        client.report(ONE)
+
+
+def _two_removals() -> bundle.Bundle:
+    kind = bundle.BundleFactKind.CHECK_REMOVED
+    facts = tuple(bundle.ReportedFact(kind, lsn, b"up") for lsn in (500, 600))
+    return bundle.Bundle(port_bundles.LOG_ID, 900, facts)
+
+
+def test_it_counts_the_facts_of_a_bundle_and_takes_either_answer(
+    ends: tuple[PortClient, socket.socket],
+) -> None:
+    client, its = ends
+    old = (2, 15, 1_200, "old")
+    _answers(its, Owed.Summary(0, 0), framed(133, port_bundles.accepted(2, 900, 0)))
+    assert client.report_bundle(_two_removals()) == bundle.Accepted(2, (900, 0))
+    # The refused ones have their numbers too, and a frame of another kind goes on from there.
+    _answers(its, framed(134, port_bundles.refused(4, old)), Acknowledged(6, ((7, 0),), ()))
+    client.send(_two_removals())
+    client.send(ONE)
+    assert client.answered() == bundle.Refused(4, (bundle.BundleRefusal(*old),))
+    assert client.acknowledged().up_to == client.settled == 6
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        framed(133, port_bundles.accepted(1, 900, 901)),
+        framed(133, port_bundles.accepted(2, 900)),
+        framed(133, port_bundles.accepted(2, 900, 901, 902)),
+        framed(134, port_bundles.refused(2, (3, 16, 0, ""))),
+        framed(134, port_bundles.refused(3, (1, 16, 0, ""))),
+        Acknowledged(2, (), ()),
+    ],
+    ids=["number", "an LSN too few", "an LSN too many", "place", "refused number", "kind"],
+)
+def test_it_refuses_an_answer_to_another_bundle(
+    ends: tuple[PortClient, socket.socket], wrong: Frame | bytes
+) -> None:
+    client, its = ends
+    _answers(its, Owed.Summary(0, 0), wrong)
+    with pytest.raises(AssertionError):
+        client.report_bundle(_two_removals())
+
+
+def test_it_refuses_the_answer_of_a_bundle_to_any_other_frame(
+    ends: tuple[PortClient, socket.socket],
+) -> None:
+    client, its = ends
+    _answers(its, Owed.Summary(0, 0), framed(133, port_bundles.accepted(2, 900, 901)))
+    with pytest.raises(AssertionError, match="the wrong answer"):
         client.report(ONE)
 
 

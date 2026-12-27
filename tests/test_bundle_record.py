@@ -137,10 +137,10 @@ def test_the_kinds_of_fact_a_bundle_holds_have_a_row_each() -> None:
     }
     assert dict(BUNDLE_FACTS) == {
         BundleFactKind.CHECK_DEFINED: BundleFactTraits(
-            BundleFactKind.CHECK_DEFINED, "check", ends=False
+            BundleFactKind.CHECK_DEFINED, "check", ends=False, greatest=16_384
         ),
         BundleFactKind.CHECK_REMOVED: BundleFactTraits(
-            BundleFactKind.CHECK_REMOVED, "check", ends=True
+            BundleFactKind.CHECK_REMOVED, "check", ends=True, greatest=255
         ),
     }
     rows: Any = BUNDLE_FACTS

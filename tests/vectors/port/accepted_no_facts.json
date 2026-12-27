@@ -1,0 +1,10 @@
+{
+  "name": "accepted no facts",
+  "from": "ingest",
+  "bytes": "10 00 00 00 85 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACCEPTED",
+    "up_to": 0,
+    "lsns": []
+  }
+}

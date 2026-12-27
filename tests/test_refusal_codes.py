@@ -8,11 +8,16 @@ code of the one that stands first. Every pair that can meet in one sample is tri
 
 Each refusal comes from a real store and a real sample, through `normalize_labels`
 first, as every sender's labels do. After it the medium holds what it held before.
+
+The codes of a bundle's refusals have a table of their own on the page. Here is only what it
+says of a repeat.
 """
 
+import re
 from collections.abc import Callable, Iterable
 from enum import Enum, auto
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 
@@ -39,6 +44,8 @@ from gregoreo.ingest.domain.label_rules import normalize_labels
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.medium_tools import files
 from tests.stores import events_from, log_of, open_test_store
+
+PAGE = Path(__file__).resolve().parent.parent / "gregoreo" / "facts" / "docs" / "port.md"
 
 type Pairs = tuple[tuple[str, str], ...]
 
@@ -461,6 +468,37 @@ def test_the_largest_definition_the_catalog_holds() -> None:
 def test_a_refusal_of_the_log_is_a_value_error(refusal: type[Exception]) -> None:
     # What admission catches from the encoder: anything else ends the process.
     assert issubclass(refusal, ValueError)
+
+
+# --- the codes of a bundle's refusals -----------------------------------------------------
+
+
+def _codes_of_a_bundle() -> dict[int, str]:
+    """The page's table of REFUSED: CODE, and what the same fact reported again gets."""
+    page = PAGE.read_text(encoding="utf-8")
+    _, header, rows = page.partition("\n| Code | Refusal | Reported again unchanged |\n")
+    assert header, "the page has no such table"
+    table, _, _ = rows.partition("\n\n")
+    found = re.findall(r"^\| (\d+) \| [^|]+ \| ([^|]+) \|$", table, re.MULTILINE)
+    assert len(found) == len(table.splitlines()) - 1  # each row but the line under the head
+    return {int(code): again for code, again in found}
+
+
+def test_the_page_says_what_a_bundle_reported_again_gets() -> None:
+    again = _codes_of_a_bundle()
+    assert {RefusalCode(code).name for code in again} == {
+        "TOO_LARGE",
+        "ANOTHER_IN_FORCE",
+        "INVALID_CONTENT",
+        "ENTITY_TWICE",
+        "NO_ROOM",
+        "ENDED_SINCE_READ",
+        "ANOTHER_LOG",
+    }
+    # The other two, 12 and 18, are about room, which can change. The page promises no more:
+    # room made by a removal is an end, and then the same first definition gets 19.
+    refused_again = {code for code, told in again.items() if told.startswith("refused again")}
+    assert refused_again == {15, 16, 17, 19, 20}
 
 
 # --- an error that is no refusal ----------------------------------------------------------
