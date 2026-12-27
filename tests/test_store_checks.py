@@ -207,11 +207,10 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
 
 def test_a_config_with_two_checks_of_one_name_is_refused_and_writes_nothing() -> None:
     """A name is a key of what is to be in force: of two, one would be lost unsaid."""
-    config = Config(
-        Retention(1_000), 1 << 20, (Check("cpu_high", CPU, 0.9), Check("cpu_high", CPU, 0.8))
-    )
+    twice = [Check(name, CPU, at) for name in ("disk", "cpu_high") for at in (0.9, 0.8)]
+    config = Config(Retention(1_000), 1 << 20, (Check("mem", CPU, 0.9), *twice))
     medium = MemoryMedium()
-    with pytest.raises(ValueError, match="cpu_high"):
+    with pytest.raises(ValueError, match="names: cpu_high, disk$"):
         open_store(medium, config)
     assert files(medium) == {}
 

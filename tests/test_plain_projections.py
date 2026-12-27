@@ -19,6 +19,7 @@ from gregoreo.facts.domain import (
     Recorded,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
 )
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
@@ -103,6 +104,33 @@ def test_one_that_raised_on_a_sample_is_not_fed_its_delivery() -> None:
     assert [q.projection for q in store.quarantined] == [raising]
     _delivered(store)
     assert fed == [("raising", kind) for kind in OF_A_SAMPLE[:2]]
+
+
+@pytest.mark.parametrize("kind", [SeriesDefined, SampleAppended, SeriesDropped])
+def test_a_fact_goes_to_the_checks_before_the_plain_projections(kind: type[DomainEvent]) -> None:
+    """Both raise at it, and what is out is listed in the order it went."""
+
+    class IllPlain(Plain):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            if isinstance(entry.event, kind):
+                raise KeyError(self.name)
+
+    class IllCheck(Check):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            super().apply(entry)
+            if isinstance(entry.event, kind):
+                raise KeyError(self.name)
+
+    plain, check = IllPlain("plain", []), IllCheck("hot", CPU, 0.9)
+    with open_test_store(MemoryMedium(), [plain, check], None, lambda: 1_234) as store:
+        store.append(CPU, 1, 1.0)
+        store.drop_series(CPU, "gone")
+        [first, second] = store.quarantined
+        assert isinstance(first.projection, IllCheck)
+        assert second.projection is plain
+        assert first.lsn == second.lsn
 
 
 def test_one_equal_to_one_that_raised_is_still_fed() -> None:

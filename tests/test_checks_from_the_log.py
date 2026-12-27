@@ -166,6 +166,27 @@ def test_each_life_is_one_check_fed_what_was_written_during_it(shard: Shard) -> 
     ]
 
 
+def test_checks_keep_the_order_of_their_definitions_over_a_restart(tmp_path: Path) -> None:
+    """Two that raise on one sample go out in that order, and so do their facts in the log.
+    `new` was defined first, so it goes first, though `hot` is before it by name."""
+    with Shard(tmp_path / "live", segment_size=1) as live:
+        live.data.mkdir()
+        live.start({"new": NEW}, Lives(new=[Raises]))
+        live.start({"new": NEW, "hot": HOT_60}, Lives(new=[Raises], hot=[Raises]))
+        for at in (1_000, 1_001):  # each rolls: a start replays neither definition
+            live.sample(at, 1.0, OTHER)
+        assert live.defined() < log_of(live.store).hot_tail_start()
+        shutil.copytree(live.data, tmp_path / "restarted")
+        live.sample(2_000, 62.0)
+        order = [NEW_IDENTITY, HOT_60_IDENTITY]
+        assert [fact.event.identity for fact in live.facts(CheckQuarantined)] == order
+        with Shard(tmp_path / "restarted", segment_size=1) as restarted:
+            restarted.start(check_of=Lives(new=[Raises], hot=[Raises]))
+            restarted.sample(2_000, 62.0)
+            assert [out.identity for out in restarted.store.quarantined] == order
+            assert restarted.facts(CheckQuarantined) == live.facts(CheckQuarantined)
+
+
 def test_the_same_bytes_defined_again_begin_anew(shard: Shard) -> None:
     def _settled(wanted: dict[str, bytes]) -> None:
         owed, end = shard.owed(), shard.snapshot()
@@ -605,7 +626,12 @@ def test_a_check_that_raises_as_it_begins_is_out_at_its_definition(shard: Shard)
     for kind in (RaisesAtASeries, Fed):  # still ill, and well again: its fact holds
         lives = Lives(hot=[kind])
         shard.start(wanted, lives)
-        assert all(life.samples == [] for life in lives.made if life.identity == HOT_60_IDENTITY)
+        # Out at its definition is out before it: it is not told of the series there again.
+        assert all(
+            life.told == life.samples == []
+            for life in lives.made
+            if life.identity == HOT_60_IDENTITY
+        )
         assert (shard.owed(), shard.snapshot()) == (owed, end)
         assert _files(shard) == before
         [out] = shard.store.quarantined
