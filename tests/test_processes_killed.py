@@ -7,6 +7,9 @@ dropped, which ends its alert: one more notification, and one that is in no segm
 is killed, and after how many requests more, comes from a seed, which a failure prints. The
 moment within the work of the one killed is the machine's.
 
+So what a run meets is partly the machine's too. When its kills are over and it has not met all
+that it is for (`unmet`), it goes on with more of the same, and fails if that does not help.
+
 At the end all four run until nothing is owed. Then:
 
 - the audit has each host's alert, and one `Delivered` for every notification it ever had;
@@ -47,6 +50,7 @@ from tests.test_query_http import get
 
 SEED = 20261225
 PER_REQUEST = 3  # hosts
+MORE_KILLS = 24  # at most, for what a run has not met yet: one is enough for a compaction
 
 
 @pytest.fixture
@@ -112,20 +116,67 @@ def _run(shard: ShardProcesses, kills: int) -> None:
 
         until(enough, f"{goal} hosts to be taken")
 
+    def unmet() -> list[str]:
+        """What the run is for and has not met yet."""
+        entries = [entry for write in audit_writes(shard.data).values() for entry in write]
+        first = next(entry.lsn for entry in entries if isinstance(entry, TransitionEntry))
+        oldest = min(int(path.name[:20]) for path in (shard.data / "wal").iterdir())
+        met = {
+            "a request sent again": sender.again > 0,
+            "a series past its TTL": any(isinstance(entry, TTLDropEntry) for entry in entries),
+            "a segment compacted": any(name.endswith(".col") for name in rolled),
+            "a segment deleted by retention": oldest > first,
+        }
+        return [what for what, so in met.items() if not so]
+
+    def stop_sending() -> None:
+        # A sender stopped with a request that nobody took fails. The second one taken from now
+        # on was sent after the last start, so all four run.
+        taken_more(2)
+        sender.stopping.set()
+        sending.result(30)
+
+    def let_a_segment_be_compacted() -> None:
+        """With the sender silent until it is, or until there is none to compact.
+
+        A build is a child process, which on a slow machine starts slower than its segment
+        passes the TTL, and then finds it gone. Retention runs with a batch, so without one
+        the segment waits for its build. Options were more kills alone (where one build comes
+        too late, the next does too), a longer TTL (the machine that is too slow for it is
+        only a slower one, and every run would have to outlast it) or this, which a run that
+        met a compaction by itself never needs."""
+        nonlocal sending
+        stop_sending()
+
+        def compacted() -> bool:
+            names = {path.name for path in (shard.data / "wal").iterdir()}
+            rolled.update(names)
+            whole = {name[:20] for name in names if name.endswith(".col")}
+            whole -= {name[:20] for name in names if name.endswith(".seg")}
+            # The active one and the newest closed one are not compacted.
+            return bool(whole) or len(names) < 3
+
+        until(compacted, "a segment to be compacted")
+        sender.stopping.clear()
+        sending = in_background(sender.run)
+
     try:
         victims: list[str] = []
-        for _ in range(kills):
+        done = 0
+        while done < kills or (left := unmet()):
+            assert done < kills + MORE_KILLS, f"{done} kills and never met: {left}"
+            done += 1
             if not victims:
                 victims = rng.sample(["ingest", "gateway", "deliver", "query"], 4)
             taken_more(rng.randint(1, 12))
+            if done > kills and "a segment compacted" in left:
+                let_a_segment_be_compacted()
             victim = victims.pop()
             shard.kill(victim)
             shard.start(victim)
-        # The last sent has been taken when it stops: all four run.
-        taken_more(1)
+        stop_sending()
     finally:
         sender.stopping.set()
-    sending.result(30)
 
     url = f"http://{shard.processes['gateway'].listening()}"
     until(lambda: status(url) == (200, HEALTHY), "nothing to be owed")
@@ -164,7 +215,7 @@ def _run(shard: ShardProcesses, kills: int) -> None:
     lines = list(_journaled(shard.journal))
     print(
         f"{len(decided)} notifications, {len(lines) - len(decided)} told again,"
-        f" {sender.again} requests sent again, {len(rolled)} files of segments"
+        f" {sender.again} requests sent again, {len(rolled)} files of segments, {done} kills"
     )
     assert sender.again
     assert any(isinstance(entry, TTLDropEntry) for entry in entries), "no TTL drop"
