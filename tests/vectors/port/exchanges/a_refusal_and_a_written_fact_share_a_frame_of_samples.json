@@ -1,0 +1,62 @@
+{
+  "name": "a refusal and a written fact share a frame of samples",
+  "given": {
+    "alert_of_a": "11 11 00 00 00 00 00 00",
+    "series": "44 44 00 00"
+  },
+  "steps": [
+    {
+      "says": "Two samples of a new series: the first is written, the second is before it and is refused. The series has its id all the same.",
+      "client": [
+        {
+          "kind": "OPENING",
+          "bytes": "47 52 45 47 01 00 00 00"
+        },
+        {
+          "kind": "LABELLED_SAMPLES",
+          "bytes": "40 00 00 00 04 00 00 00 02 00 00 00 08 00 5f 5f 6e 61 6d 65 5f 5f 02 00 75 70 03 00 6a 6f 62 03 00 61 70 69 02 00 00 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f f4 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 02 00 00 00 00 00 00 00 11 11 00 00 00 00 00 00"
+        },
+        {
+          "kind": "ACKNOWLEDGED",
+          "bytes": "2c 00 00 00 80 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 44 44 00 00 00 00 00 00 02 00 00 00 07 00 0c 00 6f 75 74 20 6f 66 20 6f 72 64 65 72 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "By its id, four samples in three blocks. The second is late, and the fourth has the time of the third and another value. A PLACE counts through the blocks.",
+      "client": [
+        {
+          "kind": "SAMPLES",
+          "bytes": "68 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 44 44 00 00 00 00 00 00 dc 05 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 40 44 44 00 00 00 00 00 00 b8 0b 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 08 40 00 00 00 00 00 00 10 40 44 44 00 00 44 44 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACKNOWLEDGED",
+          "bytes": "39 00 00 00 80 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00 00 07 00 0c 00 6f 75 74 20 6f 66 20 6f 72 64 65 72 04 00 00 00 08 00 0d 00 61 6e 6f 74 68 65 72 20 76 61 6c 75 65 00 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "The same frame again, as after a lost acknowledgement: the two that were written are accepted without a write, and the others are refused as before. The numbers go on.",
+      "client": [
+        {
+          "kind": "SAMPLES",
+          "bytes": "68 00 00 00 01 00 00 00 d0 07 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 f0 3f 44 44 00 00 00 00 00 00 dc 05 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 40 44 44 00 00 00 00 00 00 b8 0b 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 08 40 00 00 00 00 00 00 10 40 44 44 00 00 44 44 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACKNOWLEDGED",
+          "bytes": "39 00 00 00 80 00 00 00 0a 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00 00 07 00 0c 00 6f 75 74 20 6f 66 20 6f 72 64 65 72 04 00 00 00 08 00 0d 00 61 6e 6f 74 68 65 72 20 76 61 6c 75 65 00 00 00 00 00 00 00"
+        }
+      ]
+    }
+  ]
+}

@@ -69,6 +69,10 @@ answers, frame by frame and in this order. In short:
 - `given`: the values that are the log's own, as they stand in the bytes. A test of a
   client plays the file as it is. A test of an `ingest` puts the values of its own log
   in their place: they have the same size.
+- The TEXT of a refusal and of STREAM_ENDED is for people, and each `ingest` has its own. A
+  test of an `ingest` compares everything else, and that there is a text.
+- A STREAM_ENDED is the last frame of its exchange: the stream is closed behind it, and what
+  the client sent after the frame to blame is not read.
 
 At the start `ingest` owes two notifications and no problem is open: the check `cpu`
 fires for `host="a"` (`alert_of_a`) and then for `host="b"` (`alert_of_b`).
