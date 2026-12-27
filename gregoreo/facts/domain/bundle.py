@@ -109,7 +109,7 @@ class BundleRefusal:
 
 @dataclass(frozen=True, slots=True)
 class Accepted:
-    """ACCEPTED: the whole bundle is in force. `lsns` has a LSN for each of its reports, in
+    """ACCEPTED: the whole bundle is in force. `lsns` has an LSN for each of its reports, in
     their order: of the fact written, of an earlier one that was in force already, or 0 for a
     removal of nothing."""
 
