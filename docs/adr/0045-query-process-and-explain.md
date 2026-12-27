@@ -892,7 +892,8 @@ it: its series and its time, as a scrape gives one time to every series of a tar
 (`judged_samples.py`, the one place that says which): those of the series' life that opened the
 alert, written from the alert's definition on and before the first fact that ended its judging. That
 is another definition, the removal, or the fact that the check raised on (a quarantine's
-`failed_lsn`). Before and after are told by the log's order, for one segment read at each of the two
+`failed_lsn`). It never ends before a decision that the alert has: a check may raise as a later start
+replays a sample that it judged live, and the decision proves that it did. Before and after are told by the log's order, for one segment read at each of the two
 ends, kept for the next page. Where the alert itself was closed by a definition or a removal, the
 diagram ends at its opening: that fact has no data time, so no column could show it. A diagram also ends at the first
 sample where the fold and the audit disagree on a notification: in a group of several series the

@@ -8,7 +8,10 @@ such samples, and the chart rightly shows them. What the check judged of the ser
 - **from the alert's definition on**: a check begins at its definition (docs/adr/0089);
 - **until the first fact that ended its judging**: another definition of the check, its removal,
   or the fact it raised on. A quarantine names that one (`failed_lsn`) and is written later:
-  nothing between the two was judged either;
+  nothing between the two was judged either. But a check may raise on a fact when a later start
+  replays it, and not have raised on it live. So the judging never ends before a decision that the
+  alert has: it proves that its sample was judged, and so were those of its series before it. What
+  came after that decision nothing proves, and it is left out;
 - **of the series' own life**: one dropped and written again is another series, whose clock may be
   behind the first one's (docs/adr/0030). The life is the one that opened the alert. A
   decision by another life is another series' (`JudgedSamples.lsns`).
@@ -22,6 +25,7 @@ The cost: the evidence is as of the audit's last poll and the samples as of the 
 be a moment ahead. For that moment a page may show a sample that a definition not read yet judged.
 """
 
+import math
 import sys
 from typing import NamedTuple, Protocol
 
@@ -86,26 +90,38 @@ def judged_samples(
         row["failed_lsn"] if row["kind"] == "check_quarantined" else row["lsn"]
         for row in check["facts"]
         if row["kind"] in ("check_defined", "check_removed", "check_quarantined")
+        and row["lsn"] > begun
     ]
-    ended = min((lsn for lsn in ends if lsn > begun), default=None)
+    ended = min((lsn for lsn in ends if lsn >= begun), default=None)
     selector, opening = chart_series(evidence)
+    last: int | None = None
     try:
         before = log.last_sample(selector, begun, as_of=opening)
-        last = None if ended is None else log.last_sample(selector, ended, as_of=opening)
+        if ended is not None and ended > begun:
+            last = log.last_sample(selector, ended, as_of=opening)
         life = log.life(selector, opening)
     except LogMoved, LogRefused:
         return _NONE
-    if ended is not None and last is None:
-        return _NONE  # retention deleted every one
-    lsns = range(max(begun, life.start), life.stop if ended is None else min(ended, life.stop))
+    until: float = math.inf
+    lsns = range(max(begun, life.start), life.stop)
+    if ended is not None:
+        # The alert's own decisions by this series, each of which proves its sample was judged.
+        labels = evidence["opened"]["inputs"][0]["labels"]
+        proved = [
+            decision
+            for decision in (evidence["opened"], evidence["closed"])
+            if decision is not None
+            and decision["clock"] == "data"
+            and decision["lsn"] in lsns
+            and decision["inputs"][0]["labels"] == labels
+        ]
+        until = max([-1 if last is None else last, *(decision["at"] for decision in proved)])
+        stop = max([ended, *(decision["lsn"] + 1 for decision in proved)])
+        lsns = range(lsns.start, min(stop, lsns.stop))
     first = 0 if before is None else before + 1
     start, end = lead_window(evidence, chart)
     lead = episode_chart(log, evidence, None, (start, end), places={})
-    points = [
-        point
-        for point in (*lead["points"], *chart["points"])
-        if point[0] >= first and (last is None or point[0] <= last)
-    ]
+    points = [point for point in (*lead["points"], *chart["points"]) if first <= point[0] <= until]
     if known_from(definition, points, evidence["opened"]["at"], SeriesPhase.OK) is not None:
         # The wait began among them: what is older is not asked for.
         return JudgedSamples(points, whole=False, lsns=lsns)

@@ -168,7 +168,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   and to show two samples after its edge when the series has them.
 - **What happens:** it folds only samples that the check judged by the alert's definition: written
   after it, and before the first of the check's next definition, its removal and the fact it raised
-  on. The sample that broke the check is not drawn, nor any while it was quarantined. Those of an older or a later
+  on. The sample that broke the check is not drawn, nor any while it was quarantined. A check
+  may raise as a later start replays a sample that it judged live: the samples up to the alert's own
+  decisions are drawn then too, as those prove it. Those of an older or a later
   life of the series are another series'. With 0.85, 0.85
   before a change to `threshold 0.8, debounce 3` and 0.86, 0.86, 0.86 after it, the wait counts the
   last three. Before and after are told by the order of the log, since a sample has its sender's clock.

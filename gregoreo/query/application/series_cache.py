@@ -325,8 +325,8 @@ class SeriesCache:
         return self._last(oldest, selector, lsn, since, as_of)
 
     def life(self, selector: Selector, as_of: int) -> range:
-        """The LSNs that the series `selector` selects at LSN `as_of` lived at, from its
-        definition to its drop. Empty when it selects none, or several. LogRefused, as `read`."""
+        """The LSNs that the series with the exact labels of `selector` at LSN `as_of` lived
+        at, from its definition to its drop. Empty when they select none. LogRefused, as `read`."""
         with self._lock:
             state, _ = self._check()
             return state.life(selector, as_of)
