@@ -49,7 +49,7 @@ class DefinedOnly(Explorer):
     def __init__(self, source: AuditSource, config: Config | None) -> None:
         super().__init__(source)
         checks = () if config is None else config.checks
-        self._found = {check.identity for check in checks if isinstance(check, Check)}
+        self._found = {check.identity for check in checks}
 
     @override
     def definition(self, identity: str) -> ParsedDefinition | None:

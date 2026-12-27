@@ -612,7 +612,7 @@ def test_registry_restores_newest_times_forward_only() -> None:
     registry.restore_last_timestamps({SeriesId(1): 5})
     assert registry.last_timestamps() == {SeriesId(1): 7}
     registry.restore_last_timestamps({SeriesId(1): 9})
-    assert registry.last_timestamp(SeriesId(1)) == 9
+    assert registry.last_timestamps()[SeriesId(1)] == 9
     with pytest.raises(OutOfOrderSample):
         registry.record(Labels.of(CPU), Sample(9, 1.0))
 

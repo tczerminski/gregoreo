@@ -31,7 +31,13 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.audit import CheckQuarantinedEntry, CheckRemovedEntry
+from gregoreo.facts.domain.audit import (
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    TransitionEntry,
+)
 from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
@@ -39,7 +45,9 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
@@ -57,8 +65,8 @@ from tests.check_facts import (
     OTHER_SEMANTICS_IDENTITY,
     UP,
 )
-from tests.shard_starts import TEMP, TEMP_B, Fed, Lives, Shard
-from tests.stores import append_reported, compact_inline, log_of, open_disk_store
+from tests.shard_starts import TEMP, TEMP_A, TEMP_B, Fed, Lives, Shard
+from tests.stores import append_reported, compact_inline, copied, log_of, open_disk_store
 from tests.test_a_start_in_bundles import Trace
 
 OTHER = {"__name__": "other"}
@@ -302,6 +310,54 @@ def test_what_an_ended_version_decides_otherwise_now_is_no_problem_of_today(shar
     assert (shard.store.quarantined, shard.store.problems()) == ((), ())
     assert shard.owed() == owed
     assert _files(shard) == before
+
+
+@pytest.mark.parametrize(
+    ("then", "closes"),
+    [
+        ([{"hot": HOT_65}], [HOT_65_IDENTITY]),
+        ([{}], []),
+        ([{}, {"hot": HOT_60}], [HOT_60_IDENTITY]),
+    ],
+    ids=["redefined", "removed", "the same bytes again"],
+)
+def test_a_version_that_ended_decides_nothing_at_a_drop(
+    then: list[dict[str, bytes]], closes: list[str]
+) -> None:
+    """Its series was firing when it ended, and its closing said so. A drop after that closes
+    what the version in force has open: as it is written, and as a start makes the audit of it
+    again, over a log that has both lives."""
+
+    def _at_the_drop(store: TimeSeriesStore) -> list[tuple[type, str]]:
+        entries = list(store.audit())
+        [lsn] = [entry.lsn for entry in entries if isinstance(entry, OperatorDropEntry)]
+        return [
+            (type(entry), f"{entry.check}@{entry.version}")
+            for entry in entries
+            if entry.lsn == lsn and isinstance(entry, PhaseEntry | TransitionEntry)
+        ]
+
+    medium = MemoryMedium()
+    with open_memory_store(medium, definitions={"hot": HOT_60}) as store:
+        store.append(TEMP_A, 1_000, 66.0)
+    for definitions in then:
+        open_memory_store(medium, definitions=definitions).close()
+    store = open_memory_store(medium)
+    store.append(TEMP_A, 2_000, 66.0)
+    cut = copied(medium)
+    wanted = [(kind, identity) for identity in closes for kind in (PhaseEntry, TransitionEntry)]
+    with store:
+        store.drop_series({"host": "a"}, "gone")
+        assert _at_the_drop(store) == wanted
+    with open_memory_store(medium.crash()) as store:
+        assert _at_the_drop(store) == wanted
+
+    with open_memory_store(cut) as store:
+        cut.fail_after(2)  # the drop is written, and its audit is not
+        with pytest.raises(SimulatedCrash):
+            store.drop_series({"host": "a"}, "gone")
+    with open_memory_store(cut.crash()) as store:
+        assert _at_the_drop(store) == wanted
 
 
 # --- which series a life begins with ---------------------------------------------------------

@@ -848,7 +848,7 @@ def test_a_mismatch_quarantines_the_check_it_names_once() -> None:
 def test_an_undo_without_a_decide_is_refused_and_changes_nothing() -> None:
     # `undo` takes back the last unit `decide` made; with none, there is
     # nothing it could take back, and it says so instead of undoing nothing.
-    deciding = Deciding({}, [], {})
+    deciding = Deciding({}, {})
     with pytest.raises(RuntimeError, match="undo follows a decide"):
         deciding.undo()
     with pytest.raises(RuntimeError, match="undo follows a decide"):
@@ -974,11 +974,15 @@ def test_a_drops_closings_are_audited_at_its_lsn_with_the_drop() -> None:
         c.apply(Recorded(2, SampleAppended(SeriesId(1), Sample(2, 99.0))))  # FIRING
         c.decided()  # the sample's own decisions, not the drop's
         c.apply(Recorded(9, drop))
-    closing = SeriesPhaseChanged(
-        "hot", check.version, SeriesId(1), FIRING, OK, None, Cause.SERIES_DROPPED
-    )
-    # Only the identities that applied it; `other` is drained all the same.
-    assert closings(9, drop, [check, other], [check.identity], {SeriesId(1): labels}) == [
-        Audited(9, closing, (labels,), drop=drop)
+    assert closings(9, drop, [check, other], {SeriesId(1): labels}) == [
+        Audited(
+            9,
+            SeriesPhaseChanged(
+                c.name, c.version, SeriesId(1), FIRING, OK, None, Cause.SERIES_DROPPED
+            ),
+            (labels,),
+            drop=drop,
+        )
+        for c in (check, other)
     ]
-    assert other.decided() == []
+    assert [c.decided() for c in (check, other)] == [[], []]  # drained
