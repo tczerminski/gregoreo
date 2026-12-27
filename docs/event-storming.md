@@ -250,17 +250,20 @@ last removal. `DefinedChecks`, the lifecycle of a check's name, decides which of
 them a start writes (`changes`): the removals by name, then the definitions by
 name, each only where the config differs from what is in force. A name that gets
 another version has the definition alone. For each record the start writes the quarantines
-of its checks that raised as they came, and one audit, before the next record. Its commands for one check, `define`
-and `remove`, are there; a client's way to them, through the ingest port, is
-planned.
+of its checks that raised as they came, and one audit, before the next record.
+
+A client reports a bundle of definitions and removals. `Entities` judges it as a whole
+(`judge`, ADR 0088): what to write, or every refusal, so that a bundle sent again undoes nobody's
+change. The rule is there; the client's way to it, through the ingest port, is planned.
 
 ```mermaid
 flowchart LR
   dev([developer: commit to the config repo]):::actor --> start[start with a config: changes]:::command
   start --> store[TimeSeriesStore]:::aggregate
   store --> names[DefinedChecks: which definition of each name is in force]:::aggregate
-  client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
-  define -.-> names
+  client([client of the ingest port]):::planned -.-> report[report a bundle: define checks, remove checks]:::planned
+  report -.->|judge| entities
+  entities -.-> twice{{"another fact is in force than the client knew, or something ended since it read → the whole bundle is refused, nothing written"}}:::policy
   names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
   names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
   names --> defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event

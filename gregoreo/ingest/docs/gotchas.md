@@ -270,7 +270,8 @@ recorded. A gotcha that spans packages stays in the root
   thread. Definitions of 145 bytes cost nothing to speak of: 10,000 of them take 1.9 MB and 33
   syncs. 10,000 of 16,384 bytes, the most one may have, take 164 MB and 2,512 syncs at each roll.
   A shard has at most 100,000 (`MAX_CHECKS`): of 250 bytes each, that is about 27 MB and some 420
-  syncs.
+  syncs. A bundle that a client reports may not take them past 33,554,432 bytes together
+  (`MAX_DEFINITIONS_BYTES`). A start's config is not held to that.
 - **And with a disk limit:** it counts whole files, so these repeats count against
   `max_disk_bytes`, as what is owed does.
 - **What to do:** nothing, for ordinary checks. With matchers of thousands of labels, leave room

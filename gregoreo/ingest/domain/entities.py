@@ -1,13 +1,25 @@
-"""What every fact of a bundle passes on its way to its entity's lifecycle: `Entities`
+"""What every fact of a bundle passes, reported and written: `Entities`.
+
+A bundle that a client reports is judged here, so that no fact is accepted twice
+(docs/adr/0088), and each fact written goes from here to its entity's lifecycle
 (docs/adr/0087).
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
-from gregoreo.facts.domain.bundle import BUNDLE_FACTS, BundleFact, BundleFactKind
+from gregoreo.facts.domain.bundle import (
+    BUNDLE_FACTS,
+    Bundle,
+    BundleFact,
+    BundleFactKind,
+    BundleRefusal,
+    ReportedFact,
+)
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.events import Recorded
+from gregoreo.facts.domain.port import RefusalCode
 
 
 class IllegalFact(ValueError):
@@ -16,7 +28,32 @@ class IllegalFact(ValueError):
 
 
 class Lifecycle(Protocol):
-    """The lifecycle of one kind of entity: `DefinedChecks` is a check's."""
+    """The lifecycle of one kind of entity: `DefinedChecks` is a check's. It says what only that
+    kind knows; the rule that it is asked by is in `Entities.judge`, once for all kinds. Only
+    `apply` changes anything."""
+
+    def entity(self, fact: ReportedFact) -> str:
+        """Which entity the fact is about, from its content alone. ValueError, with what is
+        wrong, for content that names none."""
+        ...
+
+    def in_force(self, entity: str) -> Recorded[BundleFact] | None:
+        """The fact in force; None for an entity that never was, or that ended."""
+        ...
+
+    def says(self, entity: str, fact: ReportedFact) -> bool:
+        """Whether the fact in force of `entity` has the content of this one."""
+        ...
+
+    def event(self, fact: ReportedFact, at: int) -> tuple[BundleFact, tuple[int, ...]]:
+        """What to write for a fact that fits what is in force, with the LSNs that it cites.
+        ValueError, with what is wrong, for content that is not valid."""
+        ...
+
+    def room(self, facts: Sequence[BundleFact]) -> tuple[int, str] | None:
+        """Whether a shard may hold what these leave: the index of the first that there is no
+        room for, and why; None if there is room for all. No two are about one entity."""
+        ...
 
     def apply(self, entry: Recorded[BundleFact]) -> None:
         """Take in a fact of the log; `IllegalFact`, with nothing changed, for one the
@@ -24,9 +61,21 @@ class Lifecycle(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class Judged:
+    """A bundle that passes. Each of its facts is in one of the two, by its place from 1."""
+
+    # In the order sent: the place, the event, and the LSNs that it cites.
+    written: tuple[tuple[int, BundleFact, tuple[int, ...]], ...]
+    # What is so already and needs no write: the LSN of the fact in force, 0 for a removal of
+    # nothing.
+    known: Mapping[int, int]
+
+
 class Entities:
-    """The entities of a shard: each fact of a bundle is handed to the lifecycle of its own.
-    And the newest end: the LSN of the last fact that ended one, 0 before the first.
+    """The entities of a shard: a bundle about them is judged, and each fact of one is handed
+    to the lifecycle of its own. And the newest end: the LSN of the last fact that ended one,
+    0 before the first.
 
     An entity that ended is in no state in force, so nothing else says that it was there, nor
     when it went. Whoever reports a fact about it may have read the log before that. Options
@@ -46,6 +95,120 @@ class Entities:
     def restore(self, newest_end: int) -> None:
         """Start from a snapshot's. The lifecycles are restored on their own."""
         self._newest_end = newest_end
+
+    def judge(
+        self, bundle: Bundle, log_id: bytes, end: int, at: int
+    ) -> Judged | tuple[BundleRefusal, ...]:
+        """What to write for a bundle, or every refusal there is, by rising place. It changes
+        nothing. `log_id` and `end` are the log's: its id, and the LSN where its next record
+        will begin. `at` is the time of the facts to be written.
+
+        The rules in the order of gregoreo/facts/docs/port.md, "How `ingest` judges a bundle";
+        why they are so is in docs/adr/0088. No kind of fact is named here: what is said of one
+        is its row in `BUNDLE_FACTS`, and what only it knows its `Lifecycle`. That the facts fit
+        one record is not asked: how many do is the log's layout (`Log.fits`).
+        """
+        # First the bundle. One of no facts asks for nothing that could have been misread.
+        if not bundle.facts:
+            return Judged((), {})
+        # An LSN is a place in one log, so nothing else that the bundle says can be judged once
+        # it is of another.
+        if bundle.log_id != log_id:
+            text = "the bundle was decided on another log than this one"
+            return (BundleRefusal(1, RefusalCode.ANOTHER_LOG, 0, text),)
+        # The same id and a longer log: this one was put back from a copy.
+        if bundle.read_up_to > end:
+            text = f"read up to LSN {bundle.read_up_to}, but the log ends at {end}"
+            return (BundleRefusal(1, RefusalCode.ENDED_SINCE_READ, self._newest_end, text),)
+
+        written: list[tuple[int, BundleFact, tuple[int, ...]]] = []
+        known: dict[int, int] = {}
+        about: set[tuple[str, str]] = set()  # the entities of the facts so far, each by its kind
+
+        def _refusal(place: int, fact: ReportedFact) -> BundleRefusal | None:
+            """Judge one fact, against the state before the bundle: it is `written`, or `known`,
+            or this is why not."""
+
+            def _refused(code: RefusalCode, lsn: int, text: str) -> BundleRefusal:
+                return BundleRefusal(place, code, lsn, text)
+
+            traits = BUNDLE_FACTS[fact.kind]
+            lifecycle = self._lifecycles[traits.entity]
+
+            # By itself.
+            try:
+                entity = lifecycle.entity(fact)
+            except ValueError as error:
+                return _refused(RefusalCode.INVALID_CONTENT, 0, str(error))
+            named = f"{traits.entity} {entity!r}"
+            twice = (traits.entity, entity) in about
+            about.add((traits.entity, entity))  # refused below or not, it is about its entity
+            if traits.ends and fact.replaces == 0:
+                return _refused(RefusalCode.INVALID_CONTENT, 0, f"names no fact of {named} to end")
+            if twice:
+                # Two would need an order, and the second might have to cite an LSN that the
+                # first does not have yet.
+                return _refused(RefusalCode.ENTITY_TWICE, 0, f"a second fact about {named}")
+
+            # By what is in force.
+            held = lifecycle.in_force(entity)
+            in_force = 0 if held is None else held.lsn
+            # No fact stands beyond the end of the log yet, so a REPLACES there fits none of the
+            # rules, the first two included: accepted now, the same bundle sent again could name
+            # by accident whatever comes to stand there, and undo it.
+            beyond = fact.replaces > end
+            # Rules 1 and 2: what the fact asks for is so already, the same content in force, or
+            # nothing in force to end.
+            if held is not None and not traits.ends and not beyond and lifecycle.says(entity, fact):
+                known[place] = held.lsn
+                return None
+            if held is None and traits.ends and not beyond:
+                known[place] = 0
+                return None
+            # Rules 3 and 4: it names the fact in force, or none where there is none.
+            if beyond or fact.replaces != in_force:
+                now = f"the one at LSN {in_force} is in force" if in_force else "none is in force"
+                text = f"{named}: the fact replaces LSN {fact.replaces}, {now}"
+                return _refused(RefusalCode.ANOTHER_IN_FORCE, in_force, text)
+            # Rule 4 goes on: that nothing is in force does not say that nothing was. The entity
+            # may have been made by this very bundle, its answer lost, and ended by somebody
+            # since. The newest end is of any entity, so this also refuses a client that missed
+            # nothing about its own. Accepted: it reads again, and the state is one number.
+            if held is None and bundle.read_up_to < self._newest_end:
+                text = f"{named}: something ended at LSN {self._newest_end}, after what was read"
+                return _refused(RefusalCode.ENDED_SINCE_READ, self._newest_end, text)
+
+            # It fits, so its content has to be valid. Asked only now: content in force since an
+            # earlier release, which this one would not take, is no news when it is sent again.
+            try:
+                event, cited = lifecycle.event(fact, at)
+            except ValueError as error:
+                return _refused(RefusalCode.INVALID_CONTENT, 0, str(error))
+            written.append((place, event, cited))
+            return None
+
+        def _no_room() -> list[BundleRefusal]:
+            """The first fact of each kind of entity that a shard has no room for."""
+            refusals = []
+            for entity, lifecycle in self._lifecycles.items():
+                own = [
+                    (place, event)
+                    for place, event, _ in written
+                    if BUNDLE_FACTS[bundle.facts[place - 1].kind].entity == entity
+                ]
+                if (over := lifecycle.room([event for _, event in own])) is not None:
+                    index, why = over
+                    refusals.append(BundleRefusal(own[index][0], RefusalCode.NO_ROOM, 0, why))
+            return sorted(refusals, key=lambda refusal: refusal.place)
+
+        # Then each fact. All are judged, so that one answer names every fault.
+        judged = [_refusal(place, fact) for place, fact in enumerate(bundle.facts, 1)]
+        refused = [refusal for refusal in judged if refusal is not None]
+        # Last the room, of a bundle that nothing else refuses. Told of the room first, a client
+        # would remove something, send the bundle again and only then hear of the rest.
+        if refusals := refused or _no_room():
+            return tuple(refusals)
+        return Judged(tuple(written), known)
 
     def apply(self, entry: Recorded[BundleFact]) -> None:
         """Take in a fact of the log. `IllegalFact`, with nothing changed, for one its

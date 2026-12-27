@@ -13,7 +13,7 @@ so `check_of` takes one spelling of a definition and refuses every other, and ra
 `InvalidDefinition` and nothing else, whatever it is given.
 
 `CheckDefined` is the fact that holds a definition. It may be of semantics that are not
-implemented here, so it asks less of one than `check_of` does (`_name_in`). `CheckRemoved`
+implemented here, so it asks less of one than `check_of` does (`name_in`). `CheckRemoved`
 is the fact that ends one.
 """
 
@@ -79,7 +79,7 @@ def check_of(definition: bytes) -> Check:
     always named: the bytes, the JSON, the keys and their types, the limits, the spelling.
     """
     # Never stricter under one semantics number: it also reads the definitions in the log
-    # (`_name_in`), and one it stopped accepting would read as damage. A stricter rule is
+    # (`name_in`), and one it stopped accepting would read as damage. A stricter rule is
     # asked at the way in alone (the config, later the port), or it raises
     # EVALUATION_SEMANTICS. Always raising it was the other option: every check would get a
     # new identity, its alerts closed and opened again, for a rule on label names, say.
@@ -102,7 +102,7 @@ class CheckDefined:
     at: int
 
     def __post_init__(self) -> None:
-        check, version = _name_in(self.definition), version_of(self.definition)
+        check, version = name_in(self.definition), version_of(self.definition)
         if (self.check, self.version) != (check, version):
             raise ValueError(f"named {self.identity}, but its definition is {check}@{version}")
 
@@ -112,8 +112,8 @@ class CheckDefined:
         no definition. They are parsed here for the name and once more where the fact
         checks itself, as it does however it is made. Options were a way past that check for
         this one caller, or the second parse (this). Cost: about a third of a start with the
-        checks in force (8,000 of them: 1.8 to 2.1 s, and 1.2 to 1.4 s parsed once)."""
-        return cls(_name_in(definition), version_of(definition), definition, at)
+        checks in force (8,000 of them: 1.5 s, and 0.95 s parsed once)."""
+        return cls(name_in(definition), version_of(definition), definition, at)
 
     @property
     def identity(self) -> str:
@@ -175,7 +175,7 @@ DEFINED = Role("defined", CheckDefined)
 CHECK_REMOVED_SIGNATURE = Signature("reported", (DEFINED,))
 
 
-def _name_in(definition: bytes) -> str:
+def name_in(definition: bytes) -> str:
     """The name of the check a stored definition defines; `InvalidDefinition` if it is none.
 
     Of the semantics implemented, a definition is exactly what `check_of` accepts. Of any

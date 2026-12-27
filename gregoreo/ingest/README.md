@@ -10,8 +10,9 @@ shard per process, one `ingest` per data directory.
 - `domain/`: the series registry (`registry.py`, `SeriesRegistry`), the
   aggregate that admits a sample into its series and holds the hot tail in
   memory, the rules a sender's labels pass first (`label_rules.py`,
-  `normalize_labels`), and the lifecycle of a check's name (`defined_checks.py`,
-  `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
+  `normalize_labels`), the rule by which a bundle is judged (`entities.py`,
+  `Entities`, [below](#the-facts-of-a-bundle)), and the lifecycle of a check's name
+  (`defined_checks.py`, `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
@@ -65,14 +66,22 @@ so it needs the codec as long as `ingest` does either. Two more are in
 Every fact of a bundle goes through `Entities` (`domain/entities.py`), live and at a replay. It hands the
 fact to the lifecycle of its entity, today `DefinedChecks`, and keeps the *newest end*: the LSN of the
 last fact that ended an entity. The snapshot holds it, so it is known after retention deleted that
-fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Nothing asks for it
-yet; the port will, once a client reports bundles (planned).
+fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
+
+A bundle that a client reports is judged first (`Entities.judge`), so that a repeat undoes nobody's
+change (ADR [0088](../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)). The
+answer is what to write, with what each fact cites, or every refusal; nothing changes. The rules, in
+their order, are in
+[port.md](../facts/docs/port.md#how-ingest-judges-a-bundle). They stand there once for every kind of
+fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. Nothing calls `judge` yet; the port
+will, once it takes a bundle (planned).
 
 ## The lifecycle of a check's name
 
 `DefinedChecks` holds which definition of each name is in force (ADR
-[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). `define` and
-`remove` say which fact a request is, or refuse it, and `apply` moves the name:
+[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It tells
+`Entities.judge` what is in force and which event a reported fact becomes (`event`), and `apply`
+moves the name:
 
 ```mermaid
 stateDiagram-v2
@@ -81,16 +90,32 @@ stateDiagram-v2
   DEFINED --> UNDEFINED : CheckRemoved
 ```
 
-A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
-`define` writes nothing for them. It cites the LSN of the definition it replaces (signature
-`replacing`), one from `UNDEFINED` cites nothing (`reported`), and a `CheckRemoved` cites the
-LSN of the definition it ends. A fact that cites anything else is refused (ADR
+What a client reports moves the name, or does not:
+
+| The name is | Reported | REPLACES | |
+|---|---|---|---|
+| `UNDEFINED` | a definition | 0 | `CheckDefined`, if nothing ended since the client read; else refused (19) |
+| `UNDEFINED` | a definition | an LSN | refused (15) |
+| `UNDEFINED` | a removal | an LSN | so already, nothing written |
+| `DEFINED` | the definition in force | any | so already, nothing written |
+| `DEFINED` | another definition, a removal | the LSN in force | `CheckDefined`, `CheckRemoved` |
+| `DEFINED` | another definition, a removal | another LSN | refused (15) |
+| either | a removal | 0 | refused (16) |
+
+An LSN beyond the end of the log is refused (15) in every row.
+
+A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news. It cites the
+LSN of the definition it replaces (signature `replacing`), one from `UNDEFINED` cites nothing
+(`reported`), and a `CheckRemoved` cites the LSN of the definition it ends. A fact that cites
+anything else is refused (ADR
 [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
-A name past the 100,000th is refused by `define` alone, so a log written under a higher
-limit is still read.
+At most 100,000 names may be defined, and all definitions together may have 33,554,432 bytes. A
+bundle that would leave more is refused (`room`, 18), unless it leaves no more than there was. `apply`
+never asks, so a log written under higher limits is still read.
 
 At a start the store asks it what the config changes (`changes`), after the replay and before the
-first write, so a config with too many checks is refused with the log as it was. Then it writes
+first write, so a config with too many checks is refused with the log as it was. The bytes are not
+asked of a config. Then it writes
 the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
 the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that

@@ -126,7 +126,7 @@ be read where they lie.
 
 `ingest` checks a frame in this order: LENGTH (code 3), then KIND (code 2: any
 kind it does not take, its own kinds included), then the three bytes after KIND,
-BODY and the padding (code 4). It may end the stream after the first 8 bytes,
+BODY and the padding (code 4, but 2 for a FACT_KIND it does not know in a BUNDLE). It may end the stream after the first 8 bytes,
 without reading the rest. Nothing of a frame that ends the stream is written.
 
 A client checks the frames of `ingest` in the same way, but skips the BODY and
@@ -353,7 +353,8 @@ data directory (ADR [0031](../../../docs/adr/0031-audit-log.md)):
 - LOG_ID is in its first record, AUDIT_HEADER: the payload is one byte, the format's version, and
   then the 16 bytes. A log keeps its id for as long as it lives, and one made in an emptied
   directory has another.
-- READ_UP_TO is the LSN of the last entry of one unbroken read, from the first entry on. **It is never
+- READ_UP_TO is the SOURCE_LSN of the last entry of one unbroken read, from the first entry on: a
+  place in the WAL, not an offset in `audit.log`. **It is never
   taken from ACCEPTED**: the LSN of a client's own fact does not say that the client has seen what
   others ended before it.
 - REPLACES is the LSN of the check's definition in force after that same read, 0 when it has none.
@@ -497,6 +498,9 @@ of the WAL, with the checks' decisions made and the audit written, but for what 
 | | 4 bytes | 0 |
 | LSNS | COUNT times `u64` | of each fact, in the order of the bundle |
 
+A client compares COUNT with the bytes left divided by 8, or works out the size in 64 bits: in 32
+bits 2^29 times 8 is 0.
+
 An LSN is that of the fact written now, or of an earlier one when the same was in force already. It
 is 0 for the removal of a check that had nothing in force. A client may use an LSN that is not 0 as
 the REPLACES of its next fact about that check: if somebody changed the check since, that fact
@@ -541,7 +545,7 @@ written.
 
 PLACE is the fact's place in the bundle, from 1. The places rise, none twice; anything else does not
 follow this page. A fact that is not listed had no fault of its own, was refused with its bundle,
-and may stand in the next one. LSN is explained with codes 15 and 19, and is 0 for any other.
+and may stand in the next one. LSN is explained with codes 15 and 19. With any other `ingest` sends 0, and a client ignores it.
 
 TEXT is as in ACKNOWLEDGED: for people, at most 256 bytes, empty from the 101st refusal on. So with
 every one of 4,096 facts refused the body has 91,148 bytes, and fits a frame.
@@ -550,7 +554,7 @@ every one of 4,096 facts refused the body has 91,148 bytes, and fits a frame.
 |---|---|---|
 | 12 | the bundle does not fit one record of the log; PLACE is of the first fact that does not | may fit once some of it is in force |
 | 15 | another fact is in force than the one REPLACES names; LSN is that fact's, or 0 when none is in force | refused again |
-| 16 | the content is not valid, or a removal has REPLACES 0 | refused again |
+| 16 | the content is not valid, or is of semantics that `ingest` does not implement, or a removal has REPLACES 0 | refused again |
 | 17 | a second fact about one entity in the bundle; PLACE is of the second | refused again |
 | 18 | too many checks, or too many bytes of definitions; PLACE is of the first fact with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
 | 19 | something ended after READ_UP_TO, or READ_UP_TO is beyond the end of the log; LSN is the newest end | refused again |
@@ -585,6 +589,8 @@ b0 04 00 00 00 00 00 00      the one at 1200
 All facts are judged before anything is written. If any is refused, the bundle is. Every fact is
 judged against the log as it was before the bundle, never against what an earlier fact of the same
 bundle would change. Below, the *end of the log* is the LSN where its next record will begin.
+An LSN is *beyond* it only if it is greater: one equal to the end passes, as READ_UP_TO and as
+REPLACES.
 
 **First the bundle.** One of no facts is accepted, whatever its LOG_ID and READ_UP_TO. Otherwise, in
 this order, and nothing else is judged once one applies:
@@ -595,9 +601,13 @@ this order, and nothing else is judged once one applies:
    log has grown past READ_UP_TO
    ([gotchas](gotchas.md#a-data-directory-put-back-from-a-copy-can-take-an-old-bundle)).
 
-**Then each fact by itself:**
+**Then each fact by itself.** The first of these that applies gives the code:
 
-1. No name can be read from the content, or a removal has REPLACES 0: 16.
+1. The content is not valid, or a removal has REPLACES 0: 16. A definition is valid here if it is
+   canonical, by every rule of the semantics that `ingest` implements. One whose `semantics` is
+   another number, from 1, is asked only for its spelling, its limits of size and nesting and its
+   name; the rest comes after the five rules below. A removal is asked for nothing: the empty name
+   is judged like any other, though no check has it, and a definition with an empty name is 16.
 2. An earlier fact of the bundle is about the same check: 17. A definition and a removal of one
    check are two facts about it.
 
@@ -617,7 +627,9 @@ this order, and nothing else is judged once one applies:
 So a REPLACES beyond the end of the log fits nothing: no fact stands there yet, and one that comes
 to stand there later is not the one the client meant.
 
-A definition that fits has then to be valid: 16. One that is not valid can so get 15 or 19 first.
+A definition that fits and whose semantics `ingest` does not implement is then refused: 16. It is the
+only content that can get 15 or 19 first. It is asked this late because an earlier release may have
+put it into force, and sent again it is no news (rule 1).
 
 **Last, the room**, asked only when no fact was refused, 18 before 12:
 
@@ -626,6 +638,12 @@ A definition that fits has then to be valid: 16. One that is not valid can so ge
   checks a bundle that removes one and defines another passes, in either order. Each refuses only a
   bundle that leaves more of what it counts than there was. So a definition can be replaced by a
   shorter one even where the limit is already exceeded.
+
+  Each limit is counted by itself. What makes room, a removal or a shorter definition, is counted
+  first, wherever it stands, and is never the one refused. The others are then counted in their
+  order, and PLACE is of the first that goes past the limit, or past what there was if that is more.
+  If both limits are passed, PLACE is the earlier of the two. So with 100,000 checks a bundle that
+  defines `a`, defines `b` and removes `c` is refused at place 2.
 - 12: what is written has to fit one record, 65,536 bytes. A bundle takes 12, and in it a first
   definition of d bytes d + 4, one that replaces another d + 12, and a removal of a name of n bytes
   n + 30. Facts that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
@@ -649,8 +667,12 @@ check. The client reads again.
 
 ### What a client does after a refused bundle, or none
 
-- **15 or 19: read the audit again, from its first entry**, and look for definitions and removals
-  above the old READ_UP_TO of any check of the bundle, not only of the refused ones.
+- **19 with an LSN that is not above the READ_UP_TO sent:** the client had read beyond the end of
+  this log, so the log has lost history (a copy was put back). As after 20, nothing that it has read
+  holds, and it does not report again by itself.
+- **15, or 19 with an LSN above it: read the audit again, from its first entry**, and look for
+  definitions and removals above the old READ_UP_TO of any check of the bundle, not only of the
+  refused ones.
   - There is none: the client may by itself report the same decisions as a new bundle, with the
     LOG_ID, READ_UP_TO and REPLACES of the new reading. Three times at most, then a person looks. If
     the audit does not yet reach the LSN in the refusal, it is behind; reading it again a little
@@ -664,8 +686,10 @@ check. The client reads again.
 - **16, 17:** the bundle has to be mended.
 - **12, 18:** the client says so to whoever asked. It never divides a bundle by itself: that would
   give up "as a whole".
-- **No answer**, as the stream ended without one: the client reports **the identical bundle** again
-  on a new stream, byte for byte, never one made from a new reading. The bundle may have been
+- **No answer, and STREAM_ENDED blames this frame** (codes 2 to 4): the client does not report it
+  again. It would end every stream in the same way.
+- **No answer otherwise**, as the stream ended without one: the client reports **the identical
+  bundle** again on a new stream, byte for byte, never one made from a new reading. The bundle may have been
   written, and others may have changed its checks since. A new reading would take over the LSNs of
   those changes, and the repeat would then fit and undo them. The identical one is accepted without
   a write, written for the first time, or refused.
@@ -675,7 +699,8 @@ that builds on another one waits for the other's answer. And a bundle with a rem
 newest end: a client reads the audit again after it, before it reports a first definition.
 
 A refusal speaks of this report and not of an earlier one. A bundle that was written, and one of whose
-checks somebody changed since, is refused when it is repeated. What became of it is in the audit.
+checks somebody changed since, is refused when it is repeated, unless it was changed back. What became
+of it is in the audit.
 
 ### How `ingest` judges a sample
 
@@ -796,9 +821,11 @@ hold. That is safe:
 - a sample already written is accepted again, or, once `ingest` no longer
   holds it, refused as out of order (code 7). Either way it is in the log;
 - a `Delivered` already written gets code 13;
-- a bundle is in the log whole or not at all. Reported again, the identical one, it is never written
-  a second time: it is accepted without a write, or refused with 15 or 19 if one of its checks was
-  changed since (see "What a client does after a refused bundle, or none").
+- a bundle is in the log whole or not at all. One that is there, reported again unchanged, is never
+  written a second time: it is accepted without a write if what it asks for is so, also when it was
+  changed and changed back, and else refused with 15 or 19. One that is not there is judged as new.
+  It too can get 19, because some other check ended meanwhile (see "What a client does after a
+  refused bundle, or none").
 
 A new reason to end a stream needs no new client: whatever the code, the
 stream has ended and the unacknowledged facts are open.

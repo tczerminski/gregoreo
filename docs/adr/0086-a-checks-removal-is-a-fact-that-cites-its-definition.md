@@ -3,7 +3,9 @@
 - Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and
   `ConfigApplied` is gone; amended 2026-12-27 by
   [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, a definition
-  cites the one it replaces, and a start writes as many facts to a record as fit
+  cites the one it replaces, and a start writes as many facts to a record as fit; amended 2026-12-27
+  by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): `Entities.judge` decides
+  which fact a report is, and all definitions together have a limit of bytes
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
@@ -60,6 +62,12 @@ The options for whose lifecycle it is:
 There is no state "removed": a removed name and one never seen take the same facts. There is none
 for a quarantined check either. The quarantine is a problem's lifecycle (ADR 0038), and a
 quarantined check can be redefined or removed like any other.
+
+> Amended 2026-12-27 by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md):
+> `define` and `remove` are gone. `Entities.judge` decides for a bundle, and asks `DefinedChecks` for
+> the event (`event`). A client names a check to remove by its name and the LSN of the definition in
+> force, which does what the version did below: a removal sent twice ends nothing defined in between.
+> The first and the third rule stand.
 
 `define` and `remove` decide which fact a request is, and `apply` alone changes the state, live and
 at a replay. Three rules of theirs are decisions:
@@ -137,6 +145,11 @@ A read finds only what it reads. For a definition below the first segment read, 
   definition in force.
 
 ### At most 100,000 checks, asked only on the way in
+
+> Amended 2026-12-27 by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): beside
+> the count, all definitions in force together may have 33,554,432 bytes, so a client cannot bring
+> the snapshot to the 1.6 GB below. Both limits are asked by `room`, of the state that a bundle would
+> leave, and by neither `apply` nor `restore`. A start's config is held to the count alone.
 
 Every definition in force is in the snapshot that each segment begins with, so their number has to
 be bounded. At 250 bytes each:

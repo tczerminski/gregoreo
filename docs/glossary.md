@@ -804,12 +804,14 @@ and the definition changes nothing: no version ran. → `query/domain/check_live
 **Defined checks (`DefinedChecks`; `UNDEFINED`, `DEFINED`).** The aggregate that holds which
 definition of each check's name is in force, and the name's lifecycle. A `CheckDefined`
 makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
-again. It refuses a removal of what is not in force (`NotDefined`) and the name over
-100,000 (`TooManyChecks`, `MAX_CHECKS`), and no fact of a log that it would not have decided
-(`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start
-writes (`changes`), and *reported* gives it every definition and removal, live and on replay.
+again. *Entities* asks it, as the `Lifecycle` of a check, what is *in force*, which event a
+*bundle fact* becomes (`event`) and whether there is *room* (`room`), and gives it every definition
+and removal, live and on replay. It refuses a fact of a log that `ingest` never writes
+(`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start writes
+(`changes`), which refuses a config of more than 100,000 checks (`TooManyChecks`).
 → `ingest/domain/defined_checks.py`,
-[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Definition in force.** The *canonical definition* of a check that runs at
 an LSN: that of the last `CheckDefined` of its name, unless a `CheckRemoved` ended it since.
@@ -925,10 +927,12 @@ check and every read at the drop's LSN; alerts it held open close with
 cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
-**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It hands
-the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
-*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
-→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It
+*judges* a bundle that a client reports, hands each fact written to the lifecycle of its *entity*
+(`Lifecycle`, today *defined checks* alone) and moves the *newest end*. It refuses an end that is not
+after the newest one (`IllegalFact`).
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Entity (`BundleFactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
 check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
@@ -1246,6 +1250,13 @@ a series (all its labels), or the values of a list of label names after
 an aggregation. The series phase machine runs once per key of a check's final
 stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
+**Judged (`Entities.judge`, `Judged`).** Of a *bundle* that a client reports: every fact was held to
+the rules of the *ingest port*, against the log as it was before the bundle. One that passes says what
+is to be written, with what each fact cites, and which facts are so already (`known`); any other gets
+its *refusals*. Judging writes nothing and changes nothing.
+→ `ingest/domain/entities.py`, [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice (`DuplicateLabelName`), or no `__name__` (`NoMetricName`), is
@@ -1443,9 +1454,12 @@ page opens no stream. → `query/application/alert_page.py`,
 
 **Newest end (`Entities.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
 *entity*, today the last *check removed*; 0 if none ever did. A redefinition ends no entity. In every
-snapshot, as nothing else says that something ended once retention deleted the fact. Planned: what a
-client that reports a *bundle* read of the log is held to it.
-→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+snapshot, as nothing else says that something ended once retention deleted the fact. A first
+definition in a *bundle* is refused if its client had *read up to* less (`ENDED_SINCE_READ`):
+the entity may have been defined and ended since. One number for all entities, so an end of another
+one refuses it too.
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
@@ -1835,7 +1849,8 @@ one-cause case of ADR 0067, under its kept code name.
 
 **Refused with its bundle.** Of a *bundle fact* without a fault of its own, in a *bundle* that
 another one refuses. It is *settled* and not written, and may be reported again in another bundle.
-The *refusals* do not name it.
+The *refusals* do not name it: they name each fact with a fault, or, if none has one, the first with
+no *room*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
@@ -2004,6 +2019,14 @@ role (`ingest`, `query`, …).
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Room (`DefinedChecks.room`, `NO_ROOM`).** What the limits of a shard leave for more: at most
+100,000 checks (`MAX_CHECKS`), and 33,554,432 bytes of all their definitions (`MAX_DEFINITIONS_BYTES`).
+Asked of the state that a *bundle* would leave, and never on replay. Not whether the bundle fits one
+record of the log (`Log.fits`).
+→ `ingest/domain/defined_checks.py`,
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Root fact.** A *fact* whose *signature* is empty: it names no cause. A
 sample is one. Which kinds are roots is not a closed list; each kind

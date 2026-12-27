@@ -59,15 +59,6 @@ encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port will call it once it takes one
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
-# Codes of the ingest port that nothing in gregoreo names yet: the page has them, so a client
-# reads each by its name, and `ingest` gives them once it judges a bundle (ADR 0088).
-ANOTHER_IN_FORCE  # RefusalCode 15: another fact is in force than the client knew
-INVALID_CONTENT  # RefusalCode 16: the content of a bundle's fact is not valid
-ENTITY_TWICE  # RefusalCode 17: a second fact about one entity in a bundle
-NO_ROOM  # RefusalCode 18: too many checks, or too many bytes of definitions
-ENDED_SINCE_READ  # RefusalCode 19: something ended since the client read
-ANOTHER_LOG  # RefusalCode 20: the bundle names the log of another data directory
-
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,
 # its hash and licence) is read by tests, which check the files against it;

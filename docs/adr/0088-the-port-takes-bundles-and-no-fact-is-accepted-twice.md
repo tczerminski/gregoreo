@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-27
 - Amends: [0079](0079-the-ingest-port-is-a-stream-of-facts.md) (two more acknowledgements, a frame
-  that is atomic, and what may be reported again)
+  that is atomic, and what may be reported again),
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (what decides which fact a
+  request is, and a second limit)
 - Builds on: [0087](0087-a-bundle-of-reported-facts-is-one-record.md) (a bundle is one record, a
   definition cites the one it replaces, the newest end), [0067](0067-facts-form-a-causal-dag.md) (a
   fact names its causes), [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a
@@ -75,6 +77,32 @@ Otherwise a person decides. The other way is "the last one wins", with more step
 **A REPLACES beyond the end of the log fits nothing**, also where the same content is in force.
 Accepted there once, the same bundle could meet a later fact at just that LSN and undo it.
 
+### The rule stands once, for every kind of fact
+
+- **In the lifecycle of each kind of entity.** A check's name would decide about its repeats, and a
+  schedule about its own. Each new kind writes the rule again, and one that gets it wrong undoes
+  somebody's change in silence.
+- **Once, in `Entities.judge` (chosen).** It knows a kind of fact by its row in `BUNDLE_FACTS`, and
+  asks the lifecycle of the entity for what only that knows: which entity a content is about, what is
+  in force, whether it says the same, which event a fact becomes, and whether there is room. Cost: a
+  protocol of six methods between the two, `apply` included.
+
+`judge` answers what is to be written, with what each fact cites, or every refusal. It changes
+nothing, so a write that fails afterwards leaves nothing to take back. Whether the facts fit one record is
+not its question: that is the log's layout.
+
+### Content that is not valid is refused before the rules, but for other semantics
+
+A definition's name is read by the rule for stored definitions (ADR
+[0085](0085-a-checks-definition-is-a-fact.md)). Of the semantics implemented that rule accepts exactly
+what may be defined, so any other such definition has no name to be judged by, and is refused (16)
+first. Of other semantics it asks only for the envelope. Such a definition may be in force since an
+earlier release, and sent again it is accepted without a write, as ADR 0086 has it. So that it is of
+other semantics is said last, after the rules: it alone can be refused with 15 or 19 first.
+
+A removal of the empty name is judged like any other. No definition has that name, so what it asks for
+is so already. A rule of its own would refuse what harms nobody.
+
 ### A bundle names its log
 
 LSNs are places in one log. A data directory that is made again has a newest end of 0, and the same
@@ -87,9 +115,12 @@ checks defined in the same order get the same LSNs. An old bundle would then fit
 | `ingest` tells its id at the opening | the client keeps nothing | the client would echo it, and that says nothing of the log it had read |
 | the id in each bundle, LOG_ID (chosen) | it comes from where READ_UP_TO does, the audit | 16 bytes a bundle |
 
-Another log's id refuses the bundle before anything else is judged (20). A READ_UP_TO beyond the end
-of the log is still refused (19): it is all that shows a data directory put back from a copy, which
-keeps its id.
+Another log's id refuses the bundle before anything else is judged (20), but for a bundle of no
+facts, which asks for nothing and is accepted. A READ_UP_TO beyond the end of the log is still
+refused (19): it is all that shows a data directory put back from a copy, which keeps its id. The
+client can tell it from an end it had not read, as the LSN in the refusal is then not above its
+READ_UP_TO. The log has lost history, so it does as after 20: nothing it has read holds, and it does
+not report again by itself.
 
 ### Judged against the log before the bundle, limits against the log after it
 
@@ -103,6 +134,12 @@ keeps its id.
 - **A limit refuses only a bundle that leaves more than there was.** A log written under a higher
   limit is still read (ADR 0086 asks no limit at a replay), and there a definition must still be
   allowed to become shorter.
+- **What makes room is counted first**, a removal or a shorter definition, wherever it stands in the
+  bundle. Then the others are counted in their order, and the first past the limit is named. Counted
+  strictly in order, a definition before the removal that makes its room would be refused, and the
+  order of the facts would decide. What makes room is so never the one at fault.
+- **The limit of bytes is asked of a client's bundle only**, and that of the count also of a start's
+  config, as before.
 - **The room is asked last** (18, then 12), when nothing else is wrong. Otherwise a client would
   divide a bundle that has to be mended.
 
@@ -142,7 +179,7 @@ The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
 - **A bundle is atomic**, the one frame that is. After a crash it is in the log whole or not at all,
   as it is one record.
 - "Refused" speaks of the report in hand. A bundle that was written, and one of whose checks somebody
-  changed since, is refused when it is repeated. What became of it is in the audit.
+  changed since, is refused when it is repeated, unless it was changed back. What became of it is in the audit.
 - A bundle has to fit a record: 257 first definitions of 250 bytes. A client never divides a larger
   one in silence.
 - A refusal with 18 is not cured by a removal alone. The removal moves the newest end, so the same
@@ -162,3 +199,9 @@ The vectors of the three frames in `tests/vectors/port/` are written from the pa
 `tests/test_port_bundle_frames.py` holds each bound at its limit and one past it, and
 `tests/port_reference.py` reads and writes every kind of frame a second time, from the page alone:
 the codec has to agree with it on every vector, cut at every byte and with every bit flipped.
+
+The rule is held for every kind of fact by one suite (`tests/test_reported_kinds.py`) over a table
+with a row for each kind (`tests/reported_kinds.py`). Bundles of several facts and the limits are in
+`tests/test_judging_a_bundle.py` and `tests/test_defined_checks.py`. In
+`tests/test_two_clients_machine.py` two clients lose answers and repeat, over random histories,
+against a model that shares no code with the rule.
