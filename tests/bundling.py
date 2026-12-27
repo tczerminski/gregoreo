@@ -1,8 +1,10 @@
 """Bundles reported to a store by a client that has read all of its log."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
@@ -10,7 +12,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from tests.bundle_bytes import Told
 from tests.definitions_kept import records
 from tests.reported_kinds import define, remove
-from tests.stores import log_of
+from tests.stores import audit_writes, log_of
 
 
 def end_of(store: TimeSeriesStore) -> int:
@@ -64,6 +66,40 @@ def on_disk(data: Path) -> dict[str, bytes]:
     return {
         str(path.relative_to(data)): path.read_bytes() for path in data.rglob("*") if path.is_file()
     }
+
+
+@dataclass(frozen=True)
+class Read:
+    """What a client reads in one go of the audit of a data directory, and nothing else: how
+    is in gregoreo/facts/docs/port.md, "Where a client reads LOG_ID, READ_UP_TO and REPLACES"."""
+
+    log_id: bytes
+    read_up_to: int
+    in_force: Mapping[str, int]
+
+    @classmethod
+    def of(cls, data: Path) -> Read:
+        with DiskMedium(data, base_of, read_only=True) as medium:
+            audit = medium.open("audit.log")
+            try:
+                _, _, header = next(audit.follow(0))
+            finally:
+                audit.close()
+        entries = [entry for write in audit_writes(data).values() for entry in write]
+        held: dict[str, int] = {}
+        for entry in entries:
+            match entry:
+                case CheckDefinedEntry(lsn=lsn, defined=defined):
+                    held[defined.check] = lsn
+                case CheckRemovedEntry(lsn=lsn, check=check) if held.get(check) != lsn:
+                    del held[check]
+                case _:
+                    pass
+        return cls(header[1:], entries[-1].lsn if entries else 0, held)
+
+    def bundle(self, *reports: Bundle.Report) -> Bundle:
+        """Of these reports, decided by this read."""
+        return Bundle(self.log_id, self.read_up_to, reports)
 
 
 def records_of(data: Path) -> list[tuple[int, int, list[Told]]]:

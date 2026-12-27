@@ -34,7 +34,7 @@ from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.port_codec import encode
 from gregoreo.facts.infrastructure.port_connection import PortConnection, connect
 from tests.background import in_background
-from tests.port_client import NO_FACTS, by_id, labelled, socket_directory
+from tests.port_client import NO_REPORTS, by_id, labelled, socket_directory
 from tests.port_serving import LIMIT
 
 WAIT = 30.0  # for a peer on another thread; reached only by a test that fails
@@ -117,7 +117,7 @@ def test_the_clock_is_the_machine_s_unless_told_otherwise(port: Port) -> None:
         its, _ = port.listener.accept()
         with its:
             _says(its, ACK)
-            assert ours.send(NO_FACTS) is True
+            assert ours.send(NO_REPORTS) is True
             assert ours.receive() == ACK
     finally:
         ours.close()
@@ -166,7 +166,7 @@ def test_an_answer_in_parts_is_read_to_its_end_and_no_further(port: Port) -> Non
         return 0.0
 
     ours, its = port.connected(WAIT, clock)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     data = encode(ACK)
     parts += [data[:3], data[3:12], data[12:] + encode(Owed.Summary(0, 0))]
     assert [ours.receive(), ours.receive()] == [ACK, Owed.Summary(0, 0)]
@@ -178,7 +178,7 @@ def test_a_kind_ingest_has_no_name_for_is_skipped_with_its_body(port: Port, kind
     # LENGTH 5, so 3 bytes of padding, and a BODY that is no frame of any kind. A client's
     # own kinds are no answer either. However many come, the answer is after them.
     _says(its, *[bytes([5, 0, 0, 0, kind, 0, 0, 0]) + b"\xff" * 5 + bytes(3)] * 100, ACK)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     assert ours.receive() == ACK
 
 
@@ -196,7 +196,7 @@ def test_a_kind_ingest_has_no_name_for_is_skipped_with_its_body(port: Port, kind
 def test_bytes_off_the_page_are_a_bad_frame(port: Port, data: bytes, code: EndCode) -> None:
     ours, its = port.connected()
     _says(its, data)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     with pytest.raises(BadFrame) as raised:
         ours.receive()
     assert raised.value.code == code
@@ -218,7 +218,7 @@ def test_after_a_send_that_failed_the_last_word_is_still_read(port: Port) -> Non
     ours, its = port.connected()
     _says(its, Owed.Summary(0, 0), StreamEnded(4, "a bug"))
     its.close()
-    assert ours.send(NO_FACTS) is False
+    assert ours.send(NO_REPORTS) is False
     assert [ours.receive(), ours.receive(), ours.receive()] == [
         Owed.Summary(0, 0),
         StreamEnded(4, "a bug"),
@@ -230,7 +230,7 @@ def test_a_reset_is_an_end(port: Port) -> None:
     # Closed with a frame of the gateway's unread: the kernel says so with a reset, after
     # what the peer had sent.
     ours, its = port.connected()
-    assert ours.send(NO_FACTS) is True
+    assert ours.send(NO_REPORTS) is True
     _says(its, StreamEnded(4, "a bug"))
     its.close()
     assert ours.receive() == StreamEnded(4, "a bug")
@@ -247,7 +247,7 @@ def test_a_send_that_meets_a_reset_is_a_failed_send() -> None:
 
     ours = PortConnection(Reset(socket.AF_UNIX), WAIT, lambda: 0.0)
     try:
-        assert ours.send(NO_FACTS) is False
+        assert ours.send(NO_REPORTS) is False
     finally:
         ours.close()
 
@@ -267,7 +267,7 @@ def test_over_says_whether_anything_came_unasked(port: Port) -> None:
     ours, its = port.connected()
     assert ours.over() is False
     _says(its, ACK)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     assert ours.receive() == ACK
     assert ours.over() is False
     its.close()
@@ -336,7 +336,7 @@ def test_the_deadline_of_a_frame_is_not_moved_by_what_comes(port: Port) -> None:
     ours, its = port.connected(TIMEOUT)
     _says(its, Owed.Summary(0, 0), Owed.Summary(1, 1), ACK)
     port.now = 100.0
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     port.now += TIMEOUT / 2
     assert [ours.receive(), ours.receive()] == [Owed.Summary(0, 0), Owed.Summary(1, 1)]
     port.now += TIMEOUT / 2
@@ -349,14 +349,14 @@ def test_each_frame_has_a_deadline_of_its_own(port: Port) -> None:
     for number in range(3):
         port.now += TIMEOUT  # an idle connection has none
         _says(its, Acknowledged(number, (), ()))
-        ours.send(NO_FACTS)
+        ours.send(NO_REPORTS)
         port.now += TIMEOUT / 2
         assert ours.receive() == Acknowledged(number, (), ())
 
 
 def test_a_silent_ingest_is_not_waited_for_past_the_deadline(port: Port) -> None:
     ours, _ = port.connected(TIMEOUT)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     port.now = TIMEOUT
     with pytest.raises(TimeoutError):
         ours.receive()
@@ -373,7 +373,7 @@ def test_what_comes_before_any_frame_has_the_connection_s_deadline(port: Port) -
 def test_a_wait_lasts_no_longer_than_what_is_left(port: Port) -> None:
     # On a thread, as one that waits the whole timeout would take 30 s.
     ours, _ = port.connected(WAIT)
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     port.now = WAIT - TIMEOUT
     assert isinstance(in_background(ours.receive).exception(WAIT / 3), TimeoutError)
 
@@ -384,7 +384,7 @@ def test_a_frame_that_drips_does_not_move_its_deadline(port: Port) -> None:
     # frame would wait for the other 5.
     ours, its = port.connected(WAIT, _running(0.35 * WAIT))
     _says(its, encode(ACK)[:3])
-    ours.send(NO_FACTS)
+    ours.send(NO_REPORTS)
     assert isinstance(in_background(ours.receive).exception(WAIT / 6), TimeoutError)
 
 

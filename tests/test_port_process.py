@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
+from gregoreo.facts.domain.bundle import Accepted
 from gregoreo.facts.domain.port import (
     Block,
     LabelledSamples,
@@ -28,9 +29,12 @@ from gregoreo.facts.domain.port import (
 from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from gregoreo.ingest.application.config import load_config
+from tests.bundling import Read
+from tests.check_facts import HOT_60, HOT_65
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, run_ingest
 from tests.port_client import PortClient, Reporter, StreamOver, labelled, socket_directory
 from tests.proc import other_sockets, sockets, until
+from tests.reported_kinds import define, remove
 from tests.rw_reference import encode_write_request
 from tests.stores import disk_events
 from tests.test_end_to_end import (
@@ -340,5 +344,77 @@ def test_a_sync_that_fails_exits_70_and_its_frame_is_not_acknowledged(
                 client.acknowledged()
             assert over.value.ended is None  # not a word
         assert ingest.proc.wait(DEADLINE) == 70
+    finally:
+        killed(ingest)
+
+
+def test_a_check_defined_replaced_and_removed_through_the_port_of_a_process(
+    tmp_path: Path, config: Path, path: Path
+) -> None:
+    """While it runs, by a client that has the socket and the audit and nothing else."""
+    data, journal, t = _data(tmp_path), tmp_path / "journal.jsonl", _now()
+    ingest = IngestProcess(config, data, path)
+    deliver = start_deliver(data, journal, path)
+
+    def said(answer: object) -> int:
+        assert isinstance(answer, Accepted), answer
+        return answer.lsns[0]
+
+    try:
+        with PortClient.connected(path) as operator, PortClient.connected(path) as sender:
+
+            def temp(after: int, value: float) -> None:
+                assert Reporter(sender).report(t + after, [(OTHER, value)]) == []
+
+            temp(0, 66.0)
+            first = said(operator.report_bundle(Read.of(data).bundle(define(OTHER_60))))
+            read = Read.of(data)
+            assert (read.in_force["other"], read.read_up_to) == (first, first)
+            temp(1_000, 66.0)
+            wait_for_lines(journal, 1, deliver)  # or its closing would take its place
+            second = said(operator.report_bundle(read.bundle(define(OTHER_65, first))))
+            temp(2_000, 64.0)
+            temp(3_000, 66.0)
+            wait_for_lines(journal, 3, deliver)
+            third = said(operator.report_bundle(Read.of(data).bundle(remove("other", second))))
+            temp(4_000, 99.0)
+            # A fired, its version closed; B fired, its version closed; and no more.
+            lines = [json.loads(line) for line in wait_for_lines(journal, 4, deliver)]
+        told = [(one["check"], one["lsn"]) for one in lines]
+        assert [check for check, _ in told] == ["other"] * 4
+        fired, closed, again, ended = (lsn for _, lsn in told)
+        assert first < fired < closed == second < again < ended == third
+        assert terminate(deliver)[0] == 0
+        assert ingest.terminate() == 0
+        assert len(journal.read_text().splitlines()) == 4
+    finally:
+        killed(deliver, ingest)
+
+
+OTHER = {"__name__": "other"}
+OTHER_60, OTHER_65 = (
+    HOT.replace(b'"temp"', b'"other"').replace(b'"hot"', b'"other"') for HOT in (HOT_60, HOT_65)
+)
+
+
+def test_a_sync_that_fails_under_a_bundle_exits_70_and_its_client_hears_nothing(
+    tmp_path: Path, config: Path, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client cannot tell whether it passed: the fact may be in the log. It has to read
+    the audit again, or to report the same again."""
+    broken, data = tmp_path / "broken", _data(tmp_path)
+    monkeypatch.setenv(BROKEN, str(broken))
+    ingest = IngestProcess(config, data, path, command=BROKEN_INGEST)
+    try:
+        with PortClient.connected(path) as client:
+            assert client.report(labelled(_now(), "a")).refused == ()
+            bundle = Read.of(data).bundle(define(OTHER_60))
+            broken.touch()
+            client.send(bundle)
+            with pytest.raises(StreamOver) as over:
+                client.answered()
+            assert over.value.ended is None  # not a word
+        assert ingest.proc.wait(DEADLINE) == 70
+        assert "other" not in Read.of(data).in_force  # the audit is written after the sync
     finally:
         killed(ingest)

@@ -20,7 +20,7 @@ the same store and writes nothing.
 import copy
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -83,6 +83,7 @@ def _name(report: Bundle.Report) -> str:
     return name
 
 
+type Row = tuple[dict[str, str], int, float]
 type Told = tuple[str, str | None, int, bool]
 """A notification: the check's identity, the host (None: a closing), the LSN, whether it fires."""
 
@@ -105,6 +106,7 @@ class _Client:
 
 @dataclass
 class _Sent:
+    client: int
     bundle: Bundle
     accepted: bool = False
     # Of an answer that never came nobody can say whether it was accepted.
@@ -245,7 +247,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
             else:
                 content = _definition(name, THRESHOLDS[0] if threshold is None else threshold)
                 reports.append(define(content, known))
-        sent = _Sent(Bundle(self.shard.store.log_id, read_up_to, tuple(reports)))
+        sent = _Sent(client, Bundle(self.shard.store.log_id, read_up_to, tuple(reports)))
         self.sent.append(sent)
         if arrives:
             self._arrives(sent)
@@ -312,7 +314,8 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
     @rule(name=st.sampled_from(NAMES))
     def report_what_was_read_in_a_longer_log(self, name: str) -> None:
         beyond = end_of(self.shard.store) + 1
-        self._arrives(_Sent(Bundle(self.shard.store.log_id, beyond, (define(CONTENTS[name][0]),))))
+        report = define(CONTENTS[name][0])
+        self._arrives(_Sent(1, Bundle(self.shard.store.log_id, beyond, (report,))))
 
     def _judged(self, bundle: Bundle) -> tuple[list[tuple[int, int, int]], list[Any]]:
         """By the model: the refusals, or the LSN of each report, None to be written."""
@@ -335,13 +338,14 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
             at += own + 8 * len(cited)
         return facts
 
-    def _arrives(self, sent: _Sent) -> None:
+    def _arrives(self, sent: _Sent) -> Sequence[int | BundleRefusal]:
+        """It is judged, and all that comes of it is as the model says. Returns the answer."""
         store, bundle = self.shard.store, sent.bundle
         refusals, answers = self._judged(bundle)
         facts = [] if refusals else self._expected(bundle, answers)
         beyond = bundle.read_up_to > end_of(store)
         segments, calls = self.segments(), len(self.ops.calls)
-        answer = store.report_bundle(bundle)
+        answer = self.told_of(sent.client, bundle)
         # What writes nothing asks nothing of the disk.
         assert (len(self.ops.calls) == calls) == (not facts)
         sent.arrived = True
@@ -353,7 +357,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
                 self._reach(
                     "refused: read beyond the end of the log" if beyond else f"refused: {code}"
                 )
-            return
+            return answer
         lsns = iter(fact.lsn for fact in facts)
         assert answer == tuple(next(lsns) if one is None else one for one in answers)
         # The rule's end: a bundle accepted once writes nothing more.
@@ -371,6 +375,16 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         assert self.segments()[:-1] == segments[:-1]  # it never rolls
         self._take_in(facts)
         self.after = f"{self.after}, a bundle" if self.after == "a sample" else "a bundle"
+        return answer
+
+    # How a client's reports come to the store, here by themselves.
+
+    def told_of(self, client: int, bundle: Bundle) -> Sequence[int | BundleRefusal]:  # noqa: ARG002
+        """What this client is answered."""
+        return self.shard.store.report_bundle(bundle)
+
+    def sampled(self, rows: Sequence[Row]) -> None:
+        self.shard.store.append_batch(rows)
 
     def _take_in(self, facts: list[Written]) -> None:
         """The facts of a bundle that is in the log: what they say of the checks."""
@@ -422,7 +436,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         if self.after == "a sample, a bundle":
             self._reach("a bundle right after a sample, and a sample right after it")
         rows, segments = self._rows(values), self.segments()
-        self.shard.store.append_batch(rows)
+        self.sampled(rows)
         self._take_in_samples(segments[-1][1], len(rows))
         self.after = "a sample"
         now = self.segments()
@@ -432,7 +446,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         if now[0] != segments[0]:
             self._reach("a segment gone")
 
-    def _rows(self, values: dict[str, float]) -> list[tuple[dict[str, str], int, float]]:
+    def _rows(self, values: dict[str, float]) -> list[Row]:
         self.now += 1
         self.shard.now = self.now
         return [({"__name__": "m", "host": h}, self.now, v) for h, v in sorted(values.items())]
@@ -561,7 +575,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         end = end_of(self.shard.store)
         cut = self._killed(
             call,
-            lambda: self.shard.store.report_bundle(sent.bundle),
+            lambda: self.told_of(client, sent.bundle),
             torn=torn,
             writeback=writeback,
         )
@@ -582,9 +596,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         self, values: dict[str, float], call: int, *, torn: bool, writeback: bool
     ) -> None:
         rows, end = self._rows(values), end_of(self.shard.store)
-        if self._killed(
-            call, lambda: self.shard.store.append_batch(rows), torn=torn, writeback=writeback
-        ):
+        if self._killed(call, lambda: self.sampled(rows), torn=torn, writeback=writeback):
             self._reach("a kill in a batch")
         self._take_in_samples(end, None)
 
@@ -648,8 +660,10 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
 
     @override
     def teardown(self) -> None:
-        self.shard.stop()
-        self.directory.cleanup()
+        try:
+            self.shard.stop()
+        finally:
+            self.directory.cleanup()
 
 
 TwoClientsOnDisk.TestCase.settings = settings(
@@ -659,9 +673,13 @@ test_two_clients_and_a_store_that_is_killed = TwoClientsOnDisk.TestCase
 
 
 def test_a_walk_goes_through_every_moment_the_machine_is_for() -> None:
-    """The machine's own steps in an order written by hand: a drawn run may miss a rare one."""
+    assert walked(TwoClientsOnDisk()) == REACHED
+
+
+def walked(walk: TwoClientsOnDisk, *more: Callable[[], object]) -> set[str]:
+    """What the machine reaches by its own steps in an order written by hand, a drawn run may
+    miss a rare one; and by `more` after them."""
     TwoClientsOnDisk.reached.clear()
-    walk = TwoClientsOnDisk()
     high, low = {"a": 3.0, "b": 0.0}, {"a": 0.0, "b": 0.0}
 
     def until(what: Callable[[], bool]) -> None:
@@ -709,6 +727,7 @@ def test_a_walk_goes_through_every_moment_the_machine_is_for() -> None:
         lambda: walk.kill_in_a_batch(high, 2, torn=True, writeback=True),
         walk.restart,
         lambda: walk.again(0, "accepted"),
+        *more,
     ]
     try:
         for step in steps:
@@ -718,5 +737,4 @@ def test_a_walk_goes_through_every_moment_the_machine_is_for() -> None:
             walk.a_kill_now_loses_nothing()
     finally:
         walk.teardown()
-    reached = TwoClientsOnDisk.reached.keys()
-    assert (REACHED - reached, reached - REACHED) == (set(), set())
+    return set(TwoClientsOnDisk.reached)

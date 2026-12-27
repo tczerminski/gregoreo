@@ -46,7 +46,7 @@ from tests.definitions_in_force import Gone, InForce, append_fact
 from tests.definitions_kept import up
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
 from tests.log_tools import delete_first, recovered
-from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
+from tests.port_client import NO_REPORTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
 from tests.stores import disk_events, log_of, open_disk_store
 
@@ -1188,7 +1188,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         assert client.report(hot).refused == ()
         # Nobody delivers yet: the alert is owed, which is told before the next
         # acknowledgement at the latest. That is no problem until somebody reports one.
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert client.owed is not None
         assert client.owed.count == 1
         assert client.problems == {}

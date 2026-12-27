@@ -2,7 +2,7 @@
 
 A frame's vector says what one frame means, and not what `ingest` answers to it. The files
 of tests/vectors/port/exchanges/ (the README beside them says how to read one) do, for a
-client in any language. Their bytes are written by hand from the page
+client in any language, and those of bundle_exchanges/ for bundles, on a log with nothing in it. Their bytes are written by hand from the page
 (gregoreo/facts/docs/port.md). Only what a log numbers itself is put in from this one, and
 the texts for people, which the page leaves to each `ingest`, are not compared.
 """
@@ -16,21 +16,29 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain import (
+    CheckDefined,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
+    DomainEvent,
     SampleAppended,
     SeriesDefined,
 )
+from gregoreo.facts.domain.bundle import Refused
 from gregoreo.facts.domain.port import Acknowledged, Frame, StreamEnded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from tests.check_facts import UP, UP_IDENTITY
+from tests.definitions_kept import Kept
 from tests.delivering import undelivering
+from tests.medium_tools import files
 from tests.port_client import socket_directory
-from tests.port_serving import Loop, frames_of, received
+from tests.port_serving import AT, Loop, frames_of, port_store, received
 from tests.stores import copied, memory_events
 from tests.test_reported_deliveries import names, opened, owing, sent
 
 EXCHANGES = Path(__file__).parent / "vectors" / "port" / "exchanges"
+OF_BUNDLES = EXCHANGES.with_name("bundle_exchanges")
 
 # What each exchange leaves: the facts the log holds of it, in order (a sample by its time, a
 # delivery by its hosts), and the hosts whose alerts are still owed.
@@ -115,6 +123,64 @@ def test_an_exchange_is_answered_as_its_file_says(name: str) -> None:
         assert (left, owed) == LEAVES[name]
 
 
+DEFINED, REMOVED = CheckDefined.of(UP, AT), CheckRemoved("up", UP_IDENTITY[3:], AT)
+
+# What each exchange of bundles leaves in a log that had nothing in it.
+BUNDLES_LEAVE: dict[str, list[DomainEvent]] = {
+    "a bundle is accepted and reported again it writes nothing": [DEFINED],
+    "a bundle is refused whole for one report": [DEFINED],
+    "a bundle of another log is refused": [DEFINED],
+    "a first definition after an end is refused with 19": [DEFINED, REMOVED, DEFINED],
+    "a removal and its repeat": [DEFINED, REMOVED],
+    "an unknown fact kind ends the stream": [DEFINED],
+}
+
+
+def test_every_exchange_of_bundles_is_played() -> None:
+    found = {json.loads(f.read_text(encoding="utf-8"))["name"] for f in OF_BUNDLES.glob("*.json")}
+    assert found == BUNDLES_LEAVE.keys()
+
+
+@pytest.mark.parametrize("name", BUNDLES_LEAVE)
+def test_an_exchange_of_bundles_is_answered_as_its_file_says(name: str) -> None:
+    file = OF_BUNDLES / f"{name.replace(' ', '_')}.json"
+    exchange = json.loads(file.read_text(encoding="utf-8"))
+    given = {what: bytes.fromhex(value) for what, value in exchange["given"].items()}
+    medium = MemoryMedium()
+    with (
+        socket_directory() as directory,
+        port_store(medium) as store,
+        Loop(store, directory / "port") as loop,
+    ):
+        own = {"log_id": store.log_id}
+
+        def bytes_of(frames: list[dict[str, str]]) -> bytes:
+            """The frames as the file has them, with this log's own values."""
+            found = b"".join(bytes.fromhex(frame["bytes"]) for frame in frames)
+            for what, value in own.items():
+                assert len(given[what]) == len(value)
+                found = found.replace(given[what], value)
+            return found
+
+        client = loop.raw()
+        for step in exchange["steps"]:
+            before = files(medium)
+            client.sendall(bytes_of(step["client"]))
+            loop.settle()
+            answer, ended = received(client)
+            facts = Kept.of(medium).facts
+            names = ("defined", "removed", "defined_again")
+            fresh = len(facts) > len(own) - 1
+            own |= {
+                what: struct.pack("<Q", fact.lsn) for what, fact in zip(names, facts, strict=False)
+            }
+            assert _without_texts(answer) == _without_texts(bytes_of(step["ingest"]))
+            assert ended == (step["ingest"][-1]["kind"] == "STREAM_ENDED")
+            assert (files(medium) != before) == fresh, step["says"]
+        assert given.keys() == own.keys()
+        assert [fact.event for fact in Kept.of(medium).facts] == BUNDLES_LEAVE[name]
+
+
 def _without_texts(data: bytes) -> list[Frame]:
     """The frames of `ingest`, less each TEXT of a refusal or of its last word; but there must
     be one."""
@@ -124,6 +190,9 @@ def _without_texts(data: bytes) -> list[Frame]:
             case Acknowledged(refused=refused):
                 assert all(refusal.text for refusal in refused)
                 found.append(replace(frame, refused=tuple(replace(r, text="") for r in refused)))
+            case Refused(refusals=refusals):
+                assert all(refusal.text for refusal in refusals)
+                found.append(replace(frame, refusals=tuple(replace(r, text="") for r in refusals)))
             case StreamEnded(text=text):
                 assert text
                 found.append(replace(frame, text=""))

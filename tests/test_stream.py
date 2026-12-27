@@ -2,7 +2,7 @@
 client is told (gregoreo/facts/docs/port.md, the authority on every rule here).
 
 A stream does no I/O: it takes a frame and gives the frames to send back, the news of
-the store's state first, then one ACKNOWLEDGED. So each test hands it frames as a
+the store's state first, then its one acknowledgement. So each test hands it frames as a
 client would and compares the answer with the page; what was written, and the ids, are
 read back from the log.
 """
@@ -31,6 +31,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
 )
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal, Refused
 from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import Receipt
@@ -61,6 +62,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import Receiver
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
+from tests.reported_kinds import remove
 from tests.stores import events_from, log_of, open_store_over, open_test_store, whole_records
 from tests.traced_memory import traced_peak
 
@@ -71,7 +73,7 @@ SCRAPERS = ScrapersConfig()  # gregoreo_cluster, __replica__, 30 s
 AT = 1_796_997_731_000  # the wall clock of every store here, ms
 POISON = 666.0
 NOTHING_OWED = Owed.Summary(0, 0)
-NO_FACTS = Samples(())
+NO_REPORTS = Samples(())
 
 type Pairs = Sequence[tuple[str, str]]
 
@@ -165,7 +167,7 @@ def _ack(stream: Stream, frame: Samples | LabelledSamples) -> Acknowledged:
     return _take(stream, frame)[1]
 
 
-def _news(stream: Stream, frame: Samples | LabelledSamples = NO_FACTS) -> list[Frame]:
+def _news(stream: Stream, frame: Samples | LabelledSamples = NO_REPORTS) -> list[Frame]:
     return _take(stream, frame)[0]
 
 
@@ -487,6 +489,51 @@ def test_the_bits_of_a_value_are_kept() -> None:
         _ack(stream, Samples(tuple(_block(9 + i, (cpu, v)) for i, v in enumerate(values))))
         written = [struct.pack("<d", value) for _, _, value in _written(store)]
         assert written == [struct.pack("<d", value) for value in values * 2]
+
+
+# --- a bundle ----------------------------------------------------------------------------
+
+
+def test_a_bundle_is_answered_with_what_the_store_said_of_it() -> None:
+    """The store's own words, whichever they are, after the news and with the numbers of the
+    stream. No answer at all is of a bundle of no reports, which is accepted."""
+    with _open() as store:
+        stream = Stream(store)
+        refusals = BundleRefusal(2, 15, 900, "another"), BundleRefusal(3, 99, 0, "to come")
+        said: list[Any] = [(), (700, 0, 731), refusals, (5,)]
+        asked: list[Bundle] = []
+
+        def report_bundle(bundle: Bundle) -> Any:
+            asked.append(bundle)
+            return said[len(asked) - 1]
+
+        vars(store)["report_bundle"] = report_bundle
+        # Whatever they ask for: it is the store that knows what a report is about.
+        bundles = [
+            Bundle(bytes([n]) * 16, n, tuple(remove("up", place) for place in range(1, count + 1)))
+            for n, count in enumerate((0, 3, 3, 1))
+        ]
+        assert [stream.take(bundle) for bundle in bundles] == [
+            [NOTHING_OWED, Accepted(0, ())],
+            [Accepted(3, (700, 0, 731))],
+            [Refused(6, refusals)],
+            [Accepted(7, (5,))],
+        ]
+        assert all(one is bundle for one, bundle in zip(asked, bundles, strict=True))
+
+
+def test_what_the_store_raises_of_a_bundle_is_not_an_answer() -> None:
+    """It is the process's end, and not that of the stream: no BadFrame."""
+    with _open() as store:
+        for error in (ValueError("a bug"), KeyError("another"), OSError("the log")):
+
+            def raises(_: Bundle, error: Exception = error) -> Any:
+                raise error
+
+            vars(store)["report_bundle"] = raises
+            with pytest.raises(type(error)) as raised:
+                Stream(store).take(Bundle(bytes(16), 0, ()))
+            assert raised.value is error
 
 
 # --- numbers -----------------------------------------------------------------------------
@@ -1128,7 +1175,7 @@ def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
             fired = _labelled(*((_host(f"h{i}"), (1, 99.0)) for i in range(owed)))
             news = _news(stream, fired)
             _same(news, _outage(store), Owed.Summary(owed, _lsn(store, _host("h0"), 1)))
-            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            answer, peak = traced_peak(lambda: stream.take(NO_REPORTS))
             assert answer == [Acknowledged(owed, (), ())]
             return peak
 
@@ -1148,7 +1195,7 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
             stream.take(_labelled((_host("open"), (1, 99.0))))
             news = _news(stream, _labelled((_host("open"), (2, POISON))))
             assert news == [_quarantine(store, 1)]
-            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            answer, peak = traced_peak(lambda: stream.take(NO_REPORTS))
             assert answer == [Acknowledged(2 * closed + 2, (), ())]
             return peak
 

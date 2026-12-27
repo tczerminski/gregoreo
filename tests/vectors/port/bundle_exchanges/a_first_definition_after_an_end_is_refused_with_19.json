@@ -31,7 +31,7 @@
       ]
     },
     {
-      "says": "The check is removed.",
+      "says": "The check is removed. Its closing is owed from then on.",
       "client": [
         {
           "kind": "BUNDLE",
@@ -39,6 +39,10 @@
         }
       ],
       "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 01 00 00 00 00 00 00 00 22 22 00 00 00 00 00 00"
+        },
         {
           "kind": "ACCEPTED",
           "bytes": "18 00 00 00 85 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 22 22 00 00 00 00 00 00"

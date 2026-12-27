@@ -10,6 +10,5 @@ it, so no check is defined, nothing is owed and no problem is open.
 - `defined`, `removed`, `defined_again`: the LSNs of the facts the exchange writes, in this
   order. A client takes the first two from the audit and `ingest` answers with them.
 
-An `ingest` that takes a BUNDLE plays them as tests/test_port_exchanges.py plays the others,
-all of them. Until `Stream.take` takes one, tests/test_port_bundle_frames.py holds their bytes
-to the page and nothing plays them.
+An `ingest` that takes a BUNDLE plays all of them, as tests/test_port_exchanges.py does.
+tests/test_port_bundle_frames.py holds their bytes to the page.

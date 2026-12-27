@@ -352,7 +352,7 @@ class Reporter:
 
 # --- what a test sends, and where ------------------------------------------------------
 
-NO_FACTS = Samples(())
+NO_REPORTS = Samples(())
 
 
 def host_labels(name: str) -> dict[str, str]:

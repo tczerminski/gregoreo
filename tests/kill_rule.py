@@ -30,7 +30,7 @@ from gregoreo.facts.domain import SeriesId
 from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
 from gregoreo.facts.domain.owed import Owed
 from tests.ingest_process import Gateway, IngestProcess, series
-from tests.port_client import NO_FACTS, PortClient
+from tests.port_client import NO_REPORTS, PortClient
 from tests.stores import disk_events
 
 TTL_MS = 2000
@@ -141,6 +141,6 @@ def owed_and_well(gateway: Gateway) -> Owed.Summary:
         {"status": "degraded" if late else "ok", "problems": []},
     )
     with PortClient.connected(gateway.path) as client:
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert client.owed is not None
         return client.owed

@@ -7,7 +7,7 @@ under test. Whether a bundle's content is valid, and what is in force, is not th
 say: `{}` is a definition here.
 
 The exchanges of tests/vectors/port/bundle_exchanges/ (the README beside them) are held to
-the page here too, and not played.
+the page here too; tests/test_port_exchanges.py plays them.
 """
 
 import dataclasses
@@ -323,7 +323,8 @@ def test_the_exchanges_of_bundles_are_all_there() -> None:
 @pytest.mark.parametrize("exchange", _exchanges(), ids=lambda exchange: exchange["name"])
 def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> None:
     """Each bundle has one answer, of as many reports, or ends the stream; OWED comes before the
-    first answer; and what is the log's own stands in the bytes."""
+    first answer, and again before one that ended a check, whose closing is owed then; and what
+    is the log's own stands in the bytes."""
 
     def means(frame: dict[str, str], *, from_ingest: bool) -> port_reference.Means:
         data = bytes.fromhex(frame["bytes"])
@@ -347,9 +348,11 @@ def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> N
             assert opening == {"kind": "OPENING", "bytes": "47 52 45 47 01 00 00 00"}
             owed, *ingest = ingest
             assert means(owed, from_ingest=True) == {"kind": "OWED", "count": 0, "oldest": 0}
-        [frame], [answer] = client, ingest
+        [frame] = client
+        *news, answer = ingest
         told = means(answer, from_ingest=True)
         if told["kind"] == "STREAM_ENDED":
+            assert news == []
             assert number == len(exchange["steps"])
             assert told["text"]
             with pytest.raises(port_reference.Ended) as ended:
@@ -361,6 +364,16 @@ def test_an_exchange_of_bundles_keeps_to_the_page(exchange: dict[str, Any]) -> N
         assert told["up_to"] == up_to
         if told["kind"] == "ACCEPTED":
             assert len(told["lsns"]) == len(reports)
+            # What ended here: each exchange ends one check at most.
+            ended_at = [
+                lsn
+                for lsn, report in zip(told["lsns"], reports, strict=True)
+                if report["fact_kind"] == 2 and lsn
+            ]
+            assert [means(one, from_ingest=True) for one in news] == [
+                {"kind": "OWED", "count": 1, "oldest": lsn} for lsn in ended_at
+            ]
         else:
+            assert news == []
             assert all(1 <= one["place"] <= len(reports) for one in told["refused"])
             assert all(one["text"] for one in told["refused"])

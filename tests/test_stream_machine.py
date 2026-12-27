@@ -10,6 +10,9 @@ A sender of notifications is a client too: it reports what is owed, what was del
 already and what never was, and the twin's commands take the same reports. Which of them are
 refused is the model's to say.
 
+A client changes the checks too: its bundles go to the twin's `report_bundle` as they are.
+What becomes of one is said by the model of tests/test_two_clients_machine.py.
+
 What a client is told is held to a model of the page: which ids are in use, which
 alerts are open and what is owed are folded here from the facts of the log, one by one
 as they are written (`Told`), not asked of the store.
@@ -25,7 +28,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -39,7 +44,14 @@ from gregoreo.facts.domain import (
     SeriesId,
     port,
 )
-from gregoreo.facts.domain.checks import Check, Notification, SeriesPhase, SeriesPhaseChanged
+from gregoreo.facts.domain.bundle import Accepted, Bundle, Refused
+from gregoreo.facts.domain.checks import (
+    Check,
+    Notification,
+    SeriesPhase,
+    SeriesPhaseChanged,
+    canonical,
+)
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
@@ -62,11 +74,14 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.stream import Stream
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.bundling import end_of
 from tests.delivering import Receiver, delivering
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
+from tests.reported_kinds import DEFINED, LOG_ID, define, refused, remove
 from tests.stores import events_from, log_of, open_store_over, with_log
+from tests.test_two_clients_machine import Model, Written
 
 POISON = 666.0
 SCRAPERS = ScrapersConfig(failover_timeout_ms=6)
@@ -166,18 +181,46 @@ _RECEIPT = Receipt("r" * 1_024, "c" * 1_024, "t" * 1_024, "f" * 1_024)
 _LOST = ErrorValue("TimeoutError", "nobody answered")
 
 
+def _check(name: str, threshold: float) -> Check:
+    return Check(name, {"__name__": "cpu"}, threshold, independent_by=["host"])
+
+
+# What a bundle may say of each check: the version the config has, others, one that is no
+# definition, and None, its removal. Every sample over 10 fires at the lowest threshold.
+_VERSIONS: dict[str, list[bytes | None]] = {
+    name: [canonical(first), canonical(_check(name, 5.0)), None, None, b"{}"]
+    for name, first in (
+        ("buggy", Buggy()),
+        ("sound", _check("sound", 50.0)),
+        ("new", _check("new", 70.0)),
+    )
+}
+_CHANGE = st.tuples(
+    st.sampled_from(["buggy", "sound", "new"]),
+    st.sampled_from([0, 0, 0, 1, 1, 1, 2, 3, 4]),
+    st.sampled_from([True] * 7 + [False]),
+)
+
+
+def _name_of(report: Bundle.Report) -> str | None:
+    if report.kind is not DEFINED:
+        return report.content.decode()
+    return next((name for name, known in _VERSIONS.items() if report.content in known[:2]), None)
+
+
 class Told:
     """The page's "state of `ingest`", folded from the log's facts, one by one."""
 
-    def __init__(self, identities: Sequence[str]) -> None:
+    def __init__(self) -> None:
         self.problems: dict[int, ProblemOpen] = {}
         self._failing: int | None = None
         self._quarantined: set[str] = set()
-        # Per check, its firing series and the group each belongs to.
-        self._firing: dict[str, dict[int, str]] = {i: {} for i in identities}
+        # Per check in force, its firing series and the group each belongs to.
+        self._firing: dict[str, dict[int, str]] = {}
         # The name of each alert's opening or closing, in order; then those delivered.
         self._decided: list[NotificationName] = []
         self._delivered: set[NotificationName] = set()
+        self._withdrawn: set[NotificationName] = set()  # closed before anybody was told
         self.live: dict[Labels, SeriesId] = {}  # series defined and not dropped
         # `live` as the last batch left it, before the retention its write may have run:
         # what an acknowledgement names.
@@ -197,8 +240,25 @@ class Told:
             of = Labels.of({"host": group})
             self._decided.append(NotificationName(check, version, of, lsn))
 
+    def _ends(self, name: str, lsn: int) -> None:
+        """The version of a check in force ends: its closing takes the place of whatever it
+        still had to say, and nothing it does is a problem any more."""
+        [identity] = [one for one in self._firing if one.rpartition("@")[0] == name]
+        del self._firing[identity]
+        self._quarantined.discard(identity)
+        for fact in [f for f, told in self.problems.items() if told.problem.subject == identity]:
+            del self.problems[fact]
+        self._withdrawn.update(one for one in self.waiting if one.identity == identity)
+        self._decided.append(NotificationName(name, identity.rpartition("@")[2], None, lsn))
+
     def fact(self, lsn: int, fact: Any, cause: int | None) -> None:
         match fact:
+            case CheckDefined():
+                if any(one.rpartition("@")[0] == fact.check for one in self._firing):
+                    self._ends(fact.check, lsn)
+                self._firing[fact.identity] = {}
+            case CheckRemoved():
+                self._ends(fact.check, lsn)
             case SeriesDefined(series_id, labels):
                 self.live[labels] = series_id
                 self.given.add(series_id)
@@ -239,7 +299,7 @@ class Told:
 
     @property
     def waiting(self) -> list[NotificationName]:
-        return [name for name in self._decided if name not in self._delivered]
+        return [name for name in self._decided if name not in self._delivered | self._withdrawn]
 
     @property
     def owed(self) -> Owed.Summary:
@@ -275,6 +335,12 @@ class Client:
     owed: Owed.Summary | None = None
 
     def hear(self, answer: Sequence[Any]) -> Acknowledged:
+        """Take the frames of one answer to any frame but a bundle."""
+        ack = self.hear_of_a_bundle(answer)
+        assert isinstance(ack, Acknowledged)
+        return ack
+
+    def hear_of_a_bundle(self, answer: Sequence[Any]) -> Any:
         """Take the frames of one answer; each must change what the client knew."""
         *news, ack = answer
         kinds = [ProblemOpen, ProblemClosed, Owed.Summary]
@@ -292,7 +358,6 @@ class Client:
                     assert self.owed != frame, "told twice"
                     self.owed = frame
         assert sum(isinstance(frame, Owed.Summary) for frame in news) <= 1
-        assert isinstance(ack, Acknowledged)
         return ack
 
 
@@ -309,13 +374,9 @@ class StreamIsABatch(RuleBasedStateMachine):
     @initialize(scrapers=st.sampled_from([SCRAPERS, SCRAPERS, None]))
     def start(self, scrapers: ScrapersConfig | None) -> None:
         self.scrapers = scrapers
-        self.told = Told([Buggy().identity, self._sound().identity])
+        self.told, self.model = Told(), Model(_name_of)
         self.seen = -1  # the newest fact folded
         self._open()
-
-    @staticmethod
-    def _sound() -> Check:
-        return Check("sound", {"__name__": "cpu"}, 50.0, independent_by=["host"])
 
     def _open(self) -> None:
         for medium, outbox in zip(self.media, self.outboxes, strict=True):
@@ -323,7 +384,7 @@ class StreamIsABatch(RuleBasedStateMachine):
             store = delivering(
                 open_store_over(
                     log,
-                    [Buggy(), self._sound()],
+                    [Buggy(), _check("sound", 50.0)],
                     lambda: self.now,
                     retention=RETENTION,
                     scrapers=self.scrapers,
@@ -343,6 +404,13 @@ class StreamIsABatch(RuleBasedStateMachine):
         new = list(events_from(log_of(self.stores[1]), self.seen + 1))
         for r in new:
             self.told.fact(r.lsn, r.event, r.cause)
+            match r.event:
+                case CheckDefined(check=name, definition=definition):
+                    self.model.facts.append(Written(r.lsn, name, definition, r.context))
+                case CheckRemoved(check=name):
+                    self.model.facts.append(Written(r.lsn, name, None, r.context))
+                case _:
+                    pass
             self.seen = r.lsn
         return [r.event for r in new]
 
@@ -520,6 +588,63 @@ class StreamIsABatch(RuleBasedStateMachine):
                 event(f"{type(fact).__name__}, reported")
             if 0 < len(refused) < len(names):
                 event("reports taken and refused in one frame")
+
+    @rule(
+        who=st.integers(0, 1),
+        drawn=st.lists(_CHANGE, max_size=3),
+        read=st.sampled_from(["all"] * 8 + ["nothing", "past the end"]),
+        of=st.sampled_from([bytes(16)] * 11 + [b"\1" * 16]),
+    )
+    def change_checks(
+        self, *, who: int, drawn: list[tuple[str, int, bool]], read: str, of: bytes
+    ) -> None:
+        """A bundle, most often of a client that has read all there is."""
+        self.now += 1
+        client, end = self.clients[who], end_of(self.stores[0])
+        held = self.model.in_force(end)
+        reports = []
+        for name, which, cites in drawn:
+            # Or as if nobody had defined it: refused where somebody has.
+            lsn = held[name].lsn if cites and name in held else 0
+            wanted = _VERSIONS[name][which]
+            reports.append(remove(name, lsn) if wanted is None else define(wanted, lsn))
+        read_up_to = {"all": end, "nothing": 0, "past the end": end + 1}[read]
+        bundle = Bundle(of, read_up_to, tuple(reports))
+        # The model knows its log by an id of its own; it judges bundles of some reports.
+        known_as = LOG_ID if of == bytes(16) else b"\2" * 16
+        refusals, answers = (
+            self.model.verdict(Bundle(known_as, read_up_to, bundle.reports), end)
+            if reports
+            else ([], [])
+        )
+        owed, problems = set(self.told.waiting), len(self.told.problems)
+        by_twin = self.stores[1].report_bundle(bundle)
+        answer = client.hear_of_a_bundle(client.stream.take(bundle))
+        facts = self._fold()
+        client.count += len(reports)
+        assert answer.up_to == client.count
+        if refusals:
+            assert isinstance(answer, Refused)
+            assert answer.refusals == by_twin
+            assert refused(answer.refusals) == refusals
+            assert facts == []
+            for _, code, _ in refusals:
+                event(f"a bundle refused with {code}")
+        else:
+            assert isinstance(answer, Accepted)
+            assert answer.lsns == by_twin
+            new = iter([one.lsn for one in self.model.facts if one.lsn > end])
+            assert answer.lsns == tuple(next(new) if lsn is None else lsn for lsn in answers)
+            assert next(new, None) is None
+            event(f"a bundle accepted, {'some' if facts else 'nothing'} of it written")
+            for fact in facts:
+                event(f"{type(fact).__name__}, by a bundle")
+            if owed - set(self.told.waiting):
+                event("an alert that nobody was told of closed by a bundle")
+            if len(self.told.problems) < problems:
+                event("a problem closed by a bundle")
+        assert client.problems == self.told.problems
+        assert client.owed == self.told.owed
 
     @rule(who=st.integers(0, 1), labelled=st.booleans())
     def send_nothing(self, *, who: int, labelled: bool) -> None:

@@ -592,6 +592,26 @@ def test_every_module_of_the_package_is_scanned() -> None:
     assert set(FILE_OPENERS.values()) <= names
 
 
+@pytest.mark.parametrize(
+    "module", ["gregoreo.ingest.application.stream", "gregoreo.ingest.adapters.port.port_server"]
+)
+def test_the_port_carries_a_bundle_without_knowing_what_it_is_about(module: str) -> None:
+    """A stream gives a bundle to the store and its answer back. What a check is, or any later
+    kind of entity, is the business of the lifecycles behind the store: a kind that is added
+    changes neither of these two."""
+    tree = ast.parse(_modules(ROOT)[module].read_text(encoding="utf-8"))
+    # Of the package's own modules and of what is taken from a bundle.
+    imported = {
+        (node.module, alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+    assert [one for one in imported if ".checks" in one[0] or one[1].startswith("Check")] == []
+    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    assert not attributes & {"FactKind", "content", "replaces", "read_up_to"}
+
+
 def test_every_exception_names_its_adr() -> None:
     reasons = [
         *COMPOSITION_ROOTS.values(),

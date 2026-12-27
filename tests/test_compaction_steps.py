@@ -16,7 +16,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure import compactor
-from tests.port_client import NO_FACTS, labelled
+from tests.port_client import NO_REPORTS, labelled
 from tests.serving import WAIT, Gate, Samples
 from tests.serving_port import Compaction, serving_port
 
@@ -81,7 +81,7 @@ def test_a_frame_that_came_during_a_step_goes_before_the_next_step() -> None:
     compaction.state = compactor.Compactor.State.WRITING  # a step is due at once
     with serving_port(store, compactor=compaction) as served:
         client = served.client()
-        client.report(NO_FACTS)  # its connection is taken: only the frame is new
+        client.report(NO_REPORTS)  # its connection is taken: only the frame is new
         Gate(store, then=lambda: done.append("frame")).release.set()
         hold.set()
         assert entered.wait(WAIT)
@@ -150,7 +150,7 @@ def test_the_loop_wakes_on_the_output_of_each_build(waits: list[float | None]) -
             client = served.client()
             for _ in range(2):
                 due.set()
-                client.report(NO_FACTS)  # wakes the idle loop: a build starts
+                client.report(NO_REPORTS)  # wakes the idle loop: a build starts
                 os.write(child, b"x")
                 assert built.acquire(timeout=WAIT), "the build's output woke nobody"
     finally:
@@ -176,6 +176,6 @@ def test_the_loop_does_not_wait_while_there_is_a_col_to_write(waits: list[float 
 
     compaction = Compaction(step)
     with serving_port(open_memory_store(MemoryMedium()), compactor=compaction) as served:
-        served.client().report(NO_FACTS)  # one frame, then none
+        served.client().report(NO_REPORTS)  # one frame, then none
         assert written.wait(WAIT), "the loop waited with a slice to write"
     assert set(waits) == {0, 0.5}

@@ -41,7 +41,7 @@ from gregoreo.ingest.application.store import TimeSeriesStore
 from tests import port_deliveries as reports
 from tests.medium_tools import PortSpy, files
 from tests.port_client import (
-    NO_FACTS,
+    NO_REPORTS,
     Reporter,
     by_id,
     host_labels,
@@ -83,7 +83,7 @@ def _three_frames(a: int, b: int) -> list[bytes]:
     frames = [
         encode(labelled(2, "a", "b", "new")),
         encode(Samples((Block(3, 0, (1.0,), (a,)), Block(4, 0, (2.0, 3.0), (a, b))))),
-        encode(NO_FACTS),
+        encode(NO_REPORTS),
     ]
     (length,) = struct.unpack("<I", frames[0][:4])
     assert length % 8, "the first frame has no padding"
@@ -355,7 +355,7 @@ def test_at_most_64_clients_are_inside_and_one_more_is_told_at_once(path: Path) 
         # Those inside go on, each on its own stream.
         for client in inside:
             assert up_to(frames_of(received(client)[0])) == [1]
-            client.sendall(encode(NO_FACTS))
+            client.sendall(encode(NO_REPORTS))
             loop.settle()
             assert up_to(frames_of(received(client)[0])) == [1]
         # One leaves, one gets in, and the next is over again.
@@ -449,7 +449,7 @@ def test_a_frame_costs_one_write_and_one_send(path: Path) -> None:
             assert modified == []
         # A frame of no reports is answered and writes nothing.
         spy.calls.clear()
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert spy.calls == ["send"]
 
 
@@ -479,7 +479,7 @@ def test_a_large_frame_that_is_all_there_takes_a_receive_for_each_of_its_parts(
         loop.settle()
         other_side = loop.listener.accepted[-1]
         other_side.reads.clear()
-        client.sendall(frame + encode(NO_FACTS))
+        client.sendall(frame + encode(NO_REPORTS))
         while not written(store):
             assert loop.round(), "the frame is there and was not taken"
         asked = [asked for asked, _ in other_side.reads]
