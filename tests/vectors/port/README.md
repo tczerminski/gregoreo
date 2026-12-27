@@ -25,6 +25,8 @@ characters an underscore.
 - `means`: the page's fields. A writer given the meaning writes `bytes`, and a
   reader given `bytes` reads the meaning. `kind` is the page's name, or `OPENING`.
   Of a NOTIFICATION `group` is there only when `about` is 0, as in the bytes.
+  Of a BUNDLE `log_id` is its 16 bytes in hex, and `fact_kind` a number, which decides
+  whether the content is a `definition` or a `check`.
 - `ends_with`, in place of `means`: the code of STREAM_ENDED that `ingest`
   answers with. 1 is an opening, the others are frames. A frame `from` `ingest`
   has it too: the body does not follow the page, and a client must not accept it.
@@ -73,6 +75,9 @@ answers, frame by frame and in this order. In short:
   test of an `ingest` compares everything else, and that there is a text.
 - A STREAM_ENDED is the last frame of its exchange: the stream is closed behind it, and what
   the client sent after the frame to blame is not read.
+
+The exchanges with a BUNDLE start from another state and have a directory of their own,
+[`bundle_exchanges/`](bundle_exchanges/README.md).
 
 At the start `ingest` owes two notifications and no problem is open: the check `cpu`
 fires for `host="a"` (`alert_of_a`) and then for `host="b"` (`alert_of_b`).
