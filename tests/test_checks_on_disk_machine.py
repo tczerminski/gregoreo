@@ -98,7 +98,10 @@ SENDERS: dict[str, dict[str, str]] = {
 _MOVES = st.dictionaries(
     st.sampled_from(sorted(SENDERS)), st.sampled_from([0.1, 0.6, 0.9, 0.9, 0.9, POISON]), min_size=1
 )
-_CUTS = st.tuples(st.integers(1, 12), st.booleans(), st.booleans())
+# The first calls are the record of the log, and all that a small batch makes.
+_CUTS = st.tuples(st.integers(1, 2) | st.integers(1, 12), st.booleans(), st.booleans())
+# A report is a record of the log and one of the audit: each a write and a sync.
+_CUTS_OF_A_REPORT = st.tuples(st.integers(1, 4), st.booleans(), st.booleans())
 
 REACHED = {
     "a check quarantined",
@@ -132,7 +135,8 @@ class OnDisk(RuleBasedStateMachine):
         self.boots = 0
         self.clock = Clock(1_000_000)
         self.ops = CachingOps(self._root())
-        self.config: Config = ()
+        # Not none: what then holds of no check would be all that some examples meet.
+        self.config: Config = (("hot", 0.4),)
         self.scrapers = SCRAPERS[0]
         # Every definition and removal there was, by LSN.
         self.facts: dict[int, CheckDefined | CheckRemoved] = {}
@@ -204,14 +208,19 @@ class OnDisk(RuleBasedStateMachine):
         for one in moves:
             self.append(one)
 
-    # After a batch, or there would seldom be an alert open.
     @rule(moves=_MOVES, host=st.sampled_from("ab"))
     def drop(self, moves: dict[str, float], host: str) -> None:
         self.append(moves)
+        self._fires_for(host)
+        self.store.drop_series({"host": host}, "gone")
+
+    def _fires_for(self, host: str) -> None:
+        """`hot` does, or a series would seldom be dropped with its alert open."""
+        self._hot_is_there()
+        self.append({one: 0.9 for one in SENDERS if one.startswith(host)})
         opened = restart_tools.snapshot_now(self.store).open_alerts.decided
         if any(g.pairs == (("host", host),) and s is Alert.State.FIRING for _, g, _, s in opened):
             self._reach("a series dropped with its alert open")
-        self.store.drop_series({"host": host}, "gone")
 
     # What is reported follows a batch, or there would seldom be something to report.
     @rule(moves=_MOVES, picks=st.lists(st.integers(0, 7), min_size=1, max_size=3))
@@ -228,16 +237,53 @@ class OnDisk(RuleBasedStateMachine):
         return lambda: self.store.report_delivered(reports)
 
     @rule()
+    def take_over(self) -> None:
+        """Each replica is silent for longer than any config waits, and the other one leads."""
+        for one in ("b1", "b2", "b1"):
+            self.clock.now += 50
+            self.append({one: 0.1})
+
+    @rule()
     def forget(self) -> None:
         """What is closed goes past the TTL; a host that writes no more goes with it."""
-        self.clock.now += TTL
-        for _ in range(8):  # enough that the log rolls, and lets go of what is before
-            self.append({"a": 0.1})
+        # Twice, as the newest closed segment stays whatever its age.
+        for _ in range(2):
+            self.clock.now += TTL
+            for _ in range(24):  # enough that the log rolls
+                self._batch({"a": 0.1})()
 
     @rule(config=_CONFIGS, scrapers=st.sampled_from(SCRAPERS))
     def restart(self, config: Config, scrapers: ScrapersConfig) -> None:
         self._change(config, scrapers)
         self._start()
+
+    def _with(self, name: str, threshold: float | None) -> Config:
+        """The config, but for this check: with this threshold, or without it."""
+        held: dict[str, float | None] = {**dict(self.config), name: threshold}
+        return tuple((one, at) for one in ("hot", "slow", "weak") if (at := held.get(one)))
+
+    def _hot_is_there(self) -> None:
+        if "hot" not in dict(self.config):
+            self.restart(self._with("hot", 0.4), self.scrapers)
+
+    @rule(versions=st.permutations([0.4, 0.8]))
+    def break_and_change(self, versions: list[float]) -> None:
+        """`weak` fires and breaks, and is changed as it is; it breaks again, is taken out, and
+        comes back as it was."""
+        for version, then in zip(versions, (versions[1], None), strict=True):
+            self.restart(self._with("weak", version), self.scrapers)
+            self.append({"a": 0.9})
+            self.append({"a": POISON})
+            self.restart(self._with("weak", then), self.scrapers)
+        self.restart(self._with("weak", versions[1]), self.scrapers)
+
+    @rule(threshold=st.sampled_from([0.4, 0.8]), then=_THRESHOLDS)
+    def change_in_a_debounce(self, threshold: float, then: float | None) -> None:
+        """`slow` is changed or taken out when a host is high, and not yet for long enough."""
+        self.restart(self._with("slow", threshold), self.scrapers)
+        for value in (0.1, 0.1, 0.1, 0.9):
+            self.append({"a": value})
+        self.restart(self._with("slow", then), self.scrapers)
 
     @rule(config=_CONFIGS, scrapers=st.sampled_from(SCRAPERS), cut=_CUTS)
     def cut_in_a_start(
@@ -248,18 +294,42 @@ class OnDisk(RuleBasedStateMachine):
 
     @rule(moves=_MOVES, cut=_CUTS)
     def cut_in_a_batch(self, moves: dict[str, float], cut: tuple[int, bool, bool]) -> None:
-        self._cut("a batch", cut, self._batch(moves))
+        # With one of `a`, as nothing is written of a replica that does not lead.
+        self._cut("a batch", cut, self._batch({"a": 0.1} | moves))
 
     @rule(host=st.sampled_from("ab"), cut=_CUTS)
     def cut_in_a_drop(self, host: str, cut: tuple[int, bool, bool]) -> None:
         self._cut("a drop", cut, lambda: self.store.drop_series({"host": host}, "gone"))
 
-    @rule(moves=_MOVES, picks=st.lists(st.integers(0, 7), min_size=1, max_size=3), cut=_CUTS)
-    def cut_in_a_report(
-        self, moves: dict[str, float], picks: list[int], cut: tuple[int, bool, bool]
-    ) -> None:
-        self.append(moves)
+    # Once `hot` fires for a host, so that something is owed.
+    @rule(picks=st.lists(st.integers(0, 7), min_size=1, max_size=3), cut=_CUTS_OF_A_REPORT)
+    def cut_in_a_report(self, picks: list[int], cut: tuple[int, bool, bool]) -> None:
+        self._hot_is_there()
+        self.go_on([{"a": 0.1}, {"a": 0.9}])
         self._cut("a report", cut, self._report(picks))
+
+    @rule(
+        config=_CONFIGS,
+        moves=_MOVES,
+        host=st.sampled_from("ab"),
+        cuts=st.tuples(_CUTS, _CUTS, _CUTS, _CUTS_OF_A_REPORT),
+    )
+    def cut_in_each(
+        self,
+        config: Config,
+        moves: dict[str, float],
+        host: str,
+        cuts: tuple[tuple[int, bool, bool], ...],
+    ) -> None:
+        """One after another, each start going on from what the cut before it left. Both configs
+        change in the first, and the series dropped has its alert open."""
+        in_start, in_batch, in_drop, in_report = cuts
+        [scrapers] = [one for one in SCRAPERS if one != self.scrapers]
+        self.cut_in_a_start(config, scrapers, in_start)
+        self.cut_in_a_batch(moves, in_batch)
+        self._fires_for(host)
+        self.cut_in_a_drop(host, in_drop)
+        self.cut_in_a_report([0], in_report)
 
     def _change(self, config: Config, scrapers: ScrapersConfig) -> None:
         """The shard stops, and its files get another config."""

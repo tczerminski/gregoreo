@@ -232,6 +232,25 @@ class IngestAndAudit(RuleBasedStateMachine):
         for _ in self._stops()[before:]:
             self._reach("quarantined by a start")
 
+    @rule(how=st.sampled_from(["lies", "raises", "a start fails"]))
+    def fires_and_goes_out(self, how: str) -> None:
+        """A check comes anew, a host goes from low to high, and nobody is told. The check goes
+        out as it decides that, at a sample after it, or in a start that fails before it."""
+        self.receiver = Taking()
+        name = "liar" if how == "lies" else "moody"
+        # The others stay: each definition is one more for every reading of the audit after it.
+        rest = tuple(one for one in self.config if one != name)
+        for config in (rest, (*rest, name)):
+            self.store.close()
+            self.config = config
+            self.store = self._opened()
+        for value in (0.1, 1.0):
+            self.append({"a": value}, 0, None)
+        if how == "raises":
+            self.append({"a": POISON}, 0, None)
+        elif how == "a start fails":
+            self.restart(self.config, 0, bad=True, cut=None)
+
     def _stops(self) -> list[CheckQuarantinedEntry]:
         entries = entries_of(copied(self.medium))
         return [entry for entry in entries if isinstance(entry, CheckQuarantinedEntry)]
@@ -260,17 +279,19 @@ class IngestAndAudit(RuleBasedStateMachine):
             if isinstance(entry, DeliveredEntry)
             for one in entry.delivered.deliveries
         }
+        told = [
+            (f"{one.check}@{one.version}", one.lsn, name_of(one))
+            for one in entries
+            if isinstance(one, TransitionEntry)
+        ]
         for stop in entries:
             if isinstance(stop, CheckQuarantinedEntry):
-                for told in entries:
-                    if not isinstance(told, TransitionEntry) or told.lsn > stop.lsn:
-                        continue
-                    name = name_of(told)
-                    if f"{told.check}@{told.version}" != stop.fact.identity:
+                for identity, lsn, name in told:
+                    if lsn > stop.lsn or identity != stop.fact.identity:
                         continue
                     if name in owed:
                         self._reach("quarantined: an alert from before it stays owed")
-                    elif told.lsn >= stop.fact.failed_lsn and name not in delivered:
+                    elif lsn >= stop.fact.failed_lsn and name not in delivered:
                         self._reach("quarantined: an alert in the audit is superseded")
 
     @override

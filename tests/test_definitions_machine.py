@@ -185,8 +185,10 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
         self.medium = self.medium.crash()
         left = Kept.of(self.medium)
         cut = {name: (e.event.definition, e.lsn) for name, e in left.in_force.items()}
-        if cut != self.model and currently_in_test_context():
-            event("a crash left a part of what a start writes")
+        if cut != self.model:  # what a start writes here is one record, so all of it
+            assert {name: definition for name, (definition, _) in cut.items()} == self._wanted()
+            if currently_in_test_context():
+                event("a crash left what a start wrote")
         self.model = cut
         self.clock.now += 1
         if not same:
@@ -207,9 +209,9 @@ class HeldDefinitionsMachine(RuleBasedStateMachine):
     @rule()
     def forget(self) -> None:
         """Every closed segment but the newest is past the TTL."""
-        self.clock.now += 31 * SECOND
-        self._live().append(SERIES, self.clock.now, 0.25)
-        self._live().roll_and_retain()
+        for _ in range(2):  # as the newest one stays whatever its age
+            self.clock.now += 31 * SECOND
+            self.report(12)
 
     # --- the four accounts -------------------------------------------------------------------
 
