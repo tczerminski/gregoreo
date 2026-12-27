@@ -43,7 +43,8 @@ from gregoreo.query.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.query.application.strips import episode_strip, placed, version_spans
+from gregoreo.query.application.placing import place_at, placed, version_changes
+from gregoreo.query.application.strips import episode_strip, version_spans
 from gregoreo.query.application.svg import chart_svg, defs, esc
 
 CHART_WIDTH = 800
@@ -71,17 +72,14 @@ def fitted(
     and a tail of D/2 (a second at least) past the closing; an open
     episode's ends at the newest sample the log holds (`newest`; the
     answer's end, which may reach past it, when not given). Never past the
-    answer's own window. An episode closed by a removal (no data time) keeps the
-    answer's window: there is no closing to fit to.
+    answer's own window. An episode closed in wall time (a definition, a
+    removal, a drop) keeps the answer's window, which reaches the closing's place.
     """
     opened, closed = evidence["opened"]["at"], evidence["closed"]
     if closed is not None and closed["clock"] != "data":
         return chart["start"], chart["end"]
-    # A closing in data time has a time (a sample's), so `closed_at` is None
-    # exactly when the episode is open; `at` is typed for every closing.
-    closed_at = None if closed is None else closed["at"]
     now = chart["end"] - 1 if newest is None else newest
-    until = now if closed_at is None else closed_at
+    until = now if closed is None else closed["at"]
     lasted = until - opened
     threshold = opening_threshold(evidence)
     waits = [
@@ -103,6 +101,7 @@ def episode_page(
     unsent: Collection[int],
     newest: int | None = None,
     lead: Sequence[Point] = (),
+    places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
@@ -116,7 +115,8 @@ def episode_page(
     may reach past the log's newest sample, `fitted`); `lead`, the series'
     samples before the chart's window (chart.py's `lead_window`), where a
     diagram's wait may begin. Left out, a diagram that needs them is not
-    drawn (marbles.py, the honesty guard). `stream`: the stream position
+    drawn (marbles.py, the honesty guard). `places`: where the group's samples put the
+    wall-time facts (placing.py, `sample_places`). `stream`: the stream position
     (an event id) as of the evidence, from which an open episode's page
     listens for newer facts; left out, it opens no stream.
 
@@ -134,14 +134,10 @@ def episode_page(
     page opens no stream."""
 
     def _changed_inside() -> bool:
-        """Whether a config changed the episode's version inside [start, end): the
+        """Whether a definition changed the episode's version inside [start, end): the
         only case its strip draws a version lane. Two definitions known is not
         enough (one may be the identity before the window)."""
-        return any(
-            start <= t < end
-            for t, row in placed(evidence)
-            if "change" in row and row["change"]["from"] != row["change"]["to"]
-        )
+        return any(start <= t < end for t, _ in version_changes(evidence, facts))
 
     def _strips() -> str:
         """The time strip under each layout of the chart, on its plot's edges: the
@@ -152,7 +148,16 @@ def episode_page(
         # strip writing its own gave the page every hatch's id twice, and one
         # layout's is `display: none`, where a browser may not resolve a pattern.
         wide, narrow = (
-            episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
+            episode_strip(
+                evidence,
+                start,
+                end,
+                w,
+                versions=versions,
+                ident=ident,
+                hatches=False,
+                places=places,
+            )
             for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
         )
         # No legend: each segment and each event icon names itself, in its own
@@ -209,9 +214,8 @@ def episode_page(
         """The chart's threshold lines (per version band, when its definition
         is recorded and interpreted), its decision dots (inputs with a finite value) and, by
         each dot's time, what the readout's label says of its decision."""
-        facts = placed(evidence)
         thresholds: list[tuple[int, int, float, str]] = []
-        for band in version_spans(evidence, facts, end):
+        for band in version_spans(evidence, facts, end, places):
             entry = evidence["definitions"].get(band.kind)
             definition = interpreted(None if entry is None else entry["definition"])
             if definition is not None:
@@ -235,11 +239,7 @@ def episode_page(
             for s, row in decided
         }
         closed = evidence["closed"]
-        until = (
-            end
-            if closed is None or closed["clock"] != "data" or closed["at"] is None
-            else closed["at"]
-        )
+        until = end if closed is None else place_at(closed["lsn"], facts, places)
         return thresholds, markers, readouts, (evidence["opened"]["at"], until)
 
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
@@ -292,6 +292,7 @@ def episode_page(
     # follower) or this.
     listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
+    facts = placed(evidence, places)
     body = (
         as_of_header(assets, evidence["lsn"], newer)
         + '<main class="alert">'

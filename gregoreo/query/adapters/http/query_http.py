@@ -344,7 +344,10 @@ def respond(
         page = live.alert_page(name, key, lsn)
         if page is None:
             return _missing(f"episode {name}/{key}/{lsn}")
-        chart = live.chart(page.evidence)
+        # Asked for once: the picture and its marks stand at the same places, whatever the log
+        # answers a moment later.
+        places = live.places(page.evidence)
+        chart = live.chart(page.evidence, places)
         return _html(
             episode_page(
                 page.evidence,
@@ -356,6 +359,7 @@ def respond(
                 unsent=page.unsent,
                 newest=live.newest(),
                 lead=live.lead_in(page.evidence, chart),
+                places=places,
                 stream=event_id(page.position),
             )
         )

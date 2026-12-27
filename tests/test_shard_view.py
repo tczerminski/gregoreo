@@ -8,10 +8,9 @@ then its announcements) and read back what it says.
 """
 
 import ast
-import copy
 import dataclasses
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -21,12 +20,14 @@ from gregoreo.facts.domain import (
     Labels,
     Receipt,
     RetentionForced,
+    Sample,
     ScrapersConfigApplied,
     SegmentCompacted,
     SeriesId,
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckRemovedEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
@@ -35,18 +36,24 @@ from gregoreo.facts.domain.audit import (
     SegmentCompactedEntry,
     TTLDropEntry,
 )
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from tests.audit_entries import (
     BOOM,
+    CPU_V1,
+    CPU_V2,
     DB,
     DOWN,
+    V1,
+    V2,
     WEB,
     CheckedView,
-    config,
     defined,
     delivered,
     delivery,
@@ -57,9 +64,14 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
+    version_of,
     writes,
 )
-from tests.check_facts import UP_IDENTITY
+from tests.check_facts import AT, CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP_IDENTITY
+from tests.definitions_kept import Kept
+from tests.owed_tools import view_of
+from tests.stores import open_test_store
 
 
 def told(episode: Episode) -> list[tuple[int, NotificationName, str]]:
@@ -113,7 +125,7 @@ def test_an_empty_view_holds_nothing_and_is_before_the_first_lsn() -> None:
 
 def test_lsn_and_offset_are_the_last_entry_applied() -> None:
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 40)
+    view.apply(running(3), 40)
     view.apply(firing(7), 41)
     assert (view.lsn, view.offset) == (7, 41)
 
@@ -123,7 +135,7 @@ def test_the_position_is_the_last_entry_applied_its_write_and_its_place_in_it() 
     entry where an LSN and an offset each are not (a write holds several
     entries, and one LSN several of them)."""
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 40)
+    view.apply(running(3), 40)
     assert view.position == (40, 0)
     view.apply(firing(7), 41)
     view.apply(DeliveryRestoredEntry(8, DeliveryRestored(1)), 41)
@@ -156,82 +168,71 @@ def test_group_key_never_raises_on_a_lone_surrogate() -> None:
     assert len(group_key(Labels.of({"path": "\udcff"}))) == 16
 
 
-# Checks: ConfigEntry, and live -> dead -> live.
+# Checks: live -> removed -> live, by the two facts of its name.
 
 
-def test_a_config_makes_its_checks_live_from_its_lsn() -> None:
-    view = fold(config(3, "cpu@v1", "disk@v9"))
+def test_each_definition_makes_its_own_check_live_from_its_lsn() -> None:
+    cpu, disk = running(2), running(3, "disk")
+    view = fold(cpu, disk)
     assert view.checks() == {
-        "cpu": CheckSummary("cpu", "live", ("cpu@v1",), "cpu@v1", ((3, None),)),
-        "disk": CheckSummary("disk", "live", ("disk@v9",), "disk@v9", ((3, None),)),
+        "cpu": CheckSummary("cpu", "live", (CPU_V1,), CPU_V1, ((2, None),)),
+        "disk": CheckSummary(
+            "disk", "live", (disk.defined.identity,), disk.defined.identity, ((3, None),)
+        ),
     }
-    assert view.check_facts("cpu") == (config(3, "cpu@v1", "disk@v9"),)
+    assert view.check_facts("cpu") == (cpu,)
+    assert view.check_facts("disk") == (disk,)
+    assert view.timeline(None, 10) == []
 
 
 def test_checks_are_listed_by_name() -> None:
-    view = fold(config(3, "zeta@v1", "alpha@v1"))
+    view = fold(running(2, "zeta"), running(3, "alpha"))
     assert list(view.checks()) == ["alpha", "zeta"]
 
 
 def test_a_removed_and_re_added_name_is_one_check_with_a_gap() -> None:
     entries = (
-        config(3, "cpu@v1"),
-        config(9),
+        running(3),
         removed(9),
-        config(20, "cpu@v2"),
+        running(20, threshold=0.8),
     )
     view = fold(*entries)
     assert view.checks()["cpu"] == CheckSummary(
-        "cpu", "live", ("cpu@v1", "cpu@v2"), "cpu@v2", ((3, 9), (20, None))
+        "cpu", "live", (CPU_V1, CPU_V2), CPU_V2, ((3, 9), (20, None))
     )
     assert view.check_facts("cpu") == entries
 
 
-def test_a_check_no_config_lists_any_more_is_dead() -> None:
-    view = fold(config(3, "cpu@v1"), config(9), removed(9))
-    assert view.checks()["cpu"] == CheckSummary("cpu", "dead", ("cpu@v1",), None, ((3, 9),))
+def test_a_check_that_was_removed_is_in_the_removed_section() -> None:
+    view = fold(running(3), removed(9))
+    assert view.checks()["cpu"] == CheckSummary("cpu", "removed", (CPU_V1,), None, ((3, 9),))
 
 
 def test_a_version_change_keeps_the_check_live_in_one_period() -> None:
-    view = fold(config(3, "cpu@v1"), config(9, "cpu@v2"), removed(9))
+    view = fold(running(3), running(9, threshold=0.8), removed(9))
     assert view.checks()["cpu"] == CheckSummary(
-        "cpu", "live", ("cpu@v1", "cpu@v2"), "cpu@v2", ((3, None),)
+        "cpu", "live", (CPU_V1, CPU_V2), CPU_V2, ((3, None),)
     )
 
 
-def test_a_config_that_changes_no_check_is_on_the_timeline() -> None:
-    # Written again with the same set to close an identity no config lists
-    # but with an alert known open (a subscribed check's, docs/adr/0028):
-    # no check's live identity moves; the orphan's closing is its own check's.
-    first = config(3, "cpu@v1")
-    again = config(9, "cpu@v1")
-    orphan = removed(9, check="probe")
-    view = fold(first, again, orphan)
+def test_a_removal_of_a_check_never_defined_moves_no_other() -> None:
+    first, orphan = running(3), removed(9, check="probe")
+    view = fold(first, orphan)
     assert view.check_facts("cpu") == (first,)
     assert view.check_facts("probe") == (orphan,)
-    assert view.timeline(None, 10) == [again]
-
-
-def test_a_definition_entry_folds_to_no_row() -> None:
-    view = fold(defined(1), config(2, UP_IDENTITY))
-    assert view.timeline(None, 10) == []  # a config that brings a check is that check's
-    assert view.check_facts("up") == (config(2, UP_IDENTITY),)
-    assert view.lsn == 2
-    assert view.position == (101, 0)  # the second write
-
-
-def test_a_definition_alone_moves_the_position_and_nothing_else() -> None:
-    # No config lists the check yet, so to the view there is none.
-    view = fold(defined(1))
-    assert (view.lsn, view.position) == (1, (100, 0))
-    assert view.checks() == {}
+    assert view.checks()["cpu"].periods == ((3, None),)
+    assert view.checks()["probe"].section == "removed"
     assert view.timeline(None, 10) == []
 
 
-def test_an_empty_first_config_is_on_the_timeline() -> None:
-    view = fold(config(1))
-    assert view.checks() == {}
-    assert view.timeline(None, 10) == [config(1)]
+def test_a_definition_alone_makes_its_check_live() -> None:
+    view = fold(defined(1))
+    assert (view.lsn, view.position) == (1, (100, 0))
+    assert view.checks() == {
+        "up": CheckSummary("up", "live", (UP_IDENTITY,), UP_IDENTITY, ((1, None),))
+    }
+    assert view.check_facts("up") == (defined(1),)
+    assert view.timeline(None, 10) == []
 
 
 # Checks: quarantine, through Problems.
@@ -239,48 +240,73 @@ def test_an_empty_first_config_is_on_the_timeline() -> None:
 
 def test_a_quarantine_puts_its_check_in_the_quarantined_section_and_opens_a_problem() -> None:
     q = quarantined(11)
-    view = fold(config(3, "cpu@v1"), q)
+    view = fold(running(3), q)
     assert view.checks()["cpu"].section == "quarantined"
-    assert view.checks()["cpu"].live_identity == "cpu@v1"
-    assert view.check_facts("cpu") == (config(3, "cpu@v1"), q)
+    assert view.checks()["cpu"].live_identity == CPU_V1
+    assert view.check_facts("cpu") == (running(3), q)
     assert view.problems() == (
-        Problem(11, "check_quarantined", "cpu@v1", 11, q.fact.at, BOOM, q.fact.cause),
+        Problem(11, "check_quarantined", CPU_V1, 11, q.fact.at, BOOM, q.fact.cause),
     )
     assert view.timeline(None, 10) == []
 
 
-def test_a_quarantine_closes_on_a_config_that_leaves_the_identity_out() -> None:
-    view = fold(config(3, "cpu@v1"), quarantined(11), config(20, "cpu@v2"), removed(20))
+def test_a_quarantine_closes_on_a_definition_of_another_version() -> None:
+    view = fold(running(3), quarantined(11), running(20, threshold=0.8), removed(20))
     assert view.checks()["cpu"].section == "live"
     assert view.problems() == ()
 
 
-def test_a_quarantine_stays_open_on_a_config_that_keeps_the_identity() -> None:
-    view = fold(config(3, "cpu@v1", "disk@v1"), quarantined(11), config(20, "cpu@v1"))
+def test_a_quarantine_stays_open_when_another_check_is_removed() -> None:
+    view = fold(running(2), running(3, "disk"), quarantined(11), removed(20, "disk"))
     assert view.checks()["cpu"].section == "quarantined"
-    assert view.checks()["disk"].section == "dead"
+    assert view.checks()["disk"].section == "removed"
 
 
 def test_a_second_quarantine_with_an_earlier_failed_lsn_follows_status() -> None:
     # /status's rule (Problems): since from the first fact, cause from the earliest.
     first = quarantined(11, failed_lsn=10)
     earlier = quarantined(15, failed_lsn=6)
-    view = fold(config(3, "cpu@v1"), first, earlier)
+    view = fold(running(3), first, earlier)
     (problem,) = view.problems()
     assert (problem.id, problem.since_lsn, problem.cause) == (11, 11, earlier.fact.cause)
 
 
-def test_a_quarantine_of_an_identity_no_config_named_makes_a_check() -> None:
-    # A subscribed check is in no ConfigApplied; its quarantine still names it.
-    view = fold(quarantined(11, "probe@v1"))
-    assert view.checks()["probe"] == CheckSummary("probe", "quarantined", ("probe@v1",), None, ())
+def test_a_quarantine_of_an_identity_nothing_defined_makes_a_check() -> None:
+    # No fact defines a subscribed check; its quarantine still names it.
+    view = fold(quarantined(11, f"probe@{version_of('probe')}"))
+    assert view.checks()["probe"] == CheckSummary(
+        "probe", "quarantined", (f"probe@{version_of('probe')}",), None, ()
+    )
+
+
+def test_a_definition_ends_the_quarantine_of_a_version_that_no_fact_defined() -> None:
+    # A subscribed check breaks, and the next start's config has another version of its name.
+    # That version was never in force, so nothing closes it: only the definition says that it
+    # runs no more. Without it the page would show a problem that `/status` does not.
+    class Breaks(Check):
+        @override
+        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+            raise ZeroDivisionError
+
+    medium = MemoryMedium()
+    with open_test_store(medium, [], None, lambda: 1) as store:
+        store.subscribe(Breaks("probe", {"__name__": "cpu"}, 0.9))
+        store.append({"__name__": "cpu"}, 1, 1.0)
+        [problem] = store.problems()
+    assert [p.id for p in view_of(medium).problems()] == [problem.id]
+    probe = Check("probe", {"__name__": "cpu"}, 0.5)
+    with open_test_store(medium, [probe], None, lambda: 2) as store:
+        assert store.problems() == ()
+    audit = Kept.of(medium).audit
+    assert not any(isinstance(entry, CheckRemovedEntry) for entry in audit)
+    assert view_of(medium).problems() == ()
 
 
 # Delivery problems.
 
 
 def test_delivery_failed_and_restored_open_and_close_the_problem_of_deliver() -> None:
-    failing = DeliveryFailedEntry(12, DeliveryFailed("cpu", "v1", WEB, 9, DOWN, 3_000))
+    failing = DeliveryFailedEntry(12, DeliveryFailed("cpu", V1, WEB, 9, DOWN, 3_000))
     restored = DeliveryRestoredEntry(14, DeliveryRestored(4_000))
     view = fold(failing)
     assert view.problems() == (Problem(12, "delivery_failed", "deliver", 12, 3_000, DOWN, None),)
@@ -295,11 +321,11 @@ def test_delivery_failed_and_restored_open_and_close_the_problem_of_deliver() ->
 
 
 def test_a_firing_opens_an_episode() -> None:
-    view = fold(config(3, "cpu@v1"), firing(7))
+    view = fold(running(3), firing(7))
     (episode,) = view.open_alerts()
     assert episode == Episode(
         "cpu",
-        "v1",
+        V1,
         WEB,
         group_key(WEB),
         firing(7),
@@ -314,7 +340,7 @@ def test_a_firing_opens_an_episode() -> None:
 
 
 def test_an_episode_closed_by_a_sample() -> None:
-    view = fold(config(3, "cpu@v1"), firing(7), resolved(12))
+    view = fold(running(3), firing(7), resolved(12))
     (episode,) = view.episodes("cpu")
     assert (episode.closing_lsn, episode.closed_by) == (12, "sample")
     assert episode.facts == (firing(7), resolved(12))
@@ -324,7 +350,7 @@ def test_an_episode_closed_by_a_sample() -> None:
 def test_an_episode_closed_by_a_drop() -> None:
     drop = OperatorDropEntry(12, 9_000, "gone", (WEB,))
     closing = resolved(12, cause=Cause.SERIES_DROPPED)
-    view = fold(config(3, "cpu@v1"), firing(7), drop, closing)
+    view = fold(running(3), firing(7), drop, closing)
     (episode,) = view.episodes("cpu")
     assert (episode.closing_lsn, episode.closed_by) == (12, "drop")
     assert episode.facts == (firing(7), closing)
@@ -333,57 +359,80 @@ def test_an_episode_closed_by_a_drop() -> None:
 
 
 def test_an_episode_closed_by_its_check_being_removed() -> None:
-    view = fold(config(3, "cpu@v1"), firing(7), firing(8, group=DB), config(12), removed(12))
+    view = fold(running(3), firing(7), firing(8, group=DB), removed(12))
     episodes = view.episodes("cpu")
     assert [(e.group, e.closing_lsn, e.closed_by) for e in episodes] == [
         (WEB, 12, "removed"),
         (DB, 12, "removed"),
     ]
-    # The config that removed it explains the closing: in each, before its removal.
-    assert all(e.facts[-2:] == (config(12), removed(12)) for e in episodes)
+    # The removal is what closed each, and the last of its facts.
+    assert [e.facts for e in episodes] == [
+        (firing(7), removed(12)),
+        (firing(8, group=DB), removed(12)),
+    ]
     assert view.open_alerts() == []
 
 
-def test_a_config_announcing_ok_with_no_episode_open_is_on_the_check() -> None:
+def test_a_definition_announcing_ok_with_no_episode_open_is_on_the_check() -> None:
     # A subscribed check's FIRING went out (Delivered) but its decision was
-    # never audited; the config that lists it announces OK at its LSN.
+    # never audited; its definition announces OK at its LSN.
     told = delivered(6, delivery(5, check="probe"))
-    announced = resolved(9, check="probe", cause=Cause.CONFIG)
-    view = fold(config(3, "cpu@v1"), told, config(9, "cpu@v1", "probe@v1"), announced)
+    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
+    view = fold(running(3), told, running(9, "probe"), announced)
     assert view.episodes("probe") == []
     assert view.check_facts("probe")[-1] == announced
-    # The config and its announcement: one write, the announcement second.
+    # The definition and its announcement: one write, the announcement second.
     assert view.check_positions("probe")[-1] == Position(102, 1)
+
+
+def test_a_definition_announcing_ok_beside_an_open_episode_does_not_close_it() -> None:
+    # No store writes it. Were the closing of the version before lost from the audit, the
+    # announcement would not be what closed the alert, so it is kept beside it.
+    announced = resolved(9, version=V2, cause=Cause.CHECK_DEFINED)
+    view = fold(running(3), firing(7), running(9, threshold=0.8), announced)
+    [episode] = view.episodes("cpu")
+    assert episode.closing_lsn is None
+    assert view.check_facts("cpu")[-1] == announced
+
+
+def test_an_alert_announced_after_a_removal_has_no_definition_of_another_life() -> None:
+    # The announcement's own definition is not there: that of before the removal opened nothing.
+    view = ShardView()
+    announced = firing(9, cause=Cause.CHECK_DEFINED)
+    for offset, entry in writes([running(3), removed(7), announced]):
+        view.apply(entry, offset)
+    [episode] = view.episodes("cpu")
+    assert episode.facts == (announced,)
 
 
 def test_a_removal_closes_only_its_own_identitys_episodes() -> None:
     view = fold(
-        config(3, "cpu@v1", "disk@v1"),
+        running(2),
+        running(3, "disk"),
         firing(7),
         firing(8, check="disk"),
-        config(12, "disk@v1"),
         removed(12),
     )
     assert [(e.check, e.closed_by) for e in view.open_alerts()] == [("disk", None)]
 
 
 def test_a_removal_with_nothing_open_is_on_the_check_only() -> None:
-    view = fold(config(3, "cpu@v1"), config(9), removed(9))
+    view = fold(running(3), removed(9))
     assert view.episodes("cpu") == []
     assert view.check_facts("cpu")[-1] == removed(9)
 
 
 def test_a_resolve_with_no_episode_open_is_on_the_check() -> None:
     # A subscribed check told receivers of a FIRING the audit never held;
-    # the config that lists it announces OK.
-    announced = resolved(9, check="probe", cause=Cause.CONFIG)
-    view = fold(config(9, "probe@v1"), announced)
+    # its definition announces OK.
+    announced = resolved(9, check="probe", cause=Cause.CHECK_DEFINED)
+    view = fold(running(9, "probe"), announced)
     assert view.episodes("probe") == []
-    assert view.check_facts("probe") == (config(9, "probe@v1"), announced)
+    assert view.check_facts("probe") == (running(9, "probe"), announced)
 
 
 def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
-    view = fold(config(3, "cpu@v1"), firing(7), resolved(12), firing(15))
+    view = fold(running(3), firing(7), resolved(12), firing(15))
     assert [(e.opening_lsn, e.closing_lsn) for e in view.episodes("cpu")] == [(7, 12), (15, None)]
     first, second = view.episode("cpu", group_key(WEB), 7), view.episode("cpu", group_key(WEB), 15)
     assert first is not None
@@ -395,7 +444,7 @@ def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
 
 def test_groups_are_separate_episodes_and_open_alerts_come_oldest_first() -> None:
     view = fold(
-        config(3, "cpu@v1", "disk@v1"), firing(7, check="disk"), firing(8), firing(9, group=DB)
+        running(2), running(3, "disk"), firing(7, check="disk"), firing(8), firing(9, group=DB)
     )
     assert [(e.check, e.group, e.opening_lsn) for e in view.open_alerts()] == [
         ("disk", WEB, 7),
@@ -410,13 +459,12 @@ def test_a_refire_of_an_alert_held_open_continues_its_episode() -> None:
     # the same group again at the same version: the alert never closed in
     # the audit, so it is the same episode, never a second one open.
     refire = firing(20)
-    view = fold(config(3, "cpu@v1"), firing(7), refire, delivered(21, delivery(20)))
+    view = fold(running(3), firing(7), refire, delivered(21, delivery(20)))
     (episode,) = view.episodes("cpu")
     assert (episode.opening_lsn, episode.closing_lsn) == (7, None)
     assert episode.facts == (firing(7), refire)
     assert episode.deliveries == (delivered(21, delivery(20)),)
     # Still held under its identity: its removal closes it.
-    view.apply(config(30), 300)
     view.apply(removed(30), 300)
     assert view.episodes("cpu")[0].closed_by == "removed"
 
@@ -426,65 +474,65 @@ def test_a_refire_of_an_alert_held_open_continues_its_episode() -> None:
 
 def test_a_version_change_continues_the_episode() -> None:
     entries = (
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
-        config(12, "cpu@v2"),
+        running(12, threshold=0.8),
         removed(12),
-        firing(12, version="v2", cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
     view = fold(*entries)
     (episode,) = view.episodes("cpu")
     assert episode == Episode(
         "cpu",
-        "v2",
+        V2,
         WEB,
         group_key(WEB),
         firing(7),
         None,
         (
             firing(7),
-            config(12, "cpu@v2"),
+            running(12, threshold=0.8),
             removed(12),
-            firing(12, version="v2", cause=Cause.CONFIG),
+            firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         ),
-        # The config, its closing and its announcement: one write.
+        # The definition, its closing and its announcement: one write.
         (Position(101, 0), Position(102, 0), Position(102, 1), Position(102, 2)),
         (),
         (),
     )
     assert view.open_alerts() == [episode]
     # And it closes under its new identity.
-    view.apply(config(20, "cpu@v3"), 300)
-    view.apply(removed(20, version="v2"), 300)
+    view.apply(running(20, threshold=0.7), 300)
+    view.apply(removed(20, version=V2), 300)
     [closed] = view.episodes("cpu")
-    assert closed.closed_by == "removed"
-    # Each config that changed it is in it once, where the audit has it.
-    assert closed.facts[-2:] == (config(20, "cpu@v3"), removed(20, version="v2"))
-    assert closed.facts.count(config(12, "cpu@v2")) == 1
+    # The check goes on under another version, so nothing was removed.
+    assert closed.closed_by == "defined"
+    assert closed.facts[-1:] == (removed(20, version=V2),)
+    assert len(closed.facts) == 6
 
 
 def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode() -> None:
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
-        config(12, "cpu@v2"),
+        running(12, threshold=0.8),
         removed(12),
-        firing(15, version="v2"),
+        firing(15, version=V2),
     )
     assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
-        (7, "removed"),
+        (7, "defined"),
         (15, None),
     ]
 
 
 def test_a_firing_at_a_removals_lsn_after_a_sample_close_is_a_new_episode() -> None:
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
         resolved(12),
-        config(14, "cpu@v2"),
+        running(14, threshold=0.8),
         removed(14),
-        firing(14, version="v2", cause=Cause.CONFIG),
+        firing(14, version=V2, cause=Cause.CHECK_DEFINED),
     )
     assert [(e.opening_lsn, e.closed_by) for e in view.episodes("cpu")] == [
         (7, "sample"),
@@ -497,17 +545,17 @@ def test_a_firing_at_a_removals_lsn_after_a_sample_close_is_a_new_episode() -> N
 
 def test_a_delivery_lands_on_the_episode_of_its_decision() -> None:
     sent = delivery(7)
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, sent))
+    view = fold(running(3), firing(7), delivered(8, sent))
     (episode,) = view.episodes("cpu")
     assert episode.deliveries == (delivered(8, sent),)
-    assert view.check_facts("cpu") == (config(3, "cpu@v1"),)
+    assert view.check_facts("cpu") == (running(3),)
 
 
 def test_each_delivery_of_one_report_is_kept_on_its_own() -> None:
     # A report's Delivered holds the deliveries of many decisions, each with who was
     # told: each episode gets its own, in entries of that report (its LSN and position).
     both, db = delivery(7, to=("alice", "bob")), delivery(8, group=DB)
-    view = fold(config(3, "cpu@v1"), firing(7), firing(8, group=DB), delivered(9, both, db))
+    view = fold(running(3), firing(7), firing(8, group=DB), delivered(9, both, db))
     web_episode, db_episode = view.episodes("cpu")
     assert told(web_episode) == [(9, both.name, "alice"), (9, both.name, "bob")]
     assert told(db_episode) == [(9, db.name, "alice")]
@@ -516,14 +564,14 @@ def test_each_delivery_of_one_report_is_kept_on_its_own() -> None:
 def test_a_receipt_told_before_is_folded_and_a_new_one_of_the_same_delivery_is_kept() -> None:
     # Sent again after a crash, this time to one person more.
     again = delivery(7, to=("alice", "bob"))
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), delivered(9, again))
+    view = fold(running(3), firing(7), delivered(8, delivery(7)), delivered(9, again))
     (episode,) = view.episodes("cpu")
     assert told(episode) == [(8, again.name, "alice"), (9, again.name, "bob")]
 
 
 def test_a_delivery_to_nobody_is_on_its_episode_with_no_receipt() -> None:
     nobody = delivery(7, to=())
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, nobody), delivered(9, nobody))
+    view = fold(running(3), firing(7), delivered(8, nobody), delivered(9, nobody))
     (episode,) = view.episodes("cpu")
     [entry] = episode.deliveries
     assert (entry.lsn, entry.delivered.deliveries) == (8, (nobody,))
@@ -534,7 +582,7 @@ def test_duplicate_deliveries_are_folded_by_their_identity() -> None:
     # At least once: a crash before the Delivered is durable sends again.
     first = delivery(7, reference="a")
     again = delivery(7, reference="b")  # the same (check, version, group, lsn, who, how, where)
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, first), delivered(9, again))
+    view = fold(running(3), firing(7), delivered(8, first), delivered(9, again))
     (episode,) = view.episodes("cpu")
     assert episode.deliveries == (delivered(8, first),)
     # Folded, not dropped: where the repeat is in the file stays, so "paged
@@ -553,7 +601,7 @@ def test_a_repeat_inside_a_write_of_many_is_found_by_its_index() -> None:
     # The repeat is the second entry of its write: (offset, 1), not (offset, 0).
     # A report too big for one record is several Delivered records, one write.
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 100)
+    view.apply(running(3), 100)
     view.apply(firing(7), 101)
     view.apply(delivered(8, delivery(7)), 102)
     view.apply(delivered(9, delivery(5, check="probe")), 103)
@@ -570,16 +618,17 @@ def test_deliveries_differing_in_any_part_of_their_identity_are_kept() -> None:
         Receipt("alice", "slack", "#sre"),
     )
     all_told = dataclasses.replace(base, receipts=(*base.receipts, *others))
-    view = fold(config(3, "cpu@v1"), firing(7), delivered(8, all_told))
+    view = fold(running(3), firing(7), delivered(8, all_told))
     assert len(told(view.episodes("cpu")[0])) == 4
 
 
 def test_a_delivery_inside_an_outage_is_owed_no_more_before_the_outage_ends() -> None:
     # A crash can come after the Delivered and before the DeliveryRestored: the audit then
     # has the one without the other, for as long as delivery goes on failing.
-    failure = DeliveryFailed("cpu", "v1", WEB, 7, DOWN, 3_000)
+    failure = DeliveryFailed("cpu", V1, WEB, 7, DOWN, 3_000)
     entries = (
-        config(3, "cpu@v1", "mem@v1"),
+        running(2),
+        running(3, "mem"),
         firing(7),
         DeliveryFailedEntry(8, failure),
         firing(9, group=DB),
@@ -594,17 +643,16 @@ def test_a_delivery_inside_an_outage_is_owed_no_more_before_the_outage_ends() ->
 
 def test_a_delivery_of_the_closing_transition_lands_on_its_episode() -> None:
     closing = delivery(12, state=Alert.State.OK)
-    view = fold(config(3, "cpu@v1"), firing(7), resolved(12), delivered(13, closing))
+    view = fold(running(3), firing(7), resolved(12), delivered(13, closing))
     assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
 
 
 def test_a_removal_delivery_lands_on_every_episode_it_closed() -> None:
     closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
         firing(8, group=DB),
-        config(12),
         removed(12),
         delivered(13, closing),
     )
@@ -617,11 +665,11 @@ def test_a_removal_delivery_lands_on_every_episode_it_closed() -> None:
 def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued() -> None:
     closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
-        config(12, "cpu@v2"),
+        running(12, threshold=0.8),
         removed(12),
-        firing(12, version="v2", cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
         delivered(13, closing),
     )
     assert view.episodes("cpu")[0].deliveries == (delivered(13, closing),)
@@ -631,17 +679,19 @@ def test_a_delivery_with_no_transition_shows_on_the_check() -> None:
     # A subscribed check's decisions are not audited; its deliveries are.
     orphan = delivery(7, check="probe")
     removal = delivery(9, group=None, state=Alert.State.OK)  # nothing was open
-    view = fold(config(3, "cpu@v1"), config(9), removed(9), delivered(10, orphan, removal))
+    view = fold(running(3), removed(9), delivered(10, orphan, removal))
     assert view.check_facts("probe") == (delivered(10, orphan),)
     assert view.check_facts("cpu")[-1] == delivered(10, removal)
-    assert view.checks()["probe"] == CheckSummary("probe", "dead", ("probe@v1",), None, ())
+    assert view.checks()["probe"] == CheckSummary(
+        "probe", "removed", (f"probe@{version_of('probe')}",), None, ()
+    )
     assert view.episodes("probe") == []
 
 
 def test_a_delivered_with_no_deliveries_is_on_the_timeline() -> None:
     # No store writes one; the format can hold it.
     nobody = delivered(8)
-    view = fold(config(3, "cpu@v1"), firing(7), nobody)
+    view = fold(running(3), firing(7), nobody)
     assert view.timeline(None, 10) == [nobody]
     assert view.episodes("cpu")[0].deliveries == ()
 
@@ -658,7 +708,7 @@ def test_the_timeline_holds_only_facts_of_no_check_and_no_alert() -> None:
         ScrapersConfigEntry(11, ScrapersConfigApplied(None, 9_300)),
         leader(13),
     )
-    check_facts = (config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), quarantined(12))
+    check_facts = (running(3), firing(7), delivered(8, delivery(7)), quarantined(12))
     facts: list[AuditEntry] = sorted((*shard_facts, *check_facts), key=lambda e: e.lsn)
     view = fold(*facts)
     assert view.timeline(None, 100) == list(reversed(shard_facts))
@@ -682,7 +732,7 @@ def test_the_timeline_keeps_each_entrys_place_in_the_audit() -> None:
     # page can be read back from the file instead of held.
     view = CheckedView()
     view.apply(RetentionEntry(1, RetentionForced(0, 1, "ttl", 1)), 40)
-    view.apply(config(2, "cpu@v1"), 41)  # same write as the next: not on the timeline
+    view.apply(running(2), 41)  # same write as the next: not on the timeline
     view.apply(SegmentCompactedEntry(3, SegmentCompacted(1, 2, b"\x01" * 32, 9)), 41)
     view.apply(leader(4), 41)
     view.apply(leader(5, "a", "b"), 44)
@@ -693,7 +743,7 @@ def test_the_timeline_keeps_each_entrys_place_in_the_audit() -> None:
 def test_a_scraping_leader_change_inside_an_episode_is_also_in_its_facts() -> None:
     change = leader(10)
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
         firing(8, group=DB),
         resolved(9, group=DB),
@@ -713,17 +763,18 @@ def test_a_scraping_leader_change_inside_an_episode_is_also_in_its_facts() -> No
 
 def test_applying_in_any_split_gives_the_same_view() -> None:
     entries = (
-        config(3, "cpu@v1", "disk@v1"),
+        running(2),
+        running(3, "disk"),
         firing(7),
         delivered(8, delivery(7)),
         leader(9),
-        quarantined(10, "disk@v1"),
-        config(12, "cpu@v2"),
+        quarantined(10, f"disk@{version_of('disk')}"),
+        removed(11, check="disk"),
+        running(12, threshold=0.8),
         removed(12),
-        removed(12, check="disk"),
-        firing(12, version="v2", cause=Cause.CONFIG),
-        delivered(13, delivery(12, version="v2"), delivery(7)),
-        resolved(14, version="v2"),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
+        delivered(13, delivery(12, version=V2), delivery(7)),
+        resolved(14, version=V2),
         RetentionEntry(15, RetentionForced(0, 5, "ttl", 1)),
     )
     placed = writes(entries)
@@ -734,7 +785,7 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
         for i in range(len(placed) + 1)
         if i in (0, len(placed)) or placed[i - 1][0] != placed[i][0]
     ]
-    assert len(cuts) == 10  # 9 writes (the config's LSN 12 is one of 4 entries), 10 cuts
+    assert len(cuts) == 12  # 11 writes (the definition's LSN 12 is one of 3 entries), 12 cuts
     for cut in cuts:
         live = fold(*entries[:cut])
         restarted = fold(*entries[:cut])
@@ -745,7 +796,7 @@ def test_applying_in_any_split_gives_the_same_view() -> None:
 
 
 def test_answers_are_values_not_views_of_the_fold() -> None:
-    view = fold(config(3, "cpu@v1"), firing(7))
+    view = fold(running(3), firing(7))
     before = everything(view)
     view.apply(delivered(8, delivery(7)), 200)
     view.apply(resolved(9), 201)
@@ -780,7 +831,8 @@ def test_a_quarantine_is_in_every_episode_of_its_identity_open_then() -> None:
     # Its alerts are frozen from there on: the check is blind.
     q = quarantined(11)
     view = fold(
-        config(3, "cpu@v1", "disk@v1"),
+        running(2),
+        running(3, "disk"),
         firing(7),
         firing(8, group=DB),
         resolved(9, group=DB),
@@ -789,7 +841,7 @@ def test_a_quarantine_is_in_every_episode_of_its_identity_open_then() -> None:
     )
     web, db = view.episodes("cpu")
     assert web.facts[-1] == q
-    assert web.positions[-1] == Position(105, 0)
+    assert web.positions[-1] == Position(106, 0)
     assert db.facts == (firing(8, group=DB), resolved(9, group=DB))
     assert view.episodes("disk")[0].facts == (firing(10, check="disk"),)
     assert view.check_facts("cpu")[-1] == q
@@ -798,12 +850,12 @@ def test_a_quarantine_is_in_every_episode_of_its_identity_open_then() -> None:
 def test_delivery_failed_and_restored_are_in_the_episode_whose_delivery_failed() -> None:
     # Two outages, as the store's two states write them: failing, restored,
     # failing, restored. Each restored ends only the failing before it.
-    failing = DeliveryFailedEntry(8, DeliveryFailed("cpu", "v1", WEB, 7, DOWN, 3_000))
+    failing = DeliveryFailedEntry(8, DeliveryFailed("cpu", V1, WEB, 7, DOWN, 3_000))
     restored = DeliveryRestoredEntry(10, DeliveryRestored(4_000))
-    failing_again = DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", DB, 9, DOWN, 5_000))
+    failing_again = DeliveryFailedEntry(11, DeliveryFailed("cpu", V1, DB, 9, DOWN, 5_000))
     restored_again = DeliveryRestoredEntry(12, DeliveryRestored(6_000))
     view = fold(
-        config(3, "cpu@v1"),
+        running(3),
         firing(7),
         failing,
         firing(9, group=DB),
@@ -820,15 +872,15 @@ def test_delivery_failed_and_restored_are_in_the_episode_whose_delivery_failed()
 
 
 def test_a_failing_removal_delivery_is_in_every_episode_the_removal_closed() -> None:
-    failing = DeliveryFailedEntry(13, DeliveryFailed("cpu", "v1", None, 12, DOWN, 3_000))
-    view = fold(
-        config(3, "cpu@v1"), firing(7), firing(8, group=DB), config(12), removed(12), failing
-    )
+    failing = DeliveryFailedEntry(13, DeliveryFailed("cpu", V1, None, 12, DOWN, 3_000))
+    view = fold(running(3), firing(7), firing(8, group=DB), removed(12), failing)
     assert [e.facts[-1] for e in view.episodes("cpu")] == [failing, failing]
 
 
 def test_a_failing_delivery_of_no_audited_decision_is_on_the_timeline_only() -> None:
-    failing = DeliveryFailedEntry(8, DeliveryFailed("probe", "v1", WEB, 7, DOWN, 3_000))
+    failing = DeliveryFailedEntry(
+        8, DeliveryFailed("probe", version_of("probe"), WEB, 7, DOWN, 3_000)
+    )
     view = fold(failing)
     assert view.checks() == {}
     assert view.timeline(None, 10) == [failing]
@@ -838,41 +890,40 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit() -> None:
     # Entries are held in RAM; their (offset, index) lets a page of them be
     # read back from audit.log instead.
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 40)
+    view.apply(running(3), 40)
     # Two samples of one batch, one write: each its own index in it.
     view.apply(firing(7, group=DB), 41)
     view.apply(firing(8), 41)
     view.apply(delivered(9, delivery(8), delivery(7, group=DB)), 45)
-    view.apply(config(10), 46)
     view.apply(removed(10), 46)
-    assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0), Position(46, 1))
+    # The removal is one entry, of a write of its own.
+    assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0))
     db, web = view.episodes("cpu")
-    # The removing config, then its removal: one write, indexes 0 and 1.
-    assert db.positions == (Position(41, 0), Position(46, 0), Position(46, 1))
-    assert web.positions == (Position(41, 1), Position(46, 0), Position(46, 1))
+    assert db.positions == (Position(41, 0), Position(46, 0))
+    assert web.positions == (Position(41, 1), Position(46, 0))
     # Each delivery is one of its report's entry: the report's place.
     assert web.delivery_positions == db.delivery_positions == (Position(45, 0),)
 
 
 def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place() -> None:
-    # A store write can hold several LSNs (a batch: a sample, then the config
-    # applied after it); the config, its closing and its announcement are
+    # A store write can hold several LSNs (a batch: a sample, then a
+    # definition after it); the definition, its closing and its announcement are
     # one LSN and so always one write, whose places the episode keeps.
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 50)
+    view.apply(running(3), 50)
     view.apply(firing(7), 51)
     view.apply(leader(11), 60)
-    view.apply(config(12, "cpu@v2"), 60)
+    view.apply(running(12, threshold=0.8), 60)
     view.apply(removed(12), 60)
-    view.apply(firing(12, version="v2", cause=Cause.CONFIG), 60)
+    view.apply(firing(12, version=V2, cause=Cause.CHECK_DEFINED), 60)
     view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
     (episode,) = view.episodes("cpu")
     assert episode.facts == (
         firing(7),
         leader(11),
-        config(12, "cpu@v2"),
+        running(12, threshold=0.8),
         removed(12),
-        firing(12, version="v2", cause=Cause.CONFIG),
+        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
     assert episode.positions == (
         Position(51, 0),
@@ -888,33 +939,155 @@ def test_the_guard_refuses_what_the_scanner_refuses() -> None:
     # Decisions of one LSN out of group order, a fact twice at one LSN, and
     # an LSN over two writes: shapes no audit holds, so no test may build one.
     with pytest.raises(WALCorrupted):
-        fold(config(3, "cpu@v1"), firing(7), firing(7, group=DB))
+        fold(running(3), firing(7), firing(7, group=DB))
     with pytest.raises(WALCorrupted):
         fold(leader(4), RetentionEntry(4, RetentionForced(0, 1, "ttl", 1)))
     view = CheckedView()
-    view.apply(config(3, "cpu@v1"), 40)
+    view.apply(running(3, threshold=0.8), 40)
     with pytest.raises(AssertionError, match="split over two writes"):
-        view.apply(removed(3, check="probe"), 41)
+        view.apply(removed(3), 41)
 
 
-def test_a_removal_with_no_config_at_its_lsn_is_refused_and_changes_nothing() -> None:
-    # Ingest audits a check's removal right after the config that removed
-    # it, at one LSN: a removal without it is a damaged audit, refused
-    # before the view closes anything for it.
-    view = ShardView()  # not CheckedView: its own check of the audit refuses first
-    for offset, entry in writes([config(3, "cpu@v1"), firing(7)]):
-        view.apply(entry, offset)
+def test_a_removal_alone_at_its_lsn_ends_its_check_and_closes_its_alerts() -> None:
+    view = fold(running(2), running(3, "disk"), firing(7), firing(8, check="disk"), removed(9))
+    assert view.checks()["cpu"] == CheckSummary("cpu", "removed", (CPU_V1,), None, ((2, 9),))
+    assert view.check_facts("cpu") == (running(2), removed(9))
+    [episode] = view.episodes("cpu")
+    assert (episode.closing_lsn, episode.closed_by) == (9, "removed")
+    assert episode.facts == (firing(7), removed(9))
+    assert [e.check for e in view.open_alerts()] == ["disk"]
 
-    def seen() -> tuple[object, ...]:
-        return (
-            view.position,
-            view.open_alerts(),
-            view.episodes("cpu"),
-            view.check_facts("cpu"),
-            view.timeline(None, 10),
-        )
 
-    before = copy.deepcopy(seen())
-    with pytest.raises(ValueError, match="a check removed by no config at its LSN"):
-        view.apply(removed(9), 42)
-    assert seen() == before
+def test_a_definition_closes_the_version_before_it_and_continues_its_alert() -> None:
+    """No config anywhere: the definition is the first fact at its LSN, then the closing it
+    makes, then the alert that is still on under it."""
+    before, after = defined(3, CPU_90), defined(12, CPU_80)
+    old, new = (i.rpartition("@")[2] for i in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    cpu = "cpu_high"
+    entries = (
+        before,
+        firing(7, cpu, old),
+        firing(8, cpu, old, DB),
+        after,
+        removed(12, cpu, old),
+        firing(12, cpu, new, cause=Cause.CHECK_DEFINED),
+    )
+    view = fold(*entries)
+    assert view.checks()["cpu_high"] == CheckSummary(
+        "cpu_high", "live", (CPU_90_IDENTITY, CPU_80_IDENTITY), CPU_80_IDENTITY, ((3, None),)
+    )
+    # The closing is what the definition did, and no fact of the check beside it.
+    assert view.check_facts("cpu_high") == (before, after)
+    web, db = view.episodes("cpu_high")
+    assert (web.version, web.closed_by) == (new, None)
+    assert web.facts == (entries[1], *entries[3:])
+    assert (db.version, db.closing_lsn, db.closed_by) == (old, 12, "defined")
+    assert db.facts == (entries[2], after, entries[4])
+
+
+def test_a_definition_ends_the_quarantine_of_the_version_before_it() -> None:
+    old = CPU_90_IDENTITY.rpartition("@")[2]
+    view = fold(
+        defined(3, CPU_90),
+        quarantined(5, CPU_90_IDENTITY),
+        defined(12, CPU_80),
+        removed(12, "cpu_high", old),
+    )
+    assert view.problems() == ()
+    assert view.checks()["cpu_high"].section == "live"
+
+
+def test_a_removal_ends_the_quarantine_of_its_check() -> None:
+    view = fold(
+        running(2), running(3, "disk"), quarantined(5), quarantined(6, f"disk@{version_of('disk')}")
+    )
+    view.apply(removed(9), 300)
+    assert [problem.subject for problem in view.problems()] == [f"disk@{version_of('disk')}"]
+    assert view.checks()["cpu"].section == "removed"
+
+
+def test_a_removal_of_what_was_never_named_is_a_fact_and_no_life() -> None:
+    """No definition of it is in this audit: it was removed, and
+    since when it was live is not known here."""
+    view = fold(running(3), removed(9, "gone", "v7"))
+    assert view.checks()["gone"] == CheckSummary("gone", "removed", ("gone@v7",), None, ())
+    assert view.check_facts("gone") == (removed(9, "gone", "v7"),)
+    assert view.checks()["cpu"].section == "live"
+
+
+def test_a_removal_of_another_version_leaves_the_one_that_runs() -> None:
+    view = fold(running(3, threshold=0.8), firing(7, version=V2), removed(9))
+    assert view.checks()["cpu"] == CheckSummary(
+        "cpu", "live", (CPU_V2, CPU_V1), CPU_V2, ((3, None),)
+    )
+    assert [episode.version for episode in view.open_alerts()] == [V2]
+
+
+OLD, RUNS = (identity.rpartition("@")[2] for identity in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+
+
+def test_a_removal_of_the_version_before_closes_the_alert_that_was_still_its_own() -> None:
+    """No closing of it is in the audit beside the definition of the version that runs, so what
+    ended its alert is the removal, and not the definition before."""
+    view = fold(
+        defined(3, CPU_90),
+        firing(7, "cpu_high", OLD),
+        defined(12, CPU_80),
+        firing(13, "cpu_high", RUNS, DB),
+        removed(15, "cpu_high", OLD),
+    )
+    [other, episode] = sorted(view.episodes("cpu_high"), key=lambda one: -one.opening_lsn)
+    assert (episode.closing_lsn, episode.closed_by) == (15, "removed")
+    # Nor does the definition of the version that runs explain it.
+    assert list(episode.facts) == [firing(7, "cpu_high", OLD), removed(15, "cpu_high", OLD)]
+    assert (other.closing_lsn, other.closed_by) == (None, None)
+    assert view.open_alerts() == [other]
+    assert view.check_facts("cpu_high") == (
+        defined(3, CPU_90),
+        defined(12, CPU_80),
+        removed(15, "cpu_high", OLD),
+    )
+    assert view.checks()["cpu_high"].periods == ((3, None),)
+
+
+def test_a_removal_of_the_version_before_leaves_what_a_definition_closed() -> None:
+    view = fold(
+        defined(3, CPU_90),
+        firing(7, "cpu_high", OLD),
+        defined(12, CPU_80),
+        removed(12, "cpu_high", OLD),
+        removed(15, "cpu_high", OLD),
+    )
+    [episode] = view.episodes("cpu_high")
+    assert (episode.closing_lsn, episode.closed_by) == (12, "defined")
+    assert removed(15, "cpu_high", OLD) not in episode.facts
+    # The closing is no fact of the check, and the removal is one.
+    assert view.check_facts("cpu_high")[-1] == removed(15, "cpu_high", OLD)
+    summary = view.checks()["cpu_high"]
+    assert (summary.section, summary.live_identity) == ("live", CPU_80_IDENTITY)
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed before", "never closed"])
+def test_a_removal_of_the_version_before_leaves_the_quarantine_of_the_one_that_runs(
+    *, closed: bool
+) -> None:
+    closing = [removed(12, "cpu_high", OLD)] if closed else []
+    view = fold(
+        defined(3, CPU_90),
+        defined(12, CPU_80),
+        *closing,
+        firing(13, "cpu_high", RUNS),
+        quarantined(14, CPU_80_IDENTITY),
+        removed(15, "cpu_high", OLD),
+    )
+    assert [problem.subject for problem in view.problems()] == [CPU_80_IDENTITY]
+    summary = view.checks()["cpu_high"]
+    assert (summary.section, summary.live_identity) == ("quarantined", CPU_80_IDENTITY)
+    assert [episode.version for episode in view.open_alerts()] == [RUNS]
+    assert view.check_facts("cpu_high")[-1] == removed(15, "cpu_high", OLD)
+
+
+def test_a_definition_written_again_while_its_check_runs_is_no_second_fact() -> None:
+    view = fold(defined(1), defined(5, at=AT + 9))
+    assert view.check_facts("up") == (defined(1),)
+    assert view.checks()["up"].periods == ((1, None),)

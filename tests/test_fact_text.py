@@ -2,21 +2,25 @@
 included, so a page never shows a fact as just its kind."""
 
 import re
+from typing import TYPE_CHECKING
 
 from gregoreo.query.application.evidence import (
     DeliveryRow,
-    EpisodeConfigRow,
     Opened,
 )
 from gregoreo.query.application.fact_text import glyph, title, words
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
+    CheckRemovedRow,
     FactHead,
     ScrapersConfigAppliedRow,
     ScrapingLeaderChangedRow,
     TransitionRow,
     TTLDropRow,
 )
+
+if TYPE_CHECKING:
+    from gregoreo.query.application.facts import CheckDefinedRow
 
 # What every row has: where it is, and when. The words below are about the
 # rest; a row is whole so each function reads it as an answer gives it.
@@ -30,37 +34,80 @@ def test_a_drop_closing_names_the_series_and_why() -> None:
         "identity": "cpu@v1",
         "from": "firing",
         "to": "ok",
-        "cause": "series_dropped",
+        "cause": "dropped series",
         "inputs": [],
         "drop": {"reason": "operator", "note": "gone", "series": {"__name__": "cpu", "h": "a"}},
     }
     # The transition's arrow is the readout label's, `→`: one way to say it.
     assert words(row) == (
-        'cpu@v1 firing → ok (series_dropped): cpu{h="a"} dropped (operator: gone)'
+        'cpu@v1 firing → ok (dropped series): cpu{h="a"} dropped (operator: gone)'
     )
     assert glyph(row) == ("○", "st-ok")
 
 
-def test_a_config_change_lists_its_differences_and_its_note() -> None:
-    row: EpisodeConfigRow = {
+def test_a_definition_says_what_it_changed() -> None:
+    row: CheckDefinedRow = {
         **HEAD,
-        "kind": "config_applied",
-        "sha": "",
-        "identities": [],
-        "change": {
-            "from": "cpu@v1",
-            "to": None,
-            "difference": [
-                {"key": "threshold", "before": 0.9, "after": 0.8, "absent": None},
-                {"key": "debounce", "before": None, "after": "5m", "absent": "before"},
-            ],
-            "note": "definition after: not recorded (cpu@v2)",
-        },
+        "kind": "check_defined",
+        "identity": "cpu@v2",
+        "change": None,
+        "again": False,
     }
+    assert words(row) == "check defined cpu@v2"
+    row["change"] = {
+        "from": "cpu@v1",
+        "to": "cpu@v2",
+        "difference": [
+            {"key": "threshold", "before": 0.9, "after": 0.8, "absent": None},
+            {"key": "resolve_debounce", "before": None, "after": "5m", "absent": "before"},
+            {"key": "independent_by", "before": ["host"], "after": None, "absent": None},
+            {
+                "key": "matcher",
+                "before": {"job": "żółw"},
+                "after": {"a": "1", "b": "2"},
+                "absent": None,
+            },
+        ],
+        "note": None,
+    }
+    # A key is words on a page: `resolve_debounce` reads without its underscore. A value is
+    # written as in the definition, and as `explain` writes it: in JSON.
     assert words(row) == (
-        "config applied: runs nothing; change cpu@v1 → none; threshold: 0.9 → 0.8;"
-        " debounce: None → 5m (absent before); definition after: not recorded (cpu@v2)"
+        "check defined cpu@v2; threshold 0.9 → 0.8;"
+        ' resolve debounce null → "5m" (absent before);'
+        ' independent by ["host"] → null;'
+        ' matcher {"job": "żółw"} → {"a": "1", "b": "2"}'
     )
+    row["change"] = {
+        "from": "cpu@v1",
+        "to": "cpu@v2",
+        "difference": None,
+        "note": "definition before: not recorded (cpu@v1)",
+    }
+    assert words(row) == "check defined cpu@v2; definition before: not recorded (cpu@v1)"
+
+
+def test_a_check_defined_after_its_removal_is_defined_again() -> None:
+    row: CheckDefinedRow = {
+        **HEAD,
+        "kind": "check_defined",
+        "identity": "cpu@v1",
+        "change": None,
+        "again": True,
+    }
+    assert words(row) == "check defined cpu@v1; defined again"
+
+
+def test_a_removal_says_which_version_ran_last_and_when() -> None:
+    row: CheckRemovedRow = {
+        **HEAD,
+        "kind": "check_removed",
+        "at": 1_000,
+        "clock": "wall",
+        "identity": "cpu@v1",
+    }
+    assert words(row) == "check removed cpu@v1"
+    assert title(row) == ("LSN 5 · audit.log offset 7 index 2 · 1970-01-01T00:00:01Z wall clock")
 
 
 def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sample() -> None:

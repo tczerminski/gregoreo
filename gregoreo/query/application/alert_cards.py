@@ -16,11 +16,10 @@ from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import (
     DefinitionEntry,
     DeliveryRow,
-    EpisodeConfigRow,
     EpisodeFact,
     EvidenceAnswer,
 )
-from gregoreo.query.application.fact_text import words
+from gregoreo.query.application.fact_text import changes, words
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -38,7 +37,7 @@ from gregoreo.query.application.svg import esc
 
 def episode_badges(evidence: EvidenceAnswer) -> str:
     """The episode's badges: firing while open, or closed with its cause
-    (`closed · series_dropped`). Never ok: ok is a series' phase and a
+    (`closed · dropped series`). Never ok: ok is a series' phase and a
     check's state, and a closed alert is neither. Never quarantined: that
     is the check's state, on the check axis, said by the check's crumb
     (alert_page.py)."""
@@ -115,6 +114,8 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
     dangled. Cost: the reader lands on the timeline's page, not on the
     status page. A live open alert page is planned; this link stays a
     permalink there too."""
+    # At one LSN the last row: a definition stands before the decision that it made. An alert
+    # that a definition closed has no such decision: its row is the definition's.
     rows = {row["lsn"]: row for row in evidence["facts"]}
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
@@ -126,8 +127,8 @@ def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
 
 
 def why(evidence: EvidenceAnswer, page: str) -> str:
-    """Why it opened: each deciding value against the threshold, then the
-    opening's LSN."""
+    """Why it opened: each deciding value against the threshold, or the definition that no
+    sample had to follow, with what it changed; then the opening's LSN."""
     opened = evidence["opened"]
     threshold = opening_threshold(evidence)
     values = [
@@ -136,9 +137,12 @@ def why(evidence: EvidenceAnswer, page: str) -> str:
         else str(sample["value"])
         for sample in opened["inputs"]
     ]
-    said = "".join(f'<div class="v">{esc(v)}</div>' for v in values) or (
-        f'<div class="v">{esc(opened["cause"])}</div>'
-    )
+    if not values:
+        values = ["check defined"]
+        for row in evidence["facts"]:
+            if row["kind"] == "check_defined" and row["lsn"] <= opened["lsn"]:
+                values += changes(row)
+    said = "".join(f'<div class="v">{esc(v)}</div>' for v in values)
     return (
         f'<div class="card" data-card="why"><h2>why</h2>{said}'
         f"{_evidence(evidence, page, opened['lsn'])}</div>"
@@ -162,7 +166,7 @@ def status(evidence: EvidenceAnswer, page: str, newest: int | None) -> str:
         )
     lasted = (
         f'<span data-span="firing">lasted {age_html(opened["at"], closed["at"])}</span>'
-        if opened["clock"] == closed["clock"] == "data" and closed["at"] is not None
+        if opened["clock"] == closed["clock"] == "data"
         else ""
     )
     return (
@@ -193,10 +197,20 @@ def who_knows(evidence: EvidenceAnswer, page: str, unsent: Collection[int]) -> s
     told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
     rests_on = [d["lsn"] for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
-    first = next((row for row in evidence["facts"] if row["lsn"] in unsent), None)
+    # The alert's decisions: its transitions and its closing (no transition when a definition
+    # or a removal made it). A definition may share a transition's LSN, on the wall's clock.
+    decisions = [
+        (row["lsn"], row["at"], row["clock"])
+        for row in evidence["facts"]
+        if row["kind"] == "transition"
+    ]
+    if (closed := evidence["closed"]) is not None:
+        decisions.append((closed["lsn"], closed["at"], closed["clock"]))
+    first = next((decision for decision in decisions if decision[0] in unsent), None)
     if first is not None:
-        told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
-        rests_on = rests_on or [first["lsn"]]
+        lsn, at, clock = first
+        told.append(f'<div class="v no">not sent ✗ {time_html(at, clock)}</div>')
+        rests_on = rests_on or [lsn]
     fact = max(rests_on) if blocked is None else blocked["fact"]
     return (
         f'<div class="card" data-card="who-knows"><h2>who knows</h2>{"".join(told)}'
@@ -220,19 +234,19 @@ def episode_timeline(evidence: EvidenceAnswer) -> str:
 def versions(evidence: EvidenceAnswer) -> str:
     """The definition of each version the episode ran under, open (not a
     collapsed `<details>`): beside the timeline, it is the context the
-    facts are read in. When a config changed the version inside the
+    facts are read in. When a definition changed the version inside the
     episode, each version says the change's LSN, until or from it."""
-    changes: list[EpisodeConfigRow] = [
-        row
+    changes = [
+        (row["lsn"], row["change"])
         for row in evidence["facts"]
-        if "change" in row and row["change"]["from"] != row["change"]["to"]
+        if row["kind"] == "check_defined" and row["change"] is not None
     ]
     items = []
     for identity, entry in evidence["definitions"].items():
         said = [
-            f"{'until' if row['change']['from'] == identity else 'from'} LSN {row['lsn']}"
-            for row in changes
-            if identity in (row["change"]["from"], row["change"]["to"])
+            f"{'until' if change['from'] == identity else 'from'} LSN {lsn}"
+            for lsn, change in changes
+            if identity in (change["from"], change["to"])
         ]
         items.append(
             f'<li data-identity="{esc(identity)}">'

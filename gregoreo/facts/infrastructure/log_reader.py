@@ -8,16 +8,16 @@ create, is handed to the writer (`take_over`, `take_begun`).
 """
 
 import hashlib
-from collections.abc import Collection, Generator, Iterator, Sequence
+from collections.abc import Collection, Generator, Iterator
 from dataclasses import dataclass
 from enum import Enum, auto
 
 from gregoreo.facts.domain import (
+    CheckRemoved,
     DomainEvent,
     Recorded,
     RetentionForced,
     SampleAppended,
-    ScrapingLeaderChanged,
     SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
@@ -37,9 +37,11 @@ from gregoreo.facts.infrastructure.catalog import (
 from gregoreo.facts.infrastructure.event_log import decode_record
 from gregoreo.facts.infrastructure.files_check import FilesCheck
 from gregoreo.facts.infrastructure.log_checks import (
+    CitedDefinitions,
     Lineage,
     Succession,
     advance,
+    check_leader_changes,
     manifest_refusal,
 )
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile
@@ -197,6 +199,9 @@ class LogReader:
         # medium no longer holds; by start, the name it expected and whether
         # what it read was a `.col`. See `gone`.
         self._gone: dict[int, tuple[str, bool]] = {}
+        # The removals whose definition lies below the first segment read. See
+        # `beyond_retention`.
+        self._beyond: list[Recorded[CheckRemoved]] = []
         # What there is to take: set by the end of the read, or by a refusal of
         # a log not created yet; None before, and once taken. `_whole` is also
         # what this reader knows of the log (`_known`).
@@ -232,8 +237,9 @@ class LogReader:
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The scraping leader changes are held to the
         leaders replayed from the first snapshot (Succession), and every later
-        replayed segment's snapshot is decoded in full and its scraping section, config,
-        definitions in force and manifest compared with that replay. A compacted segment is read
+        replayed segment's snapshot is decoded in full and its scraping section,
+        definitions in force and manifest compared with that replay. Each removal of a check
+        is held to the definition it cites (CitedDefinitions). A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
         replayed and has no `.seg`; once every segment was read, the
         SegmentCompacted facts, and the manifest for the segments not read,
@@ -322,30 +328,6 @@ class LogReader:
             # The phases: the catalog below the first replayed segment; each segment's
             # records (`for number, start in enumerate(starts)`); the catalog and the
             # audit held against what was read; the forms settled (`FilesCheck.settle_forms`).
-            def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
-                """WALCorrupted for a scraping leader change its record doesn't follow with its
-                sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
-
-                The store writes a change just before the events of the sample that
-                caused it, in that sample's record, and the audit entry of the change
-                carries that sample (docs/adr/0031). Recovery's catch-up takes it from
-                there, so a change without it is damage. Options were the store
-                refusing it at the end of replay (but the application doesn't know
-                WALCorrupted, and it doesn't see records: a change at the end of one
-                record would take the first sample of the next as its cause) or the
-                log, which sees each record whole (this), before the store acts on any
-                of it, as Succession does. For every change, not only those the audit
-                lacks: a log we wrote never fails it, and damage is damage wherever.
-                """
-                for i, r in enumerate(events):
-                    if not isinstance(r.event, ScrapingLeaderChanged):
-                        continue
-                    after = [type(e.event) for e in events[i + 1 : i + 3]]
-                    if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
-                        raise WALCorrupted(
-                            f"a scraping leader change at LSN {r.lsn} without its sample"
-                        )
-
             def _segment_records(start: int, *, closed: bool) -> Iterator[tuple[int, int, bytes]]:
                 """A segment's records for the replay: a `.seg`'s as read, a `.col`'s expanded.
 
@@ -400,6 +382,7 @@ class LogReader:
                 return cataloged == logged
 
             succession = Succession(first_snapshot, lineage)
+            cited = CitedDefinitions(starts[0])
             # Leading segments may be gone (retention deleted them), or not read
             # (a local start's older ones); their series are known from the
             # catalog alone. Every entry there is held to the same rules as the
@@ -460,7 +443,7 @@ class LogReader:
                         raise WALCorrupted(f"segment {start} does not follow the one before it")
                     if number:
                         # docs/adr/0034. Every later snapshot's scraping section, and its
-                        # config and definitions (docs/adr/0085), against the replay
+                        # definitions in force (docs/adr/0085), against the replay
                         # up to it. Not for damaged bytes: the hash chain and
                         # the frame CRCs catch those already. This catches a
                         # writer bug: a well-formed snapshot whose leaders disagree
@@ -492,6 +475,7 @@ class LogReader:
                         for r in events:
                             lineage.check(r)
                             succession.check(r)
+                            cited.check(r)
                             if isinstance(r.event, RetentionForced | SegmentCompacted):
                                 if (refusal := manifest_refusal(manifest, r.event)) is not None:
                                     raise WALCorrupted(f"{refusal}, at LSN {r.lsn}")
@@ -514,7 +498,7 @@ class LogReader:
                                 raise WALCorrupted(f"catalog and segment disagree at LSN {r.lsn}")
                         # After each event's own checks: a change that contradicts
                         # the leaders is refused for that first.
-                        _caused(events)
+                        check_leader_changes(events)
                         segments.saw(
                             start,
                             (
@@ -579,6 +563,7 @@ class LogReader:
             # checked against the log's own record of them.
             self._gone = files.check_files(manifest, removed, reader.end, log.unfinished)
             self._replayed_to = reader.end
+            self._beyond = cited.unread
             # Every check of the log passed; its repairs wait for the store's
             # (finish_recovery), which may still refuse it. The next series ID is
             # the larger of two: the header's counts IDs compacted away, which no
@@ -671,6 +656,13 @@ class LogReader:
         """
         self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
+
+    def beyond_retention(self) -> tuple[Recorded[CheckRemoved], ...]:
+        """Once a full read was read whole: the removals whose definition's segment
+        retention deleted, in LSN order. No damage, and nothing is left to check the LSN
+        against. In a local start they are those of every segment it left unread."""
+        self.replayed_to()  # refused until the read is whole, as in `gone`
+        return tuple(self._beyond)
 
     def first_snapshot(self) -> Snapshot:
         """Once recover was called: the first replayed segment's snapshot, H's in a

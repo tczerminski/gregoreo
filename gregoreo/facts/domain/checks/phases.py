@@ -15,7 +15,7 @@ of the moves between them.
 whoever needs to know whether a move is allowed, or what it is called, asks
 `edge_of`. Anything not in the table is refused with `IllegalTransition`,
 never ignored: OK -> RESOLVING, PENDING -> RESOLVING, FIRING -> PENDING,
-RESOLVING -> PENDING, staying in OK or FIRING, and any move a config causes.
+RESOLVING -> PENDING, staying in OK or FIRING, and any move a definition causes.
 The machine that moves a series along it is `SeriesPhaseMachine`
 (series_phase_machine.py).
 """

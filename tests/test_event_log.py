@@ -114,19 +114,6 @@ def _str(raw: bytes) -> bytes:
             DEFINITION + struct.pack("<QB", 1, 2) + b"\x01a\x011\x01a\x012",
             id="label name twice",
         ),
-        pytest.param(
-            RecordType.CONFIG_APPLIED,
-            _str(b"") + struct.pack("<qI", 0, 2) + _str(b"b@1") + _str(b"a@1"),
-            id="config identities not sorted",
-        ),
-        pytest.param(
-            RecordType.CONFIG_APPLIED, _str(b"") + b"\x00" * 5, id="config head truncated"
-        ),
-        pytest.param(
-            RecordType.CONFIG_APPLIED,
-            _str(b"") + struct.pack("<qI", 0, 1) + _str(b"a@1") + b"x",
-            id="config trailing bytes",
-        ),
     ],
 )
 def test_a_corrupted_record_stops_recovery(rtype: int, payload: bytes) -> None:

@@ -9,8 +9,8 @@ there.
 from gregoreo.facts.domain import DropReason
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     OperatorDropEntry,
     PhaseEntry,
     TransitionEntry,
@@ -30,8 +30,11 @@ class AuditScanner:
     Order (docs/adr/0031): SOURCE_LSN never goes down. At one LSN there is
     at most one fact, first, then only the decisions it caused, each
     after the one before in delivery order: several decisions of one
-    sample, a drop's closings, a config's closings and announcements. So a
-    repeated entry, a fact twice, or a decision without its cause is damage.
+    sample, a drop's closings, a definition's closing of the version before
+    it and its announcements. A
+    removal that stands first at its LSN is the fact itself, and decides
+    nothing more. So a repeated entry, a fact twice, or a decision without
+    its cause is damage.
 
     Public because the follower reads with it too (audit_follower.py): one
     definition of what a valid audit is, for the recovery that cuts and the
@@ -53,7 +56,7 @@ class AuditScanner:
 
         def _rank(entry: AuditEntry) -> tuple[object, ...]:
             """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
-            decisions in the store's delivery order: a removed check's closing, then
+            decisions in the store's delivery order: a check's closing, then
             per identity its series' phase entries (by series), then its alert's
             transitions (by group). Phase before transition because a series' edge
             is what moves its group's alert (FIRED fires it, RESOLVED resolves it),
@@ -85,7 +88,8 @@ class AuditScanner:
             if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
                 raise WALCorrupted(f"audit entries out of order at LSN {entry.lsn}")
             if entry.lsn != self._lsn:
-                self._fact = None if rank[0] else entry
+                alone = isinstance(entry, CheckRemovedEntry)
+                self._fact = entry if alone or not rank[0] else None
             self._lsn, self._rank = entry.lsn, rank
             if isinstance(entry, CheckRemovedEntry | PhaseEntry | TransitionEntry) and not _caused(
                 entry
@@ -106,7 +110,7 @@ class AuditScanner:
 
             The store audits a sample's decisions as the WAL records them (docs/adr/0049),
             where the decoder holds an alert change to the phase change before it, so a
-            transition without one is damage. A drop's or a config's transition is
+            transition without one is damage. A drop's or a definition's transition is
             derived and needs none."""
             if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
                 return True
@@ -123,8 +127,18 @@ class AuditScanner:
             """Whether the fact at a decision's LSN (None: none, a sample's) is what decided it."""
             fact = self._fact
             match decision:
-                case CheckRemovedEntry() | TransitionEntry(cause=Cause.CONFIG):
-                    return isinstance(fact, ConfigEntry)
+                case CheckRemovedEntry():
+                    if isinstance(fact, CheckDefinedEntry):
+                        defined = fact.defined
+                        return (
+                            decision.check == defined.check and decision.version != defined.version
+                        )
+                    return fact is decision
+                case TransitionEntry(cause=Cause.CHECK_DEFINED):
+                    return (
+                        isinstance(fact, CheckDefinedEntry)
+                        and f"{decision.check}@{decision.version}" == fact.defined.identity
+                    )
                 case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
                     return fact is None
                 case (

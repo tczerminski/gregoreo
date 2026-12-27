@@ -26,8 +26,8 @@ version, and G the group's labels (4 for the empty group).
   record already fixes) or nothing (the cause implied by the record, lost
   when the entry is read alone). u16: a unit is one sample's decisions, far
   below 64 KiB; a unit that would need more is refused at the write.
-- **The check by name and version**, not an index into the config in force:
-  about 30 bytes more per entry, but an entry decodes without the config
+- **The check by name and version**, not the LSN of its definition:
+  about 20 bytes more per entry, but an entry decodes without the definition
   before it, which a `.col` read entry by entry needs.
 - **SERIES_ID** although the sample one hop back holds it: 8 bytes, and it
   lets the record decoder check that the pair agrees, and an entry read
@@ -40,7 +40,7 @@ encodes back to the same bytes (one encoding per fact). Two levels:
 `decode` checks one entry alone (the transition table, the window, the
 alert pair, the strings, the group); `CanonicalOrder` checks each
 decision's place in its record. Only decisions a sample caused are entries:
-a config's announcements and a drop's closings are derived at their own
+a definition's announcements and a drop's closings are derived at their own
 record's LSN, never written here.
 
 The audit's entries for the same decisions (`PhaseEntry` and the

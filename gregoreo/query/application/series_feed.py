@@ -108,3 +108,8 @@ class LogFeed(Protocol):
     def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         """Segment `start`'s snapshot's newest sample time per series before it."""
         ...
+
+    def last_before(self, start: int, lsn: int, series_ids: Collection[int]) -> Mapping[int, int]:
+        """The time of the newest sample before record `lsn` of segment `start`, of each of
+        `series_ids` that has one: in the segment, else before it (its snapshot's)."""
+        ...

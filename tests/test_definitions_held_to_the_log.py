@@ -1,4 +1,4 @@
-"""A snapshot's config and definitions are what the log before it says (docs/adr/0085).
+"""A snapshot's definitions are what the log before it says (docs/adr/0085, docs/adr/0086).
 
 The bytes of a snapshot can be sound and wrong: written by a store with a fault, their CRC and
 the chain are right. Once retention has deleted the segments before it, such a snapshot is what
@@ -16,20 +16,18 @@ from typing import NamedTuple
 
 import pytest
 
-from gregoreo.facts.domain import Recorded
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain import DeliveryRestored, Recorded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
-from tests.check_facts import AT, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
-from tests.definition_lies import LIES
+from tests.check_facts import AT, CPU_80, CPU_90, UP
+from tests.definition_lies import ESCAPED_NAME, LIES
 from tests.definitions_in_force import (
+    Definitions,
     Fact,
+    Gone,
     InForce,
-    Said,
     append_fact,
-    config_of,
     snapshot_at,
     state_of,
 )
@@ -37,21 +35,21 @@ from tests.log_tools import compact, delete_first, recovered, refused_as_found, 
 from tests.medium_tools import files
 from tests.stores import copied
 
-type Lie = Callable[[Said], Said | None]
+type Lie = Callable[[Definitions], Definitions | None]
 
 
 class Written(NamedTuple):
     medium: MemoryMedium
     starts: list[int]  # five: four closed segments, the last two read by a start, and the active
-    truth: Said
+    truth: Definitions
 
 
-# Two definitions, and a config in every closed segment. Nothing in the active one.
+# Two definitions, then a segment each of facts that are no check's. Nothing in the active one.
 FACTS: list[list[Fact]] = [
-    [(UP, AT), (CPU_90, AT + 1), config_of(CPU_90, UP)],
-    [config_of(CPU_90, UP, at=AT + 2)],
-    [config_of(CPU_90, UP, at=AT + 3)],
-    [config_of(CPU_90, UP, at=AT + 4)],
+    [(UP, AT), (CPU_90, AT + 1)],
+    [DeliveryRestored(AT + 2)],
+    [DeliveryRestored(AT + 3)],
+    [DeliveryRestored(AT + 4)],
 ]
 
 
@@ -63,10 +61,8 @@ def _write(lie: Lie, lied: Collection[int]) -> Written:
     live = InForce()
     for number, facts in enumerate(FACTS, 1):
         for fact in facts:
-            for entry in append_fact(log, fact):
-                live.met(entry)
-        live.rolled()
-        said: Said | None = lie(live.said()) if number in lied else live.said()
+            append_fact(log, live, fact)
+        said: Definitions | None = lie(live.said()) if number in lied else live.said()
         assert said is not None
         assert log.roll(partial(snapshot_at, said=said))
     starts = [s.start for s in log.segments()]
@@ -76,7 +72,7 @@ def _write(lie: Lie, lied: Collection[int]) -> Written:
 
 def _names(start: int) -> str:
     """The refusal: the segment whose snapshot it is, and which part of it."""
-    return rf"(config|definitions).* in segment {start}'s snapshot disagrees? with the log"
+    return rf"definitions in segment {start}'s snapshot disagrees? with the log"
 
 
 def test_the_log_without_a_lie_is_read() -> None:
@@ -90,52 +86,44 @@ def test_the_log_without_a_lie_is_read() -> None:
     assert files(m) == before
 
 
-def _up_moved(said: Said) -> Said | None:
-    config, definitions = said
-    entry = definitions[UP_IDENTITY]
-    return config, definitions | {UP_IDENTITY: Recorded(entry.lsn - 1, entry.event)}
+def _up_moved(said: Definitions) -> Definitions | None:
+    entry = said["up"]
+    return said | {"up": Recorded(entry.lsn - 1, entry.event)}
 
 
-# The first identity, in their order, of which the snapshot and the log say something else.
+# The first name, in their order, of which the snapshot and the log say something else.
 DIFFERS: dict[str, tuple[Lie, str]] = {
-    name: (LIES[name], CPU_90_IDENTITY)
-    for name in (
-        "one definition missing",
-        "none at all",
-        "an LSN one byte lower",
-        "an LSN one byte higher",
-        "the LSNs of two exchanged",
-        "another time",
-    )
-} | {"the second one, an LSN one byte lower": (_up_moved, UP_IDENTITY)}
+    name: (lie, ESCAPED_NAME if name == "a definition the log never had" else "cpu_high")
+    for name, lie in LIES.items()
+} | {"the second one, an LSN one byte lower": (_up_moved, "up")}
 
 
-@pytest.mark.parametrize(("lie", "identity"), DIFFERS.values(), ids=DIFFERS.keys())
-def test_the_refusal_names_the_identity_that_differs(lie: Lie, identity: str) -> None:
-    """And no other. A lie that changes the config too is refused before, for its config."""
+@pytest.mark.parametrize(("lie", "name"), DIFFERS.values(), ids=DIFFERS.keys())
+def test_the_refusal_names_the_check_that_differs(lie: Lie, name: str) -> None:
+    """And no other."""
     m, starts, truth = _write(lie, (4,))
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
         verify_log(m, None)
     said = str(refusal.value)
-    assert [one for one in truth[1] if one in said] == [identity]
+    assert [one for one in (*truth, ESCAPED_NAME) if repr(one) in said] == [name]
 
 
 @pytest.mark.parametrize(
-    ("lie", "identity", "by"),
+    ("lie", "name", "by"),
     [
-        (LIES["an LSN one byte lower"], CPU_90_IDENTITY, -1),
-        (LIES["an LSN one byte higher"], CPU_90_IDENTITY, 1),
-        (_up_moved, UP_IDENTITY, -1),
-        (LIES["one definition missing"], CPU_90_IDENTITY, None),
+        (LIES["an LSN one byte lower"], "cpu_high", -1),
+        (LIES["an LSN one byte higher"], "cpu_high", 1),
+        (_up_moved, "up", -1),
+        (LIES["one definition missing"], "cpu_high", None),
     ],
     ids=["lower", "higher", "the second one", "missing"],
 )
 def test_the_refusal_tells_which_lsn_is_in_the_snapshot_and_which_in_the_log(
-    lie: Lie, identity: str, by: int | None
+    lie: Lie, name: str, by: int | None
 ) -> None:
     # Told the other way round, it sends an operator to the side that is right.
     m, starts, truth = _write(lie, (4,))
-    lsn = truth[1][identity].lsn
+    lsn = truth[name].lsn
     lied = "none" if by is None else lsn + by
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
         verify_log(m, None)
@@ -157,24 +145,12 @@ def test_a_start_finds_a_lie_in_the_newest_snapshot(lie: str) -> None:
     refused_as_found(m, _names(starts[4]))
 
 
-# The next config drops the definition, and takes the place of the config.
-UNSEEN_BY_THE_NEXT = {
-    "a definition the log never had, listed",
-    "a config of another time",
-}
-
-
 @pytest.mark.parametrize("lie", LIES)
 def test_a_start_begins_with_the_snapshot_of_its_first_segment(lie: str) -> None:
     """It is folded from, so a lie in it is found where the next snapshot contradicts it, and
-    named there. What the facts between put right is unseen, and what the start finds in force
-    is the truth."""
-    m, starts, truth = _write(LIES[lie], (3,))
-    if lie in UNSEEN_BY_THE_NEXT:
-        recovered(copied(m)).close()
-        assert state_of(m) == truth
-    else:
-        refused_as_found(m, _names(starts[4]))
+    named there."""
+    m, starts, _ = _write(LIES[lie], (3,))
+    refused_as_found(m, _names(starts[4]))
 
 
 @pytest.mark.parametrize("number", [1, 2])
@@ -199,11 +175,9 @@ def test_a_lie_is_found_in_a_compacted_segment(lie: str) -> None:
 
 # --- what nothing contradicts -------------------------------------------------------------
 
-# Told again in each later snapshot, and by no config between: a store that goes on with it.
-KEPT = ["one definition missing", "an LSN one byte lower", "another time"]
 
-
-@pytest.mark.parametrize("lie", KEPT)
+# Told again in each later snapshot, by a store that goes on with it.
+@pytest.mark.parametrize("lie", LIES)
 def test_the_oldest_retained_snapshot_is_taken_at_its_word(lie: str) -> None:
     """`verify` finds the lie while the segment before it is there. Once retention has deleted
     that one, the lie is the first thing the log says."""
@@ -218,7 +192,7 @@ def test_the_oldest_retained_snapshot_is_taken_at_its_word(lie: str) -> None:
     assert state_of(m, full_read=True) == state_of(m) == LIES[lie](truth) != truth
 
 
-@pytest.mark.parametrize("lie", KEPT)
+@pytest.mark.parametrize("lie", LIES)
 def test_a_start_takes_its_own_first_snapshot_at_its_word(lie: str) -> None:
     m, starts, truth = _write(LIES[lie], (3, 4))
     recovered(copied(m)).close()
@@ -227,115 +201,48 @@ def test_a_start_takes_its_own_first_snapshot_at_its_word(lie: str) -> None:
     refused_as_found(m, _names(starts[3]), full_read=True)
 
 
-# --- a definition that waits for its config over a roll ------------------------------------
+# --- a snapshot that is a fact behind, or ahead ---------------------------------------------
 
 
-type Records = dict[str, list[Recorded[CheckDefined]]]
-
-
-def _facts(*facts: Fact | None) -> tuple[MemoryMedium, LogWriter, InForce, Records]:
-    """A log of these facts, None for a roll; what is in force, and the records that define
-    each identity."""
+@pytest.mark.parametrize(
+    "last",
+    [(CPU_90, AT + 1), (CPU_80, AT + 1), Gone("up", AT + 1)],
+    ids=["defined", "redefined", "removed"],
+)
+def test_a_snapshot_that_missed_the_last_fact_before_it_is_refused(last: Fact) -> None:
+    """The nearest wrong snapshot: true one record ago, or of a roll that forgot a fact."""
     m = MemoryMedium()
     log = recovered(m, 1)
     live = InForce()
-    records: Records = {}
-    for fact in facts:
-        if fact is None:
-            assert log.roll(live.snapshot)
-            continue
-        for entry in append_fact(log, fact):
-            live.met(entry)
-            if isinstance(fact, tuple):
-                records.setdefault(entry.event.identity, []).append(entry)
-    return m, log, live, records
-
-
-WAITS: list[Fact | None] = [(UP, AT), config_of(UP), (CPU_90, AT + 1), None]
-"""`CPU_90` is defined, and a roll comes before the config that lists it."""
-LISTED = config_of(CPU_90, UP, at=AT + 2)
-
-
-def test_a_definition_no_config_lists_at_a_roll_is_forgotten() -> None:
-    m, log, live, _ = _facts(*WAITS, LISTED)
-    _, definitions = live.said()
-    assert list(definitions) == [UP_IDENTITY]
-    assert log.roll(live.snapshot)
-    log.close()
-    assert state_of(m) == state_of(m, full_read=True) == live.said()
-    verify_log(m, None)
-
-    # Kept over the roll, it is a definition that the snapshot between lacks.
-    m, log, live, records = _facts(*WAITS, LISTED)
-    config, definitions = live.said()
-    [waited] = records[CPU_90_IDENTITY]
-    kept = {CPU_90_IDENTITY: waited, **definitions}
-    assert log.roll(partial(snapshot_at, said=(config, kept)))
+    append_fact(log, live, (UP, AT))
+    if last == (CPU_80, AT + 1):
+        append_fact(log, live, (CPU_90, AT))
+    behind = live.said()
+    append_fact(log, live, last)
+    sound = copied(m)
+    assert log.roll(partial(snapshot_at, said=behind))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
-    refused_as_found(m, _names(active), full_read=True)
     refused_as_found(m, _names(active))
-
-
-@pytest.mark.parametrize("lie", [None, "one definition missing", "a config of another time"])
-def test_the_config_of_the_first_snapshot_counts_where_none_comes_after(lie: str | None) -> None:
-    """The newest closed segment holds a definition that waits, and no config: what a start
-    reads says what is listed in that segment's snapshot alone."""
-    m, log, live, _ = _facts((UP, AT), config_of(UP), None, (CPU_90, AT + 1))
-    live.rolled()
-    said = live.said() if lie is None else LIES[lie](live.said())
-    assert said is not None
-    assert log.roll(partial(snapshot_at, said=said))
-    active = log.segments()[-1].start
-    log.close()
-    if lie is None:
-        recovered(copied(m)).close()
-        verify_log(m, None)
-        assert state_of(m) == state_of(m, full_read=True) == said
-        assert list(said[1]) == [UP_IDENTITY]
-    else:
-        refused_as_found(m, _names(active))
-        verify_refuses(m, _names(active))
-
-
-def test_a_definition_written_again_after_the_roll_is_the_one_in_force() -> None:
-    again: Fact = (CPU_90, AT + 3)
-    for which in (0, 1):
-        m, log, live, records = _facts(*WAITS, again, LISTED)
-        config, definitions = live.said()
-        assert definitions[CPU_90_IDENTITY] == records[CPU_90_IDENTITY][1]
-        said = config, definitions | {CPU_90_IDENTITY: records[CPU_90_IDENTITY][which]}
-        assert log.roll(partial(snapshot_at, said=said))
-        active = log.segments()[-1].start
-        log.close()
-        if which == 1:
-            verify_log(m, None)
-            assert state_of(m) == state_of(m, full_read=True) == said
-        else:
-            verify_refuses(m, _names(active))
-            refused_as_found(m, _names(active))
-
-
-def test_a_definition_waits_for_its_config_while_there_is_no_roll() -> None:
-    """Whatever comes between, a config too, as long as it lists the check."""
-    between: list[Fact | None] = [(UP, AT), config_of(UP), None, (CPU_90, AT + 1), LISTED]
-    m, log, live, records = _facts(*between, None)
-    log.close()
-    _, definitions = live.said()
-    assert set(definitions) == {UP_IDENTITY, CPU_90_IDENTITY}
-    assert definitions == {i: record for i, [record] in records.items()}
-    verify_log(m, None)
-    assert state_of(m) == state_of(m, full_read=True) == live.said()
-
-
-def test_a_config_that_leaves_a_waiting_definition_out_forgets_it() -> None:
-    m, log, live, _ = _facts(
-        (UP, AT), (CPU_90, AT + 1), config_of(UP), config_of(CPU_90, UP, at=AT + 2)
-    )
-    config, definitions = live.said()
-    assert list(definitions) == [UP_IDENTITY]
+    # And one that has it is taken, wherever the log rolls.
+    log = recovered(sound, 1)
     assert log.roll(live.snapshot)
     log.close()
-    verify_log(m, None)
-    assert state_of(m) == state_of(m, full_read=True) == (config, definitions)
+    verify_log(sound, None)
+    assert state_of(sound) == state_of(sound, full_read=True) == live.said()
+
+
+def test_a_snapshot_that_keeps_a_removed_check_is_refused_wherever_the_log_rolled() -> None:
+    m = MemoryMedium()
+    log = recovered(m, 1)
+    live = InForce()
+    append_fact(log, live, (UP, AT))
+    assert log.roll(live.snapshot)
+    before = live.said()
+    append_fact(log, live, Gone("up", AT + 1))
+    assert log.roll(partial(snapshot_at, said=before))
+    active = log.segments()[-1].start
+    log.close()
+    verify_refuses(m, _names(active))
+    refused_as_found(m, _names(active))

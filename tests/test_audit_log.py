@@ -16,7 +16,6 @@ import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -39,7 +38,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -60,12 +58,13 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.base import STATE_CODE
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, canonical
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.events import RetentionForced
 from gregoreo.facts.domain.scraping import ScrapersConfig
@@ -97,7 +96,8 @@ from tests import audit_entries as ae
 from tests import restart_tools
 from tests.audit_entries import delivered, delivery
 from tests.check_defined_bytes import entry_of, payload_of
-from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED
+from tests.check_facts import AT, OTHER_SEMANTICS, UP, UP_DEFINED, UP_REMOVED_ENTRY
+from tests.definitions_kept import Kept
 from tests.delivering import report_all
 from tests.drawn_definitions import up_with
 from tests.faults import for_each_failure
@@ -135,6 +135,7 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     from gregoreo.facts.domain.checks.definition import CheckDefined
 
     monkeypatch.setattr(events, "CheckDefined", CheckDefined, raising=False)
+    monkeypatch.setattr(events, "CheckRemoved", CheckRemoved, raising=False)
     # A check's decisions are domain events too, recorded in their sample's
     # WAL record (docs/adr/0049): named here so that leaving them out of the
     # union, or out of AUDITED, fails. Put in scope as Delivered is, in case
@@ -145,9 +146,9 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch: pytest.MonkeyPa
     assert {SeriesPhaseChanged, AlertChanged} <= union
     assert {SeriesPhaseChanged, AlertChanged} <= set(AUDITED)
     assert not {SeriesPhaseChanged, AlertChanged} & DATA_EVENTS
-    assert CheckDefined in union
-    assert CheckDefined in AUDITED
-    members = union | {AlertTransition, CheckRemoved}
+    assert {CheckDefined, CheckRemoved} <= union
+    assert {CheckDefined, CheckRemoved} <= set(AUDITED)
+    members = union | {AlertTransition, CheckClosing}
     assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
     assert not set(AUDITED) & DATA_EVENTS
@@ -249,42 +250,44 @@ def test_a_ttl_drop_closing_names_its_series() -> None:
     ]
 
 
-def test_config_check_removed_retention_forced_and_delivered_are_audited() -> None:
+def test_check_defined_check_removed_retention_forced_and_delivered_are_audited() -> None:
     m, clock, receiver = MemoryMedium(), Clock(1_000), restart_tools.Receiver()
     with store_on(m, clock, [_hot()], receiver, segment_size=32) as s:
         s.append(host("a"), 1_000, 99.0)
-        [first_config] = _of(s, ConfigEntry)
+        [first] = _of(s, CheckDefinedEntry)
         delivered = _of(s, DeliveredEntry)
-    assert first_config.config == ConfigApplied("", ("hot@" + _hot().version,), 1_000)
+    assert first.defined == CheckDefined.of(canonical(_hot()), 1_000)
     assert [d.delivered.deliveries[0].state for d in delivered if d.delivered.deliveries] == [
         FIRING
     ]
     limit = Retention(ttl_ms=10**9, max_disk_bytes=1)
+    clock.now = 2_000
     with store_on(m.crash(), clock, [], receiver, segment_size=32, retention=limit) as s:
         s.append(host("a"), 1_001, 1.0)  # rolls: over the limit, a segment is forced out
         removed = _of(s, CheckRemovedEntry)
-        configs = _of(s, ConfigEntry)
+        definitions = _of(s, CheckDefinedEntry)
         forced = _of(s, RetentionEntry)
-    assert [(r.check, r.version) for r in removed] == [("hot", _hot().version)]
-    assert removed[0].lsn == configs[1].lsn
-    assert configs[1].config.identities == ()
+    # The removal is one entry, the fact's: it is not told a second time as its own closing.
+    assert [(r.check, r.version, r.at) for r in removed] == [("hot", _hot().version, 2_000)]
+    assert removed[0].lsn > first.lsn
+    assert definitions == [first]
     # Every deletion audited: the limit of one byte forces out every closed
-    # segment but the newest. (A restart rolls nothing, so its config and
-    # closings wait in the active segment for the append's roll: no segment
-    # of them alone, with no sample, for the TTL to take first.)
+    # segment but the newest. (A restart rolls nothing, so its
+    # removal waits in the active segment for the append's roll: no segment
+    # of it alone, with no sample, for the TTL to take first.)
     assert [f.forced.reason for f in forced] == ["max_disk_bytes"] * 2
 
 
-def test_a_config_announcement_is_audited_without_a_sample() -> None:
+def test_a_definition_s_announcement_is_audited_without_a_sample() -> None:
     m, clock = MemoryMedium(), Clock(1_000)
     with store_on(m, clock) as s:
         s.append(host("a"), 1, 99.0)
     with store_on(m.crash(), clock, [_hot()]) as s:
-        [config] = _of(s, ConfigEntry)
+        [definition] = _of(s, CheckDefinedEntry)
         [announced] = _of(s, TransitionEntry)
-    assert announced.lsn == config.lsn
+    assert announced.lsn == definition.lsn
     assert (announced.cause, announced.to_state, announced.sample, announced.drop) == (
-        Cause.CONFIG,
+        Cause.CHECK_DEFINED,
         FIRING,
         None,
         None,
@@ -388,22 +391,10 @@ def _uncrashed() -> list[Any]:
 
 
 def _config_in_force(m: MemoryMedium) -> Callable[[], list[Check]]:
-    """The checks the log's last ConfigApplied names, so a restart writes none."""
-    log = LogWriter(m, 200)
-    try:
-        # The snapshot's, unless one follows it: retention may have deleted
-        # the segment of the last ConfigApplied.
-        snapshot, events = log.recover()
-        applied = [c for c in (snapshot.config,) if c is not None]
-        applied += [r.event for r in events if isinstance(r.event, ConfigApplied)]
-    finally:
-        log.close()
-    identities = applied[-1].identities if applied else ()
-    makers: list[Callable[[], list[Check]]] = [*_CONFIGS.values(), list]
-    for make in makers:
-        if tuple(sorted(c.identity for c in make())) == identities:
-            return make
-    raise AssertionError(f"no config for {identities}")
+    """The checks in force at the log's end, so a restart writes no fact of any. Each fact is
+    a record of its own, so a crash leaves any of them without the next."""
+    held = {entry.event.identity for entry in Kept.of(m).in_force.values()}
+    return lambda: [c for c in _CONFIGS["both"]() if c.identity in held]
 
 
 def _wal_end(m: MemoryMedium) -> int:
@@ -421,7 +412,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
     assert {type(e) for e in every} >= {
         TransitionEntry,
         CheckRemovedEntry,
-        ConfigEntry,
+        CheckDefinedEntry,
         OperatorDropEntry,
         TTLDropEntry,
         DeliveredEntry,
@@ -592,11 +583,11 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     assert isinstance(closing, TransitionEntry)
     assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
-    # The header, the definition's write, the config's, the trigger's, its report's
+    # The header, the definition's write, the trigger's, its report's
     # (the receiver is down: DeliveryFailed), then the drop's write: the
     # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
     # alert's closing, each with the note, in four records.
-    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 1 + 4
+    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
 
 
 def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
@@ -647,7 +638,7 @@ def test_records_of_one_write_are_cut_at_the_chunk_size() -> None:
         None,
         DropCause(DropReason.OPERATOR, "x" * 0xFFFF, Labels(())),
     )
-    entries: list[AuditEntry] = [CheckRemovedEntry(5, "c", "v"), closing]
+    entries: list[AuditEntry] = [CheckRemovedEntry(5, "c", "v", 1), closing]
     stream = encode_write(entries)
     records = write_records(entries)
     assert [len(r) for r in records[:-1]] == [MAX_PAYLOAD_SIZE] * (len(records) - 1)
@@ -805,7 +796,7 @@ def test_a_record_of_another_type_in_the_audit_is_refused() -> None:
 
 def test_source_lsns_going_back_are_refused() -> None:
     m = _audited_medium()
-    entry = CheckRemovedEntry(1, "hot", "v")
+    entry = CheckRemovedEntry(1, "hot", "v", 1)
     _append_audit(m, *write_records([entry]))
     restart_tools.refuses(m, "out of order", checks=[_hot()])
 
@@ -834,10 +825,9 @@ def test_a_repeated_decision_is_refused() -> None:
 @pytest.mark.parametrize(
     "decision",
     [
-        CheckRemovedEntry(0, "hot", "v"),  # a closing of a removed check, no config
         TransitionEntry(
-            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CONFIG, None, None
-        ),  # an announcement, no config
+            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
+        ),  # an announcement, no definition
         TransitionEntry(
             0,
             "hot",
@@ -852,12 +842,30 @@ def test_a_repeated_decision_is_refused() -> None:
         ),  # a drop's closing, no drop
     ],
 )
-def test_a_decision_without_the_fact_that_caused_it_is_refused(
-    decision: CheckRemovedEntry | TransitionEntry,
-) -> None:
+def test_a_decision_without_the_fact_that_caused_it_is_refused(decision: TransitionEntry) -> None:
+    # A removal alone at its LSN is no such decision: it is the fact itself
+    # (tests/test_audit_contradicts.py).
     m = _audited_medium()
     end = _wal_end_of_snap(m)
     _append_audit(m, *write_records([dataclasses.replace(decision, lsn=end - 1)]))
+    restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        RetentionEntry(0, _forced()),
+        OperatorDropEntry(0, 1, "a note", (Labels(()),)),
+    ],
+)
+def test_a_removal_after_a_fact_that_removes_no_check_is_refused(
+    fact: RetentionEntry | OperatorDropEntry,
+) -> None:
+    # One LSN is one fact: a removal beside another is a decision, and neither of these makes it.
+    m = _audited_medium()
+    lsn = _wal_end_of_snap(m) - 1
+    removal = CheckRemovedEntry(lsn, "hot", "v", 1)
+    _append_audit(m, *write_records([dataclasses.replace(fact, lsn=lsn), removal]))
     restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
 
 
@@ -1130,6 +1138,13 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
         encode_entry(Audited(5, drop))
 
 
+def test_a_check_s_closing_handed_over_without_its_definition_s_time_is_not_encoded() -> None:
+    with pytest.raises(
+        ValueError, match=r"^a check's closing at LSN 5 without its definition's time$"
+    ):
+        encode_entry(Audited(5, CheckClosing("c", "v", 5)))
+
+
 def test_a_delivery_report_reads_as_it_was_written() -> None:
     told = delivered(9, delivery(3), delivery(4, group=None, state=OK), delivery(5, to=()))
     [record] = write_records([told])
@@ -1154,6 +1169,14 @@ def _closing_body() -> bytearray:
     return bytearray(encode_body(entry))
 
 
+def test_the_cause_of_a_transition_is_one_byte_of_its_own() -> None:
+    announced = TransitionEntry(
+        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
+    )
+    assert encode_body(announced)[12] == 1
+    assert _closing_body()[12] == 2
+
+
 def _patched(at: int, value: int) -> bytes:
     body = _closing_body()
     body[at] = value
@@ -1168,7 +1191,11 @@ def _patched(at: int, value: int) -> bytes:
         (AuditKind.TRANSITION, _patched(21, 9), "unknown drop reason"),
         (AuditKind.TRANSITION, _patched(11, STATE_CODE[FIRING]), "not as we write them"),
         (AuditKind.TRANSITION, bytes(_closing_body()[:15]), "truncated audit entry"),
-        (AuditKind.CHECK_REMOVED, encode_body(CheckRemovedEntry(0, "c", "v")) + b"x", "trailing"),
+        (
+            AuditKind.CHECK_REMOVED,
+            encode_body(CheckRemovedEntry(0, "c", "v", 1)) + b"x",
+            "trailing",
+        ),
         (AuditKind.SERIES_DROPPED_TTL, bytes(28), "not as we write them"),
         (AuditKind.SERIES_DROPPED_TTL, bytes(27), "bad TTL drop"),
         (99, b"x", "unknown audit kind"),
@@ -1180,7 +1207,9 @@ def test_a_damaged_entry_body_is_corruption(kind: int, body: bytes, match: str) 
 
 
 def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
-    entry = TransitionEntry(0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CONFIG, None, None)
+    entry = TransitionEntry(
+        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CHECK_DEFINED, None, None
+    )
     with pytest.raises(ValueError, match="can't be encoded"):
         encode_body(entry)
     with pytest.raises(ValueError, match="wrong size"):
@@ -1194,7 +1223,7 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
             FIRING,
             OK,
             1,
-            Cause.CONFIG,
+            Cause.CHECK_DEFINED,
             None,
             DropCause(DropReason.TTL, "", Labels(())),
         )
@@ -1322,7 +1351,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
 
     # Written by the store: the change at its own LSN, before the sample it
     # let in and what that sample decided; what the start wrote before it (the
-    # scrapers' config, the check's definition, the config); what was then reported last. Nothing else is needed to
+    # scrapers' config, the check's definition); what was then reported last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
     store = store_on(MemoryMedium(), Clock(1_000), [_hot()], scrapers=ScrapersConfig())
@@ -1335,7 +1364,6 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     assert [type(e) for e in entries] == [
         ScrapersConfigEntry,
         CheckDefinedEntry,
-        ConfigEntry,
         ScrapingLeaderEntry,
         PhaseEntry,
         TransitionEntry,
@@ -1344,7 +1372,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     assert entries[0] == ScrapersConfigEntry(
         entries[0].lsn, ScrapersConfigApplied(ScrapersConfig(), 1_000)
     )
-    change = entries[3]
+    change = entries[2]
     # The sample that caused it: the stored labels (the cluster kept, the
     # replica label removed, ADR 0035) and its value.
     assert change == ScrapingLeaderEntry(
@@ -1352,7 +1380,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
         ScrapingLeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
-    assert change.lsn < entries[4].lsn == entries[5].lsn == lsn
+    assert change.lsn < entries[3].lsn == entries[4].lsn == lsn
 
 
 # --- Problems as facts: quarantine, failing and restored delivery ---------------
@@ -1680,8 +1708,8 @@ def test_a_phase_entry_refuses_what_no_check_decides() -> None:
         ("OK -> RESOLVING caused by SAMPLE", dict(from_phase=_P_OK, to_phase=_RESOLVING)),
         # staying in FIRING is no fact
         ("FIRING -> FIRING caused by SAMPLE", dict(from_phase=_P_FIRING, to_phase=_P_FIRING)),
-        # a config moves no series
-        ("PENDING -> FIRING caused by CONFIG", dict(cause=Cause.CONFIG, sample=None)),
+        # a definition moves no series
+        ("PENDING -> FIRING caused by CHECK_DEFINED", dict(cause=Cause.CHECK_DEFINED, sample=None)),
         # a sample's edge always has its window
         ("FIRED out of PENDING has the wrong window", dict(window=None)),
         # opened: one sample
@@ -1828,14 +1856,14 @@ OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
 
 
 def _sampled_phase(lsn: int, frm: SeriesPhase, to: SeriesPhase, value: float) -> PhaseEntry:
-    """A sample's edge of series WEB of cpu@v1 at `lsn`, time `lsn * 10`; the
+    """A sample's edge of series WEB of `cpu` at `lsn`, time `lsn * 10`; the
     window the table asks for: opened, or no wait (that sample alone)."""
     from gregoreo.facts.domain.audit import PhaseEntry
 
     t = lsn * 10
     sample = DecidingSample(ae.WEB, value)
     return PhaseEntry(
-        lsn, "cpu", "v1", ae.WEB, frm, to, t, Window(t, 1), Cause.SAMPLE, sample, None
+        lsn, "cpu", ae.V1, ae.WEB, frm, to, t, Window(t, 1), Cause.SAMPLE, sample, None
     )
 
 
@@ -1874,8 +1902,8 @@ def _orders() -> dict[str, tuple[Any, ...]]:
             "out of order",
         ),
         "a sample's phase entry after a fact at its LSN": (
-            [ae.config(499, "cpu@v1"), ae.phase(500)],
-            [ae.config(500, "cpu@v1"), ae.phase(500)],
+            [ae.running(499), ae.phase(500)],
+            [ae.running(500), ae.phase(500)],
             "without the record that caused it",
         ),
         "a drop's closing without its drop": (
@@ -1981,16 +2009,75 @@ def test_a_definition_is_audited_with_its_bytes() -> None:
     assert decode_body(14, UP_DEFINED, 4096) == entry
 
 
-def test_an_audit_of_format_2_is_refused_by_its_number() -> None:
-    # Nobody reads a 2 as a 3 that happens to hold no definition: refused, as found.
+def test_a_removal_is_audited_with_its_time() -> None:
+
+    # The entry a config's closing has, whose time is that config's. The cause is not in it.
+    fact = CheckRemoved("up", "e1b2d5cd41b197ca", AT)
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == CheckRemovedEntry(4096, "up", "e1b2d5cd41b197ca", AT)
+    assert encode_body(entry) == UP_REMOVED_ENTRY
+    assert write_records([entry]) == [b"\0" + entry_of(4096, UP_REMOVED_ENTRY, 1)]
+    assert decode_body(1, UP_REMOVED_ENTRY, 4096) == entry
+
+
+def test_a_closing_derived_again_at_a_later_start_keeps_its_config_s_time() -> None:
+    # A crash after the config was durable and before its audit write. The next start writes
+    # the entries again, and its own clock has nothing to do with when the check went.
+    m, clock = MemoryMedium(), Clock(1_000)
+    with store_on(m, clock, [_hot()]):
+        pass
+    m = m.crash()
+    whole = m.content(AUDIT)
+    clock.now = 2_000
+    with store_on(m, clock, []) as s:
+        written = _of(s, CheckRemovedEntry)
+    assert [(entry.check, entry.at) for entry in written] == [("hot", 2_000)]
+    m = m.crash()
+    m.replace(AUDIT, whole)
+    clock.now = 3_000
+    with store_on(m, clock, []) as s:
+        assert _of(s, CheckRemovedEntry) == written
+
+
+def test_two_closings_derived_in_one_start_have_each_the_time_of_its_own_config() -> None:
+    m, clock = MemoryMedium(), Clock(1_000)
+    a, b = Check("a", CPU, 50.0), Check("b", CPU, 50.0)
+    with store_on(m, clock, [a, b]):
+        pass
+    m = m.crash()
+    before = _audit_records(m)
+    for clock.now, checks in ((2_000, [Check("b", CPU, 50.0)]), (3_000, [])):
+        with store_on(m, clock, checks):
+            pass
+        m = m.crash()
+    live = _audit_records(m)
+    assert live[: len(before)] == before
+    # Neither removal is in the audit now, so one start derives both.
+    m.replace(AUDIT, before)
+    clock.now = 9_000
+    with store_on(m, clock, []) as s:
+        closed = [(entry.check, entry.at) for entry in _of(s, CheckRemovedEntry)]
+        assert closed == [("a", 2_000), ("b", 3_000)]
+    # The entries byte for byte. Their framing differs: live each start wrote a record of
+    # its own (its flag, then its entries), and this one writes all of them in one.
+    late = _audit_records(m.crash())
+    assert [len(records) - len(before) for records in (live, late)] == [2, 1]
+    assert b"".join(payload[1:] for _, _, payload in late[len(before) :]) == b"".join(
+        payload[1:] for _, _, payload in live[len(before) :]
+    )
+
+
+@pytest.mark.parametrize("version", [2, 3, 4, 6])
+def test_an_audit_of_another_format_is_refused_by_its_number(version: int) -> None:
+    # Nobody reads a 4 as a 5 that happens to hold no config: refused, as found.
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, [_hot()]) as s:
         s.append(host("a"), 1, 99.0)
     m = m.crash()
     entries = m.content(AUDIT)
-    entries[0] = (0, RecordType.AUDIT_HEADER, b"\x02" + restart_tools.LOG_A)
+    entries[0] = (0, RecordType.AUDIT_HEADER, bytes([version]) + restart_tools.LOG_A)
     m.replace(AUDIT, entries)
-    restart_tools.refuses(m, "unknown audit format version 2$", checks=[_hot()])
+    restart_tools.refuses(m, f"unknown audit format version {version}$", checks=[_hot()])
 
 
 def _log_with_definitions() -> tuple[MemoryMedium, list[Recorded[DomainEvent]]]:

@@ -19,11 +19,20 @@ from dataclasses import dataclass
 from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
+    CheckDefined,
+    CheckQuarantined,
+    CheckRemoved,
+    Delivered,
+    DeliveryFailed,
+    DeliveryRestored,
     Labels,
     Observer,
     Projection,
     Recorded,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
+    SegmentCompacted,
     SeriesDefined,
     SeriesId,
 )
@@ -31,7 +40,7 @@ from gregoreo.facts.domain.audit import Audited, DecidingSample
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     DecidingProjection,
     Notification,
 )
@@ -199,6 +208,32 @@ def is_observer(projection: Projection) -> TypeIs[Observer]:
     return getattr(projection, "observes", None) is not None
 
 
+def withheld(event: DomainEvent, projection: Projection) -> bool:
+    """Whether a warm-up passes a fact by, as the live dispatch never told the projection
+    of it: the facts of delivery and of the scrapers go to no Observer, and those about the
+    store itself (a problem, a compacted segment), a check's recorded decisions, and its
+    definition and removal go to neither an Observer nor a check.
+
+    Both are asked: a DecidingProjection need not declare `observes`, and the live dispatch
+    tells such a check none of the latter either."""
+    match event:
+        case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied():
+            return is_observer(projection)
+        case (
+            CheckQuarantined()
+            | DeliveryFailed()
+            | DeliveryRestored()
+            | SegmentCompacted()
+            | SeriesPhaseChanged()
+            | AlertChanged()
+            | CheckDefined()
+            | CheckRemoved()
+        ):
+            return is_observer(projection) or isinstance(projection, DecidingProjection)
+        case _:
+            return False
+
+
 @dataclass(frozen=True)
 class Mismatch:
     """A recorded decision and the one `apply` decided again for `sample`, of
@@ -363,21 +398,18 @@ def inert(decision: Decision, quarantined: Iterable[Stopped], *, cause: int | No
     )
 
 
-def compared(
-    identity: str, lsn: int, applied: Collection[str], left_out: Mapping[str, int]
-) -> bool:
+def compared(identity: str, lsn: int, applied: Collection[str], ended: Mapping[str, int]) -> bool:
     """Whether what a check decides at `lsn` is held to the record (docs/adr/0049):
     its identity applied, and its history continuous with the one that
-    recorded it, which is past the last ConfigApplied leaving it out
-    (`left_out`, by identity)."""
-    # Applied alone is not enough. Re-added by a ConfigApplied, or with a
-    # quarantine a ConfigApplied closed, a check warms up over the hot
-    # tail and decides where the record holds nothing of it (or what a
-    # check whose state was never this one recorded), so it is held to
-    # the record only from that ConfigApplied on. Live, every check is
+    recorded it, which is past the last fact that ended it: its removal, or
+    another definition of its name (`ended`, by identity)."""
+    # Applied alone is not enough. Defined again after its end, a check warms
+    # up over the hot tail and decides where the record holds nothing of it
+    # (or what a check whose state was never this one recorded), so it is
+    # held to the record only from that end on. Live, every check is
     # past it. Options were comparing every applied identity (a check
     # coming back would be refused at the next start) or this.
-    return identity in applied and lsn > left_out.get(identity, -1)
+    return identity in applied and lsn > ended.get(identity, -1)
 
 
 class DecisionMismatch(Exception):
@@ -445,20 +477,21 @@ def closings(
 
 def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> list[Audited]:
     """Facts and decisions as the audit holds them: by SOURCE_LSN, at one LSN the
-    fact first, then its decisions: a removed check's closing, then per
+    fact first, then its decisions: a check's closing, then per
     identity its series' phase entries (by series), then its alert's
     transitions (by group), as AuditScanner refuses any other order.
 
     A sample's AlertTransition is left out: the audit has that decision from
     the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
     decided, not what this process decided again. A drop's closing goes with
-    its drop, for the reason and the note."""
+    its drop, for the reason and the note, and a version's with the time of the definition
+    that ended it. A removal's closing is left out too: the removal is that very entry."""
 
     def _audit_key(audited: Audited) -> tuple[object, ...]:
         # By identity as a string, `check@version`, as the scanner ranks and as
         # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
         match event := audited.event:
-            case CheckRemoved():
+            case CheckClosing():
                 return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
             case SeriesPhaseChanged():
                 sample = audited.sample
@@ -470,9 +503,11 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
                 return (audited.lsn, 0)
 
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
+    defined = {a.lsn: a.event.at for a in facts if isinstance(a.event, CheckDefined)}
+    removed = {a.lsn for a in facts if isinstance(a.event, CheckRemoved)}
     derived = [
-        Audited(n.lsn, n, drop=drops.get(n.lsn))
+        Audited(n.lsn, n, drop=drops.get(n.lsn), at=defined.get(n.lsn))
         for n in decisions
-        if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
+        if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE) and n.lsn not in removed
     ]
     return sorted([*facts, *derived], key=_audit_key)

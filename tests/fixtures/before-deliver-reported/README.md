@@ -1,8 +1,8 @@
 # A shard written by another revision
 
-`data/` and `config/` were written on 2026-12-26 by the processes of e4a52607. Its `deliver` found no room for its first
+`data/` and `config/` were written on 2026-12-26 by the processes of c19f98bd. Its `deliver` found no room for its first
 line and ended, and nobody started it again. So four notifications are owed and the delivery problem is open. Each format
-is there: the WAL with its snapshots (version 8), three `.col` files (1), the catalog and the audit (3). The check's
+is there: the WAL with its snapshots (version 9), three `.col` files (1), the catalog and the audit (5). The check's
 definition is a fact of the log, and in the snapshots.
 
 `tests/test_directory_of_the_release_before.py` serves a copy of it. When a format's version is raised, that test fails

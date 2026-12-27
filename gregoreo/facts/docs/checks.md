@@ -450,24 +450,34 @@ the instances into one notification.
 ## A removed or changed check
 
 A check's identity is its name and a hash of its definition,
-`cpu_high@3f2a…` (ADR 0026). When the config applied at start no longer
-contains an identity, gregoreo writes `ConfigApplied` to the log (LSN `C`)
-and sends **one** closing for the whole check:
+`cpu_high@3f2a…` (ADR 0026). When the config read at a start no longer
+has a check, gregoreo writes `CheckRemoved` to the log (LSN `C`), and when it
+has another version of it, `CheckDefined` (ADR 0086). Either
+sends **one** closing for the identity that ended.
+
+A removal is no sample, so it is no column of a marble diagram. No sample
+closes this alert, however long the diagram:
+
+```marble
+check:   threshold 0.9
+value:   0.1  0.95  0.95
+phase:   OK   FIRE  FIRE
+notify:  .    ●     .
+```
+
+The removal after it does:
 
 ```
 log (LSN →)    ──S────S────S────────────────C─────────
 alert           ──────●━━━━━━━━━━━━━━━━━━━━━○─────────
-notified              FIRING                CheckRemoved(cpu_high@3f2a…, lsn=C)
+notified              FIRING                CheckClosing(cpu_high@3f2a…, lsn=C)
 ```
 
-A check added while the store runs (`subscribe`) is in no config. If it
-told receivers about an alert, and that delivery is recorded (its
-`Delivered` is durable), and it is not configured at the next start, it is
-closed the same way, at a `ConfigApplied` written for that. A FIRING sent
-just before a crash, whose `Delivered` never became durable, leaves no
-trace of having been sent: that alert is not closed (ADR 0028).
+A check added while the store runs (`subscribe`, a test tool) is defined by no
+fact, so none can end it: what it told receivers is not closed, unless the config
+has the check at a later start and its definition announces what is so.
 
-`CheckRemoved` names no series and no group: "close everything you hold
+`CheckClosing` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and
 its matcher are gone, and a FIRING sent just before a crash may have no
 durable `Delivered`), so receivers close what they hold and **ignore a
@@ -479,10 +489,39 @@ happening reads downstream as close + fire:
 
 ```
 log (LSN →)       ──S────S────────────C─────────────
-cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckRemoved at C
+cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckClosing at C
 cpu_high@9b1c…     ───────────────────●━━━━━━━━━━━━━━   FIRING at C (announced
                                                          where warm-up ended)
 ```
+
+What a definition announces is where its warm-up ended, on the samples of the
+hot tail. Under the threshold 0.9 these samples fire nothing:
+
+```marble
+check:   threshold 0.9
+value:   0.5  0.85  0.85
+phase:   OK   OK    OK
+notify:  .    .     .
+```
+
+The definition that lowers it to 0.8 is decided on the same samples, and ends
+in `FIRE`:
+
+```marble
+check:   threshold 0.8
+value:   0.5  0.85  0.85
+phase:   OK   FIRE  FIRE
+notify:  .    ●     .
+```
+
+That `●` lies in the past, so nobody is told of it. The alert is announced
+once, at the LSN of the definition, with the time of the newest sample. Had
+the warm-up ended in `OK` or `PEND`, a new check would announce nothing.
+
+The pages of `query` tell the first as "removed" and the edit as one definition with what it changed
+(`threshold 0.9 → 0.8`), not as a check that ended and another that began
+([ADR 0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
+A receiver is told of both closings alike.
 
 ## An alert closed by a dropped series
 
@@ -523,8 +562,8 @@ can't resolve on its own any more (nothing will ever sample that series
 again), and left open it would page forever. Closing it silently is the
 Prometheus pitfall: when a series disappears, its alert resolves as if the
 problem were fixed, and a host that died at 100% CPU looks healthy. So the
-OK carries `cause`: `sample` (a sample moved the alert), `config` (a new
-check announcing where its alert stands) or `series_dropped`.
+OK carries `cause`: `sample` (a sample moved the alert), `check_defined` (a new
+check, or a new version, announcing where its alert stands) or `series_dropped`.
 
 ## At least once: duplicates are normal
 
@@ -538,13 +577,13 @@ receiver             FIRING (L20)                    FIRING (L20) → duplicate,
 ```
 
 Every notification carries its key: (check, version, group, lsn) for an
-alert's FIRING or OK, (check, version, lsn) for a `CheckRemoved`. The same
+alert's FIRING or OK, (check, version, lsn) for a `CheckClosing`. The same
 key means the same decision; receivers deduplicate by it.
 
 ## What a receiver must handle
 
 - The same notification more than once (same key).
-- A `CheckRemoved` for an identity it holds nothing for.
+- A `CheckClosing` for an identity it holds nothing for.
 - An OK for an alert whose FIRING it never saw (the FIRING was sent before
   a crash that lost the receiver's state, for example).
 - An OK with `cause = series_dropped`: the alert closed because its last
@@ -569,8 +608,8 @@ the same medium, which gregoreo never deletes:
 - every FIRING and OK with what decided it: the sample (its series'
   labels and value), the drop (its reason, the operator's note and the
   dropped series' labels), or the
-  config (a new check announcing where its alert stands);
-- every config change and removed check, every drop (an operator's with
+  definition (a new check announcing where its alert stands);
+- every definition of a check and every removal, every drop (an operator's with
   the labels of every series, a TTL sweep as a count and an ID range),
   every segment deleted early for the disk limit, and every delivery: to
   whom, how, where and when.

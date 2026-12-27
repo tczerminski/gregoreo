@@ -10,16 +10,17 @@ and LSN, for a fact a later release adds; a later release adds its words
 with the kind, in the same change.
 """
 
+import json
+
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.evidence import (
     DeliveryRow,
-    EpisodeConfigRow,
     EpisodeDelivery,
     Opened,
 )
 from gregoreo.query.application.facts import (
+    CheckDefinedRow,
     CheckQuarantinedRow,
-    ConfigAppliedRow,
     DeliveredReceipt,
     DeliveredRow,
     DeliveryFailedRow,
@@ -30,13 +31,13 @@ from gregoreo.query.application.facts import (
 )
 from gregoreo.query.application.svg import STATE_GLYPHS
 
-type Row = FactRow | EpisodeConfigRow | DeliveryRow
+type Row = FactRow | DeliveryRow
 """What a line of the page words: a fact row, or one of an episode's deliveries."""
 
 GLYPHS: dict[str, tuple[str, str]] = {
     "transition": ("◆", "state"),
+    "check_defined": ("▲", "plain"),
     "check_removed": ("×", "plain"),
-    "config_applied": ("▲", "plain"),
     "operator_drop": ("✂", "plain"),
     "ttl_drop": ("✂", "plain"),
     "retention_forced": ("⌛", "plain"),
@@ -91,6 +92,24 @@ def receiver_words(row: DeliveredReceipt | EpisodeDelivery) -> list[str]:
     return said if said or row["reference"] else ["to nobody"]
 
 
+def value_text(value: object) -> str:
+    """A definition's value as JSON, in one line: what the definition holds. A Python value's
+    own text says None for null, and does not tell "5" from 5."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def changes(row: CheckDefinedRow) -> list[str]:
+    """What a definition changed, a key each, or that it defined the check again. A key is
+    in words: on a page `resolve_debounce` reads as code."""
+    said = []
+    change = row["change"]
+    for diff in (None if change is None else change["difference"]) or ():
+        key = diff["key"].replace("_", " ")
+        text = f"{key} {value_text(diff['before'])} → {value_text(diff['after'])}"
+        said.append(text if diff["absent"] is None else f"{text} (absent {diff['absent']})")
+    return [*said, "defined again"] if row["again"] else said
+
+
 def parts(row: Row) -> list[str]:
     """What the fact says, in parts: a part ends at the fact's own separator
     (`:` or `;`), never at one inside a value, so a page can set each part
@@ -121,22 +140,15 @@ def parts(row: Row) -> list[str]:
             parts = _then(parts, ":", [dropped])
         return parts
 
-    def _config(row: ConfigAppliedRow | EpisodeConfigRow) -> list[str]:
-        # Each identity a part of its own: a list of them is not a phrase, and a
-        # version cut short on screen may read as a word ("a2aa…").
-        runs = [identity + "," for identity in row["identities"][:-1]] + row["identities"][-1:]
-        parts = ["config applied:", "runs", *(runs or ["nothing"])]
-        if "change" in row:
-            change = row["change"]
-            parts = _then(parts, ";", [f"change {change['from']} → {change['to'] or 'none'}"])
-            for diff in change["difference"] or ():
-                said = f"{diff['key']}: {diff['before']} → {diff['after']}"
-                if diff["absent"] is not None:
-                    said += f" (absent {diff['absent']})"
-                parts = _then(parts, ";", [said])
-            if change["note"] is not None:
-                parts = _then(parts, ";", [change["note"]])
-        return parts
+    def _defined(row: CheckDefinedRow) -> list[str]:
+        # The identity a part of its own, as a transition's.
+        said = ["check defined", row["identity"]]
+        change = row["change"]
+        for more in changes(row):
+            said = _then(said, ";", [more])
+        if change is not None and change["note"] is not None:
+            said = _then(said, ";", [change["note"]])
+        return said
 
     def _told(row: DeliveredReceipt | DeliveryRow) -> str:
         """Who was told of which decision, or that nobody was."""
@@ -186,9 +198,9 @@ def parts(row: Row) -> list[str]:
             case "transition":
                 return _transition(row)
             case "check_removed":
-                return f"removed {row['identity']} ({row['cause']})"
-            case "config_applied":
-                return _config(row)
+                return ["check removed", row["identity"]]
+            case "check_defined":
+                return _defined(row)
             case "operator_drop":
                 return [f"operator drop of {len(row['series'])} series:", row["note"]]
             case "ttl_drop":

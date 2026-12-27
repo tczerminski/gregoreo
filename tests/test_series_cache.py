@@ -177,9 +177,9 @@ def test_an_episode_chart_reads_through_the_cache(data: Path) -> None:
             store.append(TEMP_A, t, v)
     found = explained(data, shard_config(hot()))
     with open_series_cache(data) as cache, open_series_log(data) as log:
-        slow = episode_chart(log, found, 5_000)
+        slow = episode_chart(log, found, 5_000, places={})
         assert slow["points"]  # the episode's series, not an empty chart
-        assert episode_chart(cache, found, 5_000) == slow
+        assert episode_chart(cache, found, 5_000, places={}) == slow
 
 
 def test_inverted_and_empty_windows_answer_as_a_fresh_read(data: Path) -> None:

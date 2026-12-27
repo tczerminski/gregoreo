@@ -17,7 +17,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -48,7 +47,6 @@ from gregoreo.facts.infrastructure.event_log import (
     REASON_CODE,
     RecordType,
     decode_check_quarantined,
-    decode_config,
     decode_delivered,
     decode_delivery_failed,
     decode_delivery_restored,
@@ -57,7 +55,6 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_scraping_leader_changed,
     decode_segment_compacted,
     encode_check_quarantined,
-    encode_config,
     encode_delivered,
     encode_delivery_failed,
     encode_delivery_restored,
@@ -87,9 +84,11 @@ from gregoreo.facts.infrastructure.wire import (
 # transition caused by a sample follows that sample's phase entries (kind
 # 13). 2: a Delivered names its notifications and has no position
 # (docs/adr/0082). 3: checks' definitions are entries (kind 14, docs/adr/0085).
+# 4: a removed check's entry begins with its time (kind 1, docs/adr/0086).
+# 5: no entry lists the checks in force (kind 2 is gone, docs/adr/0086).
 # Bumped with any change a reader of the previous one would misread;
 # no reader of an older number is kept (docs/adr/0042).
-AUDIT_FORMAT_VERSION = 3
+AUDIT_FORMAT_VERSION = 5
 
 
 class AuditKind(IntEnum):
@@ -98,7 +97,8 @@ class AuditKind(IntEnum):
 
     TRANSITION = 0
     CHECK_REMOVED = 1
-    CONFIG_APPLIED = 2
+    # 2 was the list of the checks in force. Never given to another entry: a reader
+    # that knows no 2 refuses it, and would misread one with a second meaning.
     SERIES_DROPPED_OPERATOR = 3
     SERIES_DROPPED_TTL = 4
     RETENTION_FORCED = 5
@@ -121,13 +121,16 @@ _ENTRY = struct.Struct("<QBI")  # SOURCE_LSN|KIND|LENGTH, then LENGTH bytes of b
 CHUNK = MAX_PAYLOAD_SIZE - _FLAG.size
 # TRANSITION: CHECK, VERSION, GROUP (labels), then FROM|TO|CAUSE|TIMESTAMP,
 # then for CAUSE sample the series' LABELS and VALUE, for a drop its REASON,
-# NOTE and the dropped series' LABELS, for a config nothing. No series ID (it
+# NOTE and the dropped series' LABELS, for a definition nothing. No series ID (it
 # means nothing once the catalog is compacted) and no LSN (SOURCE_LSN is the
 # decision's).
 _TRANSITION = struct.Struct("<BBBQ")
 _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
 # SERIES_DROPPED_OPERATOR: AT, NOTE, COUNT u32, then COUNT labels.
+# CHECK_REMOVED: AT, CHECK, VERSION. Not the WAL's payload, as a definition's is: the
+# closing of a version by the next one's definition has this entry too and cites nothing. Nor
+# has a CheckRemoved its cause here: the definitions before it are entries of their own.
 _AT = struct.Struct("<q")
 _COUNT = struct.Struct("<I")
 # SERIES_DROPPED_TTL: AT|COUNT|LOWEST|HIGHEST.
@@ -150,7 +153,6 @@ _KINDS: dict[type, AuditKind] = {
     TransitionEntry: AuditKind.TRANSITION,
     PhaseEntry: AuditKind.SERIES_PHASE_CHANGED,
     CheckRemovedEntry: AuditKind.CHECK_REMOVED,
-    ConfigEntry: AuditKind.CONFIG_APPLIED,
     OperatorDropEntry: AuditKind.SERIES_DROPPED_OPERATOR,
     TTLDropEntry: AuditKind.SERIES_DROPPED_TTL,
     RetentionEntry: AuditKind.RETENTION_FORCED,
@@ -172,7 +174,7 @@ def kind_of(entry: AuditEntry) -> AuditKind:
 def encode_body(entry: AuditEntry) -> bytes:
     """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
 
-    Config, forced retention, deliveries, both scraping facts, the three
+    Forced retention, deliveries, both scraping facts, the three
     problem facts and a check's definition as the WAL's own payloads and entries (event_log.py):
     already self-contained (a leader change names its cluster and replicas,
     not IDs), so one format, not two.
@@ -205,9 +207,7 @@ def encode_body(entry: AuditEntry) -> bytes:
             case PhaseEntry():
                 return encode_phase_body(entry)
             case CheckRemovedEntry():
-                return encode_str(entry.check) + encode_str(entry.version)
-            case ConfigEntry():
-                return encode_config(entry.config)
+                return _AT.pack(entry.at) + encode_str(entry.check) + encode_str(entry.version)
             case OperatorDropEntry():
                 return b"".join(
                     (
@@ -239,7 +239,7 @@ def encode_body(entry: AuditEntry) -> bytes:
                 return encode_delivery_failed(entry.fact)
             case DeliveryRestoredEntry():
                 return encode_delivery_restored(entry.fact)
-            case CheckDefinedEntry():  # pragma: no branch (the fifteen kinds are every entry)
+            case CheckDefinedEntry():  # pragma: no branch (the fourteen kinds are every entry)
                 return encode_check_defined(entry.defined)
 
     try:
@@ -315,12 +315,11 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.SERIES_PHASE_CHANGED:
                 entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
-                check, pos = decode_str(body, 0)
+                (at,) = _unpack(_AT, body, 0)
+                check, pos = decode_str(body, _AT.size)
                 version, pos = decode_str(body, pos)
                 _end(pos)
-                entry = CheckRemovedEntry(lsn, check, version)
-            case AuditKind.CONFIG_APPLIED:
-                entry = ConfigEntry(lsn, decode_config(body))
+                entry = CheckRemovedEntry(lsn, check, version, at)
             case AuditKind.SERIES_DROPPED_OPERATOR:
                 entry = _decode_operator_drop()
             case AuditKind.SERIES_DROPPED_TTL:

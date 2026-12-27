@@ -978,7 +978,7 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board: Board) -> No
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
     start, end = t1 - 60_000, t2 + 60_000
-    strip = tree(episode_strip(e, start, end, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(e, start, end, CHART_WIDTH, places={})).tagged("svg")[0]
     x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
     decision = fact_symbol(e["facts"][0])
     w = float(strip.attrs["font-size"])
@@ -1027,7 +1027,7 @@ def test_no_hatch_is_stretched_with_the_plot(board: Board) -> None:  # noqa: F81
     )
     # The board's pages (an open chart's no-samples band, the rows' strips)
     # and a strip with PENDING and RESOLVING drawn.
-    pages = [*board.pages(), episode_strip(hatched, 0, 500, CHART_WIDTH)]
+    pages = [*board.pages(), episode_strip(hatched, 0, 500, CHART_WIDTH, places={})]
     filled = 0
     for html in pages:
         root = tree(html)
@@ -1239,7 +1239,7 @@ def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str
         "note": None,
     }
     return [(a["evidence"], a["html"]) for a in board.alerts] + [
-        (two, episode_page(two, chart, unsent=()))
+        (two, episode_page(two, chart, unsent=(), places={}))
     ]
 
 
@@ -1256,8 +1256,8 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
     collapsed `<details>`. Each version is an element with
     `data-identity="<name@version>"`, in the evidence's order; its
     definition is a `<pre>` whose text is that definition's JSON (or, when
-    none is recorded, its note). When a config changed the version inside
-    the episode, each version shows that change's `LSN n`."""
+    none is recorded, its note). When a definition changed the version
+    inside the episode, each version shows that change's `LSN n`."""
     pages = _alert_pages(board, tmp_path)
     changed = 0
     for e, html in pages:
@@ -1292,10 +1292,7 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
         versions = definitions.having("data-identity")
         assert [v.attrs["data-identity"] for v in versions] == list(e["definitions"]), what
         changes = [
-            f["lsn"]
-            for f in e["facts"]
-            # Only an episode's config row has a change: the key tells it apart.
-            if "change" in f and f["change"]["from"] != f["change"]["to"]
+            f["lsn"] for f in e["facts"] if f["kind"] == "check_defined" and f["change"] is not None
         ]
         changed += bool(changes)
         for version in versions:

@@ -37,7 +37,7 @@ from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     Notification,
 )
 from gregoreo.facts.domain.delivery import NotificationName
@@ -185,9 +185,9 @@ class OwedMachine(RuleBasedStateMachine):
         gone = sorted(self.applied - applied)
         self.firing = {place for place in self.firing if place[0] in applied}
         new = [place for place in firing if place[0] in applied - self.applied]
-        closings: list[Notification] = [CheckRemoved(*identity, self.lsn) for identity in gone]
+        closings: list[Notification] = [CheckClosing(*identity, self.lsn) for identity in gone]
         announced: list[Notification] = [
-            self._transition(place, self.lsn, Cause.CONFIG) for place in new
+            self._transition(place, self.lsn, Cause.CHECK_DEFINED) for place in new
         ]
         standing = self._in(Owed.State.OWED)
         for check, version in gone:
@@ -285,7 +285,7 @@ class OwedMachine(RuleBasedStateMachine):
         name = owed[pick % len(owed)]
         # Another notification under the name: the one owed must stay the first.
         with pytest.raises(ValueError, match="already owed"):
-            self.subject.decided(name, CheckRemoved("another", "one", newest))
+            self.subject.decided(name, CheckClosing("another", "one", newest))
         self._reach(f"refused: {'a closing' if name.group is None else 'an alert'} owed already")
 
     @rule(identity=_IDENTITY, group=st.sampled_from([None, None, *GROUPS]), back=st.integers(1, 3))
@@ -295,7 +295,7 @@ class OwedMachine(RuleBasedStateMachine):
         if name in dict(self.decided):
             return
         with pytest.raises(ValueError, match="below"):
-            self.subject.decided(name, CheckRemoved(*identity, lsn))
+            self.subject.decided(name, CheckClosing(*identity, lsn))
         self._reach(f"refused: {'a closing' if group is None else 'an alert'} below the newest")
 
     @invariant()

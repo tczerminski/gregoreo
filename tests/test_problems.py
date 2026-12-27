@@ -1,13 +1,16 @@
 """The Problems projection: the open problems, opened and closed by facts only.
 
 docs/adr/0038. A problem opens on a CheckQuarantined or a DeliveryFailed, and
-closes on a DeliveryRestored or on a ConfigApplied that no longer lists the
-quarantined identity. Nothing else moves it.
+closes on a DeliveryRestored or on a CheckRemoved of the quarantined
+identity, or a CheckDefined of another version of its name. Nothing else moves it.
 """
 
+import pytest
+
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -23,7 +26,9 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.problems import Problem, Problems
-from tests.audit_entries import delivery
+from tests.audit_entries import delivery, rule
+from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90_IDENTITY, UP
+from tests.definitions_in_force import defined
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
 DOWN = ErrorValue("RuntimeError", "receiver is down")
@@ -80,16 +85,41 @@ def test_open_problems_are_sorted_by_since() -> None:
     ]
 
 
-def test_a_config_without_the_identity_closes_its_quarantine() -> None:
+@pytest.mark.parametrize(
+    ("ends", "left"),
+    [
+        (CheckRemoved("cpu_high", CPU_90_IDENTITY.split("@")[1], 5), ["other@1", "deliver"]),
+        (CheckDefined.of(CPU_80, 5), ["other@1", "deliver"]),
+        # Another version of the name is what is removed, and another name is defined.
+        (
+            CheckRemoved("cpu_high", CPU_80_IDENTITY.split("@")[1], 5),
+            [CPU_90_IDENTITY, "other@1", "deliver"],
+        ),
+        (CheckDefined.of(UP, 5), [CPU_90_IDENTITY, "other@1", "deliver"]),
+    ],
+    ids=["its removal", "another version", "the removal of another version", "another name"],
+)
+def test_the_end_of_the_identity_closes_its_quarantine(
+    ends: CheckRemoved | CheckDefined, left: list[str]
+) -> None:
     problems = _feed(
         Problems(),
-        (11, _quarantined("gone@1")),
-        (12, _quarantined("kept@1")),
+        (11, _quarantined(CPU_90_IDENTITY)),
+        (12, _quarantined("other@1")),
         (13, _failed()),
-        (14, ConfigApplied("", ("kept@1", "new@1"), 5)),
+        (14, ends),
     )
-    # The delivery problem is not about a check: a config leaves it open.
-    assert [p.subject for p in problems.open()] == ["kept@1", "deliver"]
+    # The delivery problem is not about a check: neither fact closes it.
+    assert [p.subject for p in problems.open()] == left
+
+
+def test_a_name_with_an_at_ends_only_its_own_quarantine() -> None:
+    # "a@b" is a name too, so "a@b@1" is no version of "a".
+    problems = _feed(Problems(), (11, _quarantined("a@b@1")), (12, _quarantined("a@1")))
+    _feed(problems, (13, defined(rule("a"), 5)))
+    assert [p.subject for p in problems.open()] == ["a@b@1"]
+    _feed(problems, (15, CheckRemoved("a@b", "1", 5)))
+    assert problems.open() == ()
 
 
 def test_a_second_fact_for_an_open_problem_keeps_the_first() -> None:
@@ -144,7 +174,7 @@ def test_failed_lsn_is_the_open_quarantine_s() -> None:
     problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failed()))
     assert problems.failed_lsn("a@1") == 10
     assert problems.failed_lsn("deliver") is None  # the delivery problem is not a quarantine
-    _feed(problems, (13, ConfigApplied("", (), 5)))
+    _feed(problems, (13, CheckRemoved("a", "1", 5)))
     assert problems.failed_lsn("a@1") is None
 
 
@@ -179,7 +209,7 @@ def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at() -> Non
     )
     assert problems.failed_lsn("hot@abc") == 2
     assert [entry.lsn for entry in problems.state()] == [11, 31]
-    # A config without the identity ends both.
-    _feed(problems, (40, ConfigApplied("", (), 5)))
+    # The removal of the check ends both.
+    _feed(problems, (40, CheckRemoved("hot", "abc", 5)))
     assert problems.state() == ()
     assert problems.failed_lsn("hot@abc") is None

@@ -8,7 +8,7 @@ from enum import IntEnum
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -38,11 +38,12 @@ from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
-from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.check_fact_codec import (
     decode_check_defined,
+    decode_check_removed_at,
     encode_check_defined,
+    encode_check_removed_at,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
@@ -79,9 +80,10 @@ class RecordType(IntEnum):
     SEGMENT_HEADER = 8
     # The catalog's first record: the log id, as in every segment header.
     CATALOG_HEADER = 9
-    # The set of checks changed (docs/adr/0026). 10, not the next free
-    # number at the time: 6 to 9 were laid out for the records above first.
-    CONFIG_APPLIED = 10
+    # 10 was the set of checks in force, listed by identity, before each check
+    # that is defined or removed became a fact of its own (docs/adr/0086). Never
+    # given to another record, as 0, 1, 2 and 4 above.
+    #
     # Retention deleted a segment before its TTL had passed, because of the
     # shard's disk limit (docs/adr/0029). In a segment, like any event.
     RETENTION_FORCED = 11
@@ -105,7 +107,7 @@ class RecordType(IntEnum):
     # (facts/infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
     # The scrapers' config changed: label names and failover timeout, or none
-    # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
+    # (docs/adr/0034). A record of its own, like CHECK_DEFINED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
     SCRAPERS_CONFIG_APPLIED = 17
     # Problems as facts: a check was quarantined, delivery started failing,
@@ -159,6 +161,9 @@ class RecordType(IntEnum):
     # A check was defined: its canonical definition, a record each
     # (docs/adr/0085, check_fact_codec.py).
     CHECK_DEFINED = 29
+    # A check was removed, and which definition that ended (docs/adr/0086,
+    # check_fact_codec.py).
+    CHECK_REMOVED = 30
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -186,7 +191,7 @@ _DEFINITION = struct.Struct("<QB")
 # One delivery: ABOUT|LAST|STATE|LSN|AT, then CHECK, VERSION, for ABOUT 0 the
 # GROUP (labels), then RECEIPT_COUNT u16 and as many receipts, each RECIPIENT,
 # CHANNEL, TARGET, REFERENCE. ABOUT 0: a decision about one alert
-# (docs/adr/0028), STATE OK or FIRING; 1: a removed check's closing
+# (docs/adr/0028), STATE OK or FIRING; 1: a check's closing
 # (docs/adr/0026), no group and STATE OK. An ABOUT byte rather than an empty
 # group meaning "all": the empty group is a real one (a check without
 # independent_by), and a flag says what it means where it is read. LAST: 0 on
@@ -196,23 +201,16 @@ _DEFINITION = struct.Struct("<QB")
 # per sample, so its size matters little.
 #
 # No cause (docs/adr/0030): a delivered decision's cause is the record at its
-# LSN, which the log has (a sample, a config, a drop), so storing it here
+# LSN, which the log has (a sample, a definition, a drop), so storing it here
 # would be a second copy that could disagree. Not derived anywhere yet; if a
 # reader needs it, it reads the record at that LSN.
 _DELIVERY = struct.Struct("<BBBQq")
 # The first LSN refused in a delivery. A snapshot keeps an open alert's LSN as an
 # i64: a delivery naming a higher one would be taken, and then no segment would roll.
 _LSN_END = 2**63
-_ALERT, _CHECK_REMOVED = 0, 1
+_ALERT, _CHECK_CLOSING = 0, 1
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
-# CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
-# u16 length + UTF-8, as in deliveries. One record, not split like a
-# Delivered: it is written once per start, and the 64 KiB cap still
-# holds some 2,000 checks of typical names (bench: 1,000 at 23 bytes each).
-# A config past that is refused when the store starts; splitting would
-# need a "complete" marker so a torn half never reads as the whole set.
-_CONFIG = struct.Struct("<qI")
 # RETENTION_FORCED payload: START|END|AT, then REASON (u16 length + UTF-8).
 # START and END unsigned like every LSN; AT signed like every wall time.
 _RETENTION = struct.Struct("<QQq")
@@ -231,7 +229,7 @@ _SCRAPING_LEADER_CHANGE = struct.Struct("<QB")
 # A scrapers' config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
 # for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
 # for 0 (no scrapers' config) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
-# like CONFIG_APPLIED's), then the config.
+# like CHECK_DEFINED's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 # An error (ErrorValue), in every problem fact: TYPE, then MESSAGE, strings
@@ -249,8 +247,8 @@ _QUARANTINE_HEAD = struct.Struct("<qQB")
 _CAUSE = struct.Struct("<QdQ")
 # DELIVERY_FAILED payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
 # for KIND 0 the GROUP (encode_labels), then the error. KIND as ABOUT in a
-# delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
-# removed check's closing, which has no group (DeliveryFailed.group None).
+# delivery (_ALERT, _CHECK_CLOSING): 0 a notification about one alert, 1 a
+# check's closing, which has no group (DeliveryFailed.group None).
 # A kind byte rather than an empty group meaning "none", for the reason a
 # delivery has ABOUT: the empty group is a real one (a check without
 # independent_by).
@@ -436,7 +434,7 @@ def _encode_delivery(delivery: Delivery) -> bytes:
         raise ValueError(f"delivery can't be encoded: LSN {name.lsn}")
     try:
         head = _DELIVERY.pack(
-            _ALERT if name.group is not None else _CHECK_REMOVED,
+            _ALERT if name.group is not None else _CHECK_CLOSING,
             delivery.last,
             _STATE_CODE[delivery.state],
             name.lsn,
@@ -524,7 +522,7 @@ def decode_delivered(payload: bytes) -> Delivered:
         if pos + _DELIVERY.size > len(payload):
             raise WALCorrupted("truncated delivery")
         about, last, code, lsn, at = _DELIVERY.unpack_from(payload, pos)
-        if about not in (_ALERT, _CHECK_REMOVED):
+        if about not in (_ALERT, _CHECK_CLOSING):
             raise WALCorrupted(f"unknown delivery ABOUT {about}")
         if last > 1:
             raise WALCorrupted(f"bad delivery flag LAST {last}")
@@ -561,11 +559,6 @@ def decode_delivered(payload: bytes) -> Delivered:
     if pos != len(payload):
         raise WALCorrupted("trailing bytes in delivered record")
     return Delivered(tuple(deliveries))
-
-
-def decode_config(payload: bytes) -> ConfigApplied:
-    """The config `encode_config` wrote; WALCorrupted otherwise."""
-    return _decode_config(payload)
 
 
 def decode_segment_compacted(payload: bytes) -> SegmentCompacted:
@@ -668,7 +661,6 @@ def decode_scrapers_config_applied(payload: bytes) -> ScrapersConfigApplied:
 def pack_fact[
     E: (
         Delivered,
-        ConfigApplied,
         RetentionForced,
         SeriesDropped,
         ScrapersConfigApplied,
@@ -677,9 +669,18 @@ def pack_fact[
         DeliveryRestored,
         SegmentCompacted,
         CheckDefined,
+        CheckRemoved,
     )
-](event: E) -> list[tuple[int, bytes, E]]:
-    """A fact the store appends on its own, as (record type, payload, event) per record."""
+](event: E, lsn: int = 0, context: tuple[int, ...] = ()) -> list[tuple[int, bytes, E]]:
+    """A fact the store appends on its own, as (record type, payload, event) per record.
+
+    `context`: the LSNs of the facts it cites, a role each, and `lsn`: where its record
+    goes, which each of them is a distance back from. Only a CheckRemoved cites any; for
+    another fact a context is a ValueError, as its record could not say it."""
+    if isinstance(event, CheckRemoved):
+        return [(RecordType.CHECK_REMOVED, encode_check_removed_at(lsn, event, context), event)]
+    if context:
+        raise ValueError(f"a {type(event).__name__} cites no fact, so no context: {context}")
     if isinstance(event, SegmentCompacted):
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
     if isinstance(event, CheckDefined):
@@ -692,8 +693,6 @@ def pack_fact[
         return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
     if isinstance(event, ScrapersConfigApplied):
         return [(RecordType.SCRAPERS_CONFIG_APPLIED, encode_scrapers_config_applied(event), event)]
-    if isinstance(event, ConfigApplied):
-        return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
     if isinstance(event, RetentionForced):
         return [(RecordType.RETENTION_FORCED, encode_retention_forced(event), event)]
     if isinstance(event, SeriesDropped):
@@ -716,17 +715,15 @@ def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
     return (type_, message), pos
 
 
-def _whole(
-    payload: bytes, what: str, refusal: type[TooLargeForTheLog] = TooLargeForTheLog
-) -> bytes:
-    """The payload, or `refusal`, before anything is written, if it exceeds a record.
+def _whole(payload: bytes, what: str) -> bytes:
+    """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
     one would read as a different fact. Only labels or strings far past any
     real one get here (64 KiB of them).
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
-        raise refusal(
+        raise TooLargeForTheLog(
             f"WAL - the {what} exceeds a record: {len(payload)} bytes, at most {MAX_PAYLOAD_SIZE}"
         )
     return payload
@@ -795,7 +792,7 @@ def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
 
 def encode_delivery_failed(event: DeliveryFailed) -> bytes:
     """A DELIVERY_FAILED payload; ValueError, before anything is written, if it can't be one."""
-    kind = _CHECK_REMOVED if event.group is None else _ALERT
+    kind = _CHECK_CLOSING if event.group is None else _ALERT
     try:
         head = _FAILED_HEAD.pack(event.at, event.lsn, kind)
     except struct.error as error:
@@ -817,7 +814,7 @@ def decode_delivery_failed(payload: bytes) -> DeliveryFailed:
     if len(payload) < _FAILED_HEAD.size:
         raise WALCorrupted("truncated delivery failed record")
     at, lsn, kind = _FAILED_HEAD.unpack_from(payload)
-    if kind not in (_ALERT, _CHECK_REMOVED):
+    if kind not in (_ALERT, _CHECK_CLOSING):
         raise WALCorrupted(f"bad delivery failed kind {kind}")
     check, pos = decode_str(payload, _FAILED_HEAD.size)
     version, pos = decode_str(payload, pos)
@@ -849,36 +846,6 @@ def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
         raise WALCorrupted("trailing bytes in delivery restored record")
     (at,) = _AT.unpack(payload)
     return DeliveryRestored(at)
-
-
-def encode_config(event: ConfigApplied) -> bytes:
-    """A CONFIG_APPLIED payload; ConfigTooLarge if it exceeds a record."""
-    payload = b"".join(
-        (
-            encode_str(event.sha),
-            _CONFIG.pack(event.at, len(event.identities)),
-            *(encode_str(i) for i in event.identities),
-        )
-    )
-    return _whole(payload, "applied config", ConfigTooLarge)
-
-
-def _decode_config(payload: bytes) -> ConfigApplied:
-    sha, pos = decode_str(payload, 0)
-    if pos + _CONFIG.size > len(payload):
-        raise WALCorrupted("truncated config record")
-    at, count = _CONFIG.unpack_from(payload, pos)
-    pos += _CONFIG.size
-    identities = []
-    for _ in range(count):
-        identity, pos = decode_str(payload, pos)
-        identities.append(identity)
-    if pos != len(payload):
-        raise WALCorrupted("trailing bytes in config record")
-    try:
-        return ConfigApplied(sha, tuple(identities), at)
-    except ValueError:
-        raise WALCorrupted("config identities not sorted or not unique") from None
 
 
 def encode_retention_forced(event: RetentionForced) -> bytes:
@@ -1006,8 +973,6 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
     match rtype:
         case RecordType.DELIVERED:
             yield Recorded(lsn, decode_delivered(payload))
-        case RecordType.CONFIG_APPLIED:
-            yield Recorded(lsn, _decode_config(payload))
         case RecordType.RETENTION_FORCED:
             yield Recorded(lsn, _decode_retention_forced(payload))
         case RecordType.SEGMENT_COMPACTED:
@@ -1020,6 +985,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
         case RecordType.CHECK_DEFINED:
             yield Recorded(lsn, decode_check_defined(payload))
+        case RecordType.CHECK_REMOVED:
+            yield decode_check_removed_at(lsn, payload)
         case RecordType.DELIVERY_FAILED:
             yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:

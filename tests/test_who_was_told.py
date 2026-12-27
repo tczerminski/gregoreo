@@ -63,7 +63,7 @@ def _fired(data: Path, receiver: Receipts | Nobody) -> tuple[int, EvidenceAnswer
     with explored(data) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
-        page = episode_page(found, CHART, unsent=())
+        page = episode_page(found, CHART, unsent=(), places={})
     return lsn, found, page
 
 
@@ -246,7 +246,9 @@ def test_a_receiver_told_twice_is_one_row_that_says_so(data: Path) -> None:
         found = explain(explorer, only_episode(explorer))
     assert _receivers(found["deliveries"]) == TOLD
     assert [len(d["also_at"]) for d in found["deliveries"]] == [1, 1]
-    titles = re.findall(r"<title>(delivered [^<]*)</title>", episode_page(found, CHART, unsent=()))
+    titles = re.findall(
+        r"<title>(delivered [^<]*)</title>", episode_page(found, CHART, unsent=(), places={})
+    )
     assert titles
     assert all("sent 2 times" in title for title in titles), titles
 

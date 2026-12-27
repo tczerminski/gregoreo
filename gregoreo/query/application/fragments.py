@@ -52,7 +52,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -134,7 +133,7 @@ STRIP_WIDTH = 240
 
 # Which entries move the board. On a status board an alert's row says whether
 # anyone was told, its check's row how many were, and the banners count the
-# rows: a decision, a removal, a config, a quarantine, a delivery and a
+# rows: a decision, a definition, a removal, a quarantine, a delivery and a
 # delivery problem's start and end each can move all of them (a decision
 # is one more not sent until its delivery is recorded). An entry of any
 # other kind (drops, retention, compaction, scraping facts) changes the timeline only.
@@ -146,8 +145,8 @@ STRIP_WIDTH = 240
 # delta patches with a fresh render.
 _BOARD = (
     TransitionEntry,
+    CheckDefinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     CheckQuarantinedEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -276,7 +275,7 @@ def checks_section(rows: Sequence[CheckRow]) -> str:
         told = ""
         if row["open"]:
             told = f"{row['sent']} of {row['open']} sent"
-        identity = row["answer"]["live_identity"] or "no config runs it"
+        identity = row["answer"]["live_identity"] or "no version runs"
         items.append(
             f'<li class="row" data-check="{esc(name)}" data-state="{esc(state)}"'
             f' data-key="c-{esc(name)}">'
@@ -317,11 +316,12 @@ def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
     and whether anyone was told."""
 
     def _value_text(opened: Opened, threshold: float | None) -> str:
-        """Why it opened: each deciding value against its threshold when recorded."""
+        """Why it opened: each deciding value against its threshold when recorded, or the
+        definition that no sample had to follow."""
         values = [str(sample["value"]) for sample in opened["inputs"]]
         if threshold is not None:
             values = [f"{value} > {threshold_text(threshold)}" for value in values]
-        return "; ".join(values) or opened["cause"]
+        return "; ".join(values) or "check defined"
 
     rows: list[str] = []
     for alert in alerts:
@@ -456,6 +456,9 @@ def delta_fragments(
         prepend, and the rare one is a list of PAGE_ROWS rows. So it is when the
         new rows hold a run of their own: prepended, each is a flat row, and the
         page would show four of them where a fresh one shows a run "×2".
+
+        The first facts bring the whole section too, which takes "no facts" away. Options
+        were a style that hides it beside a row (every page would carry the words) or this.
         """
         entries = view.timeline(None, PAGE_ROWS + len(new))
         kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
@@ -464,7 +467,12 @@ def delta_fragments(
         patched = added + [
             block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
         ]
-        if len(new) >= PAGE_ROWS or holds_run or patched != _shape(entries[:PAGE_ROWS]):
+        if (
+            len(entries) == len(new)
+            or len(new) >= PAGE_ROWS
+            or holds_run
+            or patched != _shape(entries[:PAGE_ROWS])
+        ):
             return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
         patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
         gone = entries[PAGE_ROWS:]
@@ -491,14 +499,15 @@ def delta_fragments(
         """The episodes a fact is of, each as its check and its group: a
         decision's, a failing delivery's, each (check, group) a `Delivered`
         names, once, in its order. A fact of every episode of a check has
-        no group (None): a removal, which closes them all, a quarantine, which
-        freezes them all, and a delivery of a removed check's closing. None for
-        a config (it changes the checks it names by way of their decisions and
-        removals, each a fact of its own) or a fact of no check (drops, scraping facts,
-        compaction), or a definition, which no page shows as a fact."""
+        no group (None): a definition, which changes them all, a removal, which
+        closes them all, a quarantine, which freezes them all, and a delivery of a
+        check's closing. None for a fact of no check (drops, scraping
+        facts, compaction)."""
         match entry:
             case TransitionEntry():
                 return [(entry.check, entry.group)]
+            case CheckDefinedEntry():
+                return [(entry.defined.check, None)]
             case CheckRemovedEntry():
                 return [(entry.check, None)]
             case CheckQuarantinedEntry():
@@ -509,8 +518,7 @@ def delta_fragments(
                 names = [delivery.name for delivery in entry.delivered.deliveries]
                 return list(dict.fromkeys((name.check, name.group) for name in names))
             case (  # pragma: no branch (every entry kind is a case)
-                ConfigEntry()
-                | DeliveryRestoredEntry()
+                DeliveryRestoredEntry()
                 | OperatorDropEntry()
                 | TTLDropEntry()
                 | RetentionEntry()
@@ -518,7 +526,6 @@ def delta_fragments(
                 | ScrapingLeaderEntry()
                 | ScrapersConfigEntry()
                 | PhaseEntry()
-                | CheckDefinedEntry()
             ):
                 return []
 
@@ -618,6 +625,3 @@ def page_renderers(
         "render_reader": reader_event,
         "render_overdue": lambda view, word: overdue_fragments(view, word, definition, newest()),
     }
-
-
-"""The renderers without definitions (no config)."""

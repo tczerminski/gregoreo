@@ -60,7 +60,7 @@ def test_prometheus_remote_write_lands_with_its_labels(
     assert assert_acked_are_in_the_wal(gregoreo, contents) > 0
     assert contents.samples[key(want)], "no up_test in the WAL"
     assert {v for _, v in contents.samples[key(want)]} == {1.0}
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1})
 
 
 def test_wal_equals_what_prometheus_scraped(
@@ -77,7 +77,7 @@ def test_wal_equals_what_prometheus_scraped(
     assert assert_wal_equals_prometheus(contents, oracle) >= 7
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1})
     assert sender.metric(FAILED) == 0
 
 
@@ -118,9 +118,7 @@ def test_restart_mid_stream_loses_and_duplicates_nothing(
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(down_at, up_at + 1)) <= set(values), "the scrapes while down are missing"
     assert_acked_are_in_the_wal(gregoreo, contents)
-    assert_events(
-        contents, {"CheckDefined": 1, "ConfigApplied": 1}
-    )  # a restart on the same config writes neither
+    assert_events(contents, {"CheckDefined": 1})  # the restart, on the same config, wrote none
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
 
@@ -147,7 +145,7 @@ def test_prometheus_retries_are_idempotent(
     assert_acked_are_in_the_wal(gregoreo, contents)
     # Held off before the store: nothing written twice, so nothing to resend.
     assert not any(r.duplicates for r in gregoreo.requests)
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1})
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
 
@@ -183,9 +181,7 @@ def test_prometheus_resends_of_written_batches_are_duplicates(
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)  # no repeat
     assert set(range(held_at, held_at + 6)) <= set(values)
     assert_acked_are_in_the_wal(gregoreo, contents)
-    assert_events(
-        contents, {"CheckDefined": 1, "ConfigApplied": 1}
-    )  # a resend defines no series again
+    assert_events(contents, {"CheckDefined": 1})  # a resend defines no series again
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
 
@@ -217,7 +213,6 @@ def test_a_check_fires_from_prometheus_samples(
         contents,
         {
             "CheckDefined": 2,
-            "ConfigApplied": 1,
             "SeriesPhaseChanged": 2,
             "AlertChanged": 2,
             "Delivered": 2,
@@ -252,4 +247,4 @@ def test_prometheus_v2_message_gets_415(
     assert sender.metric(RETRIED) == 0
     contents = gregoreo.read_back()
     assert contents.samples == {}
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1})

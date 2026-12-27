@@ -2,7 +2,7 @@ from gregoreo.facts.domain.checks.base import (
     Alert,
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     DecidingProjection,
     MalformedState,
     Notification,
@@ -12,6 +12,7 @@ from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duratio
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.definition import (
     CheckDefined,
+    CheckRemoved,
     InvalidDefinition,
     canonical,
     check_of,
@@ -27,6 +28,7 @@ __all__ = [
     "AlertTransition",
     "Cause",
     "Check",
+    "CheckClosing",
     "CheckDefined",
     "CheckRemoved",
     "Debounce",

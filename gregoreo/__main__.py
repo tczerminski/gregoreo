@@ -51,7 +51,8 @@ codec and held by the chain hash); without it the sections are checked at
 the codec level only, and the line says so. Exit codes:
 - 0, and one line on stdout, `verified N segments, LSN [START, END)`,
   followed without `--config` by `; check sections checked at the codec
-  level only (no --config)`.
+  level only (no --config)`. Then a line for each removal of a check whose
+  definition is beyond retention, and for each check quarantined.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 75 (EX_TEMPFAIL) when the log changed under every pass (beside a busy
@@ -132,7 +133,6 @@ from typing import Any
 
 from gregoreo.deliver import compose
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.series import ConfigTooLarge
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
@@ -144,6 +144,7 @@ from gregoreo.ingest import open_store
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.domain.defined_checks import TooManyChecks
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.adapters.cli import explain_cli as explain_text
@@ -373,15 +374,15 @@ def main(
                     f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
                 ) from None
         line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
-        if report.sections_restored:
-            return "\n".join([line, *report.quarantined])
         # Said, not left out: an operator reads "verified" as "everything was
-        # checked". On the same line, so the output stays one line a script can
-        # read, and on stdout with it: it qualifies the success, it reports no
+        # checked". On the same line, so a script reads the whole verdict in the
+        # first one, and on stdout with it: it qualifies the success, it reports no
         # failure. Options were requiring --config (verify then can't run without
         # the shard's repo, on a host that has only the data), saying nothing
         # (a silent gap), or saying so (this).
-        return f"{line}; check sections checked at the codec level only (no --config)"
+        if not report.sections_restored:
+            line += "; check sections checked at the codec level only (no --config)"
+        return "\n".join([line, *report.beyond_retention, *report.quarantined])
 
     def _explain() -> str:
         """What `explain` prints, or a refusal: 1 for an unknown check or episode,
@@ -526,9 +527,9 @@ def main(
                 # where.
                 line = f"data directory {data}: corrupted log: {error}"
                 raise _Refused(line, EXIT_CORRUPTED) from None
-            except ConfigTooLarge as error:
-                # The config lists more checks than one record holds (ADR 0085): only the
-                # log's layout can tell, so not `load_config`. No wider: another fact too
+            except TooManyChecks as error:
+                # The config has more checks than a shard may have (ADR 0086): said by the
+                # aggregate that counts them, so not by `load_config`. No wider: a fact too
                 # large for the log is no fault of the config.
                 raise _Refused(f"config directory {config_dir}: {error}") from None
             # `serve` owns the store and the port from here and closes them when it

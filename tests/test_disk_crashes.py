@@ -32,7 +32,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.check_facts import CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
+from tests.check_facts import CPU_90, UP
 from tests.definitions_kept import cpu, up
 from tests.delivering import delivering
 from tests.disk_faults import ALLOCATING, CachingOps, Unsynced, for_each_syscall_failure
@@ -68,7 +68,7 @@ def _store(m: DiskMedium, clock: Clock, retention: Retention | None = None) -> T
     # the settings one by one: some runs need no retention, which a Config
     # can't say.
     # Two checks, of no series of the scenario: every start writes, or finds, their
-    # definitions and the config that lists them (docs/adr/0085).
+    # definitions (docs/adr/0086).
     checks = [up(), cpu(90.0)]
     return open_test_store(m, checks, None, clock, segment_size=_SEGMENT_SIZE, retention=retention)
 
@@ -160,7 +160,7 @@ def _recovered(root: str | PathLike[str]) -> tuple[dict[Labels, tuple[int, float
         with DiskMedium(root, base_of, ops=Unsynced()) as m, _store(m, Clock(_LAST)) as s:
             latest = {labels: (x.timestamp, x.value) for _, labels, x in s.latest(CPU)}
             in_force = {name: d.event.definition for name, d in s.snapshot(0).definitions.items()}
-            assert in_force == {CPU_90_IDENTITY: CPU_90, UP_IDENTITY: UP}
+            assert in_force == {"cpu_high": CPU_90, "up": UP}
             # From the catalog (definitions of series whose segment is gone)
             # through every surviving segment.
             labels: dict[int, Labels] = {}

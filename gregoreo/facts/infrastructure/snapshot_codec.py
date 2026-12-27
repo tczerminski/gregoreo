@@ -18,7 +18,7 @@ orders payloads by LSN too, but the codec checks on its own.
 Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
-Body: LSN, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
+Body: LSN, CHECKS, LAST_TIMESTAMPS (each with its series'
 newest sample, if held), OPEN_ALERTS, OWED, SCRAPERS_CONFIG, SCRAPING_LEADERS,
 PROBLEMS, MANIFEST, DEFINITIONS. Every collection is a u32 count and its items, written
 sorted (owed: in the order of sending; the manifest: oldest segment first), and
@@ -36,7 +36,6 @@ from typing import Any
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
     DeliveryFailed,
     Labels,
     Recorded,
@@ -49,7 +48,7 @@ from gregoreo.facts.domain.checks.base import (
     Alert,
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
     Notification,
 )
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
@@ -86,7 +85,8 @@ from gregoreo.facts.infrastructure.wire import (
 # entries of their sample's EVENTS record (decision_codec.py), 7 since a
 # Delivered names its notifications: record type 28, here no position after the
 # LSN, and what is owed in the order of sending (docs/adr/0082), 8 since the
-# definitions section (docs/adr/0085). 5 and 6
+# definitions section (docs/adr/0085), 9 since that section says alone which checks are in
+# force, by name, and no config is here (docs/adr/0086). 5 and 6
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
 # included: an older snapshot is then refused by its number, plainly.
@@ -100,11 +100,10 @@ from gregoreo.facts.infrastructure.wire import (
 # second number for one job. No reader of an older version is kept (no
 # legacy formats, the project's rule); nothing is deployed, so no log with
 # one is meant to exist.
-_VERSION = 8
+_VERSION = 9
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _COUNT = struct.Struct("<I")
 _FLAG = struct.Struct("<B")
-_AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 _I64 = struct.Struct("<q")
 # LAST_TIMESTAMPS: per series, ascending, SERIES_ID|TIMESTAMP|HAS_SAMPLE,
@@ -128,8 +127,8 @@ _LAST_SEEN = struct.Struct("<Q")
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
 # FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
-# LABELS; for a removal just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
-# Decisions of CONFIG (an announcement) and SERIES_DROPPED (a closing by a
+# LABELS; for a check closing just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
+# Decisions of CHECK_DEFINED (an announcement) and SERIES_DROPPED (a closing by a
 # drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
 # encoding, as SeriesState's optional fields are.
 _ALERT = struct.Struct("<BBBqQQBd")
@@ -159,10 +158,10 @@ _MANIFEST_ENTRY = struct.Struct("<QQ32sB32sBQQ")
 _SEG_FORM, _COL_FORM = 0, 1
 _NO_HASH = bytes(32)
 # DEFINITIONS, the last section: COUNT, then per definition in force, ascending by
-# identity: LSN u64 (of its record) | LENGTH u32, then the payload its CHECK_DEFINED
-# record holds, as a problem's fact is held. The identity is read from the definition.
+# check name: LSN u64 (of its record) | LENGTH u32, then the payload its CHECK_DEFINED
+# record holds, as a problem's fact is held. The name is read from the definition.
 _DEFINITION = struct.Struct("<QI")
-_ALERT_KIND, _REMOVED_KIND = 0, 1
+_ALERT_KIND, _CLOSING_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
 
@@ -195,19 +194,6 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 return RecordType.DELIVERY_FAILED, encode_delivery_failed(event)
         raise ValueError(f"not a fact that opens a problem: {event!r}")
 
-    def _encode_config() -> bytes:
-        if snapshot.config is None:
-            return _FLAG.pack(0)
-        return b"".join(
-            (
-                _FLAG.pack(1),
-                encode_str(snapshot.config.sha),
-                _AT.pack(snapshot.config.at),
-                _COUNT.pack(len(snapshot.config.identities)),
-                *(encode_str(i) for i in snapshot.config.identities),
-            )
-        )
-
     def _encode_notification(n: Notification) -> bytes:
         match n:
             case AlertTransition():
@@ -230,10 +216,10 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                         encode_labels(n.labels),
                     )
                 )
-            case CheckRemoved():
+            case CheckClosing():
                 return b"".join(
                     (
-                        _FLAG.pack(_REMOVED_KIND),
+                        _FLAG.pack(_CLOSING_KIND),
                         encode_str(n.check),
                         encode_str(n.version),
                         _I64.pack(n.lsn),
@@ -242,7 +228,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         raise ValueError(f"not a notification: {n!r}")
 
     def _encode_body() -> bytes:
-        parts = [_I64.pack(snapshot.lsn), _encode_config()]
+        parts = [_I64.pack(snapshot.lsn)]
         parts.append(_COUNT.pack(len(snapshot.checks)))
         for identity, state in sorted(snapshot.checks.items()):
             parts += [encode_str(identity), _COUNT.pack(len(state)), state]
@@ -328,20 +314,6 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         except KeyError:
             raise WALCorrupted(f"unknown cause {code}") from None
 
-    def _decode_config() -> ConfigApplied | None:
-        (present,) = r.unpack(_FLAG)
-        if present == 0:
-            return None
-        if present != 1:
-            raise WALCorrupted("bad config flag in snapshot")
-        sha = r.string()
-        (at,) = r.unpack(_AT)
-        identities = r.items(r.string)
-        try:
-            return ConfigApplied(sha, tuple(identities), at)
-        except ValueError:
-            raise WALCorrupted("config identities not sorted or not unique") from None
-
     # Any: the keys are of several kinds (IDs, names, tuples), compared
     # only with one another.
     def _strictly_ascending(keys: Sequence[Any], what: str) -> None:
@@ -351,8 +323,8 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     def _decode_notification() -> Notification:
         (kind,) = r.unpack(_FLAG)
         check, version = r.string(), r.string()
-        if kind == _REMOVED_KIND:
-            return CheckRemoved(check, version, r.unpack(_I64)[0])
+        if kind == _CLOSING_KIND:
+            return CheckClosing(check, version, r.unpack(_I64)[0])
         if kind != _ALERT_KIND:
             raise WALCorrupted(f"unknown notification kind {kind}")
         group = r.labels()
@@ -403,7 +375,6 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
     # The body, in the order `encode` wrote it.
     (lsn,) = r.unpack(_I64)
-    config = _decode_config()
 
     checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
     _strictly_ascending([identity for identity, _ in checks], "checks")
@@ -471,15 +442,14 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     if manifest and manifest[-1].end > lsn:
         raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
     defined = r.items(_decode_definition)
-    _strictly_ascending([entry.event.identity for entry in defined], "definitions")
-    definitions = {entry.event.identity: entry for entry in defined}
+    _strictly_ascending([entry.event.check for entry in defined], "definitions")
+    definitions = {entry.event.check: entry for entry in defined}
     snapshot = Snapshot(
         lsn,
         dict(checks),
         owed,
         OpenAlertsState(tuple(decided_entries), tuple(closed)),
         {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
-        config,
         scrapers_config,
         dict(leaders),
         tuple(problems),

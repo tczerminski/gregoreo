@@ -7,7 +7,10 @@ every sample. These are the bytes that costs in the three places it lands:
 the log (`.seg`), the compacted segment (`.col`) and the audit
 (`audit.log`). Bytes and counts only, measured on 2026-12-15 at `f987d1d`
 with `bench/flapping.py`. They transfer to any machine (ADR
-[0046](../adr/0046-measure-what-transfers.md)).
+[0046](../adr/0046-measure-what-transfers.md)). `ConfigApplied`, named
+below, was the record of a config's checks at that commit; each check has a
+definition of its own since (ADR
+[0086](../adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
 
 ## Method
 

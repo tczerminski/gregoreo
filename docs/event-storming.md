@@ -8,7 +8,8 @@ commands from `TimeSeriesStore`.
 
 | Colour | Sticky | Here |
 |---|---|---|
-| 🟧 orange | domain event: a fact in the log, past tense | `SampleAppended`, `AlertTransition`, … |
+| 🟧 orange | domain event: a fact in the log, past tense | `SampleAppended`, `CheckDefined`, … |
+| 🩷 pink | notification: decided from the facts, never in the log, owed to the receivers | `AlertTransition`, `CheckClosing` |
 | 🟦 blue | command: someone asks for something | `append_batch`, `drop_series`, … |
 | 🟪 lilac | policy: "whenever …, then …" | "last firing series gone → resolve" |
 | 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `LogWriter` |
@@ -33,7 +34,7 @@ further back (an escalation's `awaited_since`); a reported fact
 trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
-a config's announcements and a drop's closings become entries, and so
+a definition's announcements and a drop's closings become entries, and so
 citable, with checks submitted as facts, and the delivery, escalation and
 on-call facts carry their causes from the start.
 
@@ -41,8 +42,9 @@ The big picture, every process on one page, is in the [README](../README.md#arch
 
 ```mermaid
 flowchart LR
-  E[domain event]:::event --- C[command]:::command --- P[policy]:::policy --- A[aggregate]:::aggregate --- R[read model]:::read --- U[actor]:::actor --- X[planned]:::planned
+  E[domain event]:::event --- N[notification]:::notification --- C[command]:::command --- P[policy]:::policy --- A[aggregate]:::aggregate --- R[read model]:::read --- U[actor]:::actor --- X[planned]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -110,7 +112,7 @@ or not at all, with no second sync. Once the record is durable, `apply`
 decides the same again and changes the check, and the `DecisionLedger`
 holds the two to each other; replay does the same with what the log
 recorded. Only decisions a sample causes are recorded: a drop's closings
-and a config's announcements stay derived at their own record's LSN. A
+and a definition's announcements stay derived at their own record's LSN. A
 decision whose check `apply` quarantined at an earlier sample of the batch,
 or at that sample itself, is inert: kept in the WAL, and nothing else. A
 check that decides other than its record, live or on replay, is
@@ -141,7 +143,7 @@ flowchart LR
   deciding --> recorded[SeriesPhaseChanged · AlertChanged, in the sample's record]:::event
   route --> check[check: per series, the series phase machine: threshold, debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
-  group --> transition[AlertTransition, cause = sample]:::event
+  group --> transition[AlertTransition, cause = sample]:::notification
   recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); the first difference → quarantine the check at that sample, DecisionMismatch"}}:::policy
   ledger --> mismatch[CheckQuarantined, DecisionMismatch]:::event
   recorded --> inert{{"its check quarantined before the sample, or at it but not by a DecisionMismatch (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
@@ -150,6 +152,7 @@ flowchart LR
   transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   appended --> latest[latest]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -191,7 +194,7 @@ paged, and who was on call at any past LSN, is a fold over the log.
 
 ```mermaid
 flowchart LR
-  decided[AlertTransition · CheckRemoved]:::event --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
+  decided[AlertTransition · CheckClosing]:::notification --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   decided --> supersede{{"a check's closing → supersedes all that is owed of that check in that version"}}:::policy
   supersede --> owed
   quarantined[CheckQuarantined]:::event --> supersedealerts{{"a check's quarantine → supersedes the alerts owed of it from its failed LSN on; a closing stays"}}:::policy
@@ -225,6 +228,7 @@ flowchart LR
   again --> settle
   settle -- acknowledged or refused --> auditowed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -235,29 +239,36 @@ flowchart LR
 
 ## 3. Change the checks
 
-Config comes from the user's repo and is applied at start (ADR 0026). A
-check's identity is `name@hash`, so a changed check is a new identity.
-What each one is goes to the log as a `CheckDefined`, its whole definition
-(ADR 0085), before the `ConfigApplied` that lists the check. Definitions and
-removals through the ingest port are planned.
+Checks come from the config repo, read at a start (ADR 0026). A check's identity
+is `name@version`, the version a hash of its definition, so a changed check is a
+new identity. What runs is said by two facts: `CheckDefined`, a check's whole
+definition (ADR 0085), and `CheckRemoved`, which cites the definition it ends
+(ADR 0086). `DefinedChecks`, the lifecycle of a check's name, decides which of
+them a start writes (`changes`): the removals by name, then the definitions by
+name, each only where the config differs from what is in force. A name that gets
+another version has the definition alone. Its commands for one check, `define`
+and `remove`, are there; a client's way to them, through the ingest port, is
+planned.
 
 ```mermaid
 flowchart LR
-  dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
+  dev([developer: commit to the config repo]):::actor --> start[start with a config: changes]:::command
   start --> store[TimeSeriesStore]:::aggregate
-  store --> applied[ConfigApplied]:::event
-  store --> defines{{"a configured check whose definition is not held → define it, before the ConfigApplied"}}:::policy
-  defines --> defined[CheckDefined]:::event
+  store --> names[DefinedChecks: which definition of each name is in force]:::aggregate
   client([client of the ingest port]):::planned -.-> define[define a check, remove a check]:::planned
-  define -.-> defined
-  define -.-> removal[a check's removal, as a fact]:::planned
-  applied --> gone{{"identity gone, or open but not configured → close all its alerts"}}:::policy
-  gone --> removed[CheckRemoved]:::event
-  applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
-  came --> announce[AlertTransition, cause = config]:::event
-  removed --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
+  define -.-> names
+  names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
+  names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
+  names --> defined[CheckDefined]:::event
+  removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
+  defined -->|another version ran| gone
+  gone --> closing[CheckClosing]:::notification
+  defined --> came{{"identity begun → announce where its warm-up on the hot tail ended: the alerts that fire"}}:::policy
+  came --> announce[AlertTransition, cause = check_defined]:::notification
+  closing --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   announce --> owed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -278,11 +289,12 @@ flowchart LR
   registry --> dropped[SeriesDropped, reason = operator]:::event
   dropped --> forget{{"forget the series: registry, checks, reads"}}:::policy
   dropped --> last{{"last FIRING series of a group dropped → resolve"}}:::policy
-  last --> transition[AlertTransition, cause = series_dropped]:::event
+  last --> transition[AlertTransition, cause = SERIES_DROPPED]:::notification
   dropped --> ends{{"each dropped series not in OK ends its lifecycle: derived at the drop, audited, never recorded"}}:::policy
-  ends --> closing[SeriesPhaseChanged, cause = series_dropped]:::event
+  ends --> closing[SeriesPhaseChanged, cause = SERIES_DROPPED]:::event
   transition --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -306,7 +318,6 @@ and it removes the oldest segment from the manifest.
 flowchart LR
   full{{"active segment full → roll"}}:::policy --> roll[roll]:::command
   roll --> snap[snapshot: newest samples, manifest, definitions in force]:::read
-  roll --> forget{{"a definition no config lists → forget it"}}:::policy
   roll --> registry[SeriesRegistry]:::aggregate
   registry --> position{{"a segment began → each series drops its samples older than the new hot tail, keeps its newest"}}:::policy
   roll --> log[LogWriter]:::aggregate
@@ -317,10 +328,11 @@ flowchart LR
   forced --> trim{{"dispatch → the registry drops what was written below the segment's end; the manifest drops its entry"}}:::policy
   log --> stale{{"series with no sample within the TTL → drop it"}}:::policy
   stale --> dropped[SeriesDropped, reason = ttl]:::event
-  dropped --> resolve[AlertTransition, cause = series_dropped]:::event
+  dropped --> resolve[AlertTransition, cause = SERIES_DROPPED]:::notification
   log --> compact{{"a drop's segment is gone → write a new catalog generation without it"}}:::policy
   log --> evict{{"samples older than the TTL leave RAM"}}:::policy
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -377,9 +389,9 @@ flowchart LR
 
 Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
-drop's reason and note), config changes, removed checks, drops, forced
+drop's reason and note), checks' definitions and removals, drops, forced
 deletions, compactions (`SegmentCompacted`), deliveries, scraping leader changes with the sample that caused each
-(its stored labels and value), scrapers' configs, checks' definitions, problem facts (a quarantine, delivery failed and
+(its stored labels and value), scrapers' configs, problem facts (a quarantine, delivery failed and
 restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
@@ -402,7 +414,8 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored · CheckDefined]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  notifications[AlertTransition · CheckClosing]:::notification --> keep
+  facts[SeriesDropped · RetentionForced · SegmentCompacted · Delivered · ScrapingLeaderChanged · ScrapersConfigApplied · CheckQuarantined · DeliveryFailed · DeliveryRestored · CheckDefined · CheckRemoved]:::event --> keep{{"every domain event but raw data, and every notification → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[LogWriter: audit.log]:::aggregate
@@ -414,6 +427,7 @@ flowchart LR
   auditp -.-> chunks[audit chunks, each with the hash of the one before]:::planned
   auditp -.->|progress as a fact| hold
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -438,13 +452,13 @@ flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
-  reportfailed[report_delivery_failed] -. of something owed, none open .-> failing[DeliveryFailed]:::event
-  reportdelivered[report_delivered] --> restored[DeliveryRestored]:::event
+  reportfailed[report_delivery_failed]:::command -. of something owed, none open .-> failing[DeliveryFailed]:::event
+  reportdelivered[report_delivered]:::command --> restored[DeliveryRestored]:::event
   restored --> okround{{"any delivery accepted, or a start that owes nothing, a problem open → restored"}}:::policy
   quarantined --> problems[Problems]:::aggregate
   failing --> problems
   restored --> problems
-  config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
+  ended[CheckRemoved, or a CheckDefined of another version]:::event --> closeq{{"identity not in force any more → its quarantine closes"}}:::policy
   closeq --> problems
   problems --> snapshot[snapshot]:::read
   problems --> view[StatusView, built by the store for each frame]:::read
@@ -472,8 +486,10 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the missing facts, then the scrapers' config, the definitions
-not held and the `ConfigApplied`, each only if there is something to say, then a
+retention, then the scrapers' config, the removals and the definitions that the
+config asks for (a check that raised as it came is quarantined right after its
+definition; one whose definition the audit still lacks, before that catch-up), then
+the missing quarantines of the checks in force, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
@@ -483,18 +499,19 @@ flowchart LR
   start([start]):::actor --> local[read the catalog and the hot tail; older segments: name, form and size against the manifest, unread]:::command
   local --> prepass[pre-pass over the hot tail and the snapshot's problems: the CheckQuarantined in force, earliest failed LSN per identity]:::command
   prepass --> replay[replay from the hot tail, the registry seeded with each series' newest sample: quarantine each check at its L before dispatching L, never append]:::command
-  replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
+  replay -. the store refuses .-> refused{{"refused log, or too many checks: nothing was repaired, the medium is as found"}}:::policy
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
-  live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
-  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
-  missing --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config changed]:::event
-  scrapersconfig --> defined[CheckDefined, for each configured check whose definition is not held]:::event
-  defined --> config[ConfigApplied, if the identities changed or something must close]:::event
-  config --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
+  live --> settle[settle the checks, audit catch-up with the missing quarantine of a definition the audit lacks, a RetentionForced's deletes, evict past the TTL]:::command
+  settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
+  scrapersconfig --> removed[CheckRemoved, for each name in force that the config does not have]:::event
+  removed --> defined[CheckDefined, for each configured check whose definition is not in force]:::event
+  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined before the next definition, one audit write for the two"}}:::policy
+  raised --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
+  missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
-  unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay
+  unconfigured{{"a fact for an identity not configured → no-op; the fact of this start that ends the identity closes it"}}:::policy --> replay
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -545,17 +562,23 @@ only the status page and the stream say it (ADR 0084).
 
 The rule of a check comes from the facts as well: the `Explorer` keeps the
 definition of each `CheckDefined` by identity, those of changed and removed
-checks included, and `query` takes no config (ADR 0085). A definition of other
+checks included, and `query` is given none by a config (ADR 0085). A definition of other
 semantics is shown and not `interpreted`: no rule, threshold or diagram is
-derived from it. A `CheckDefined` changes no state in the `ShardView`: a check is
-listed once a `ConfigApplied` names it.
+derived from it.
+
+The `ShardView` gives the two facts of a check to its `CheckLives`: a `CheckDefined` begins a
+life of the name or changes its version, a `CheckRemoved` ends that life (ADR 0086). Of a
+definition it tells the change, or that the check is defined again. The `CheckClosing` at a
+definition's LSN is what that definition did, and no removal.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted · CheckDefined]:::event --> auditlog[audit.log, written by ingest]:::aggregate
+  notifications[AlertTransition · CheckClosing]:::notification --> auditlog
+  facts[Delivered · CheckQuarantined · DeliveryFailed · DeliveryRestored · ScrapingLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted · CheckDefined · CheckRemoved]:::event --> auditlog[audit.log, written by ingest]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
-  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Owed; Problems; timeline]:::read
+  follower --> view[ShardView: checks live, quarantined, removed; episodes; deliveries; Owed; Problems; timeline]:::read
+  view --> lives[CheckLives, in the ShardView: which version of a name runs, since when, what each definition changed]:::read
   view --> explorer[Explorer: the view, plus each CheckDefined's definition by identity]:::read
   semantics{{"interpreted: a definition of other semantics → shown as stored, no rule derived from it"}}:::policy --> explorer
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
@@ -583,6 +606,7 @@ flowchart LR
   port -.-> cold[cold storage]:::planned
   port -.-> blocks[downsampled tiers]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000
@@ -606,18 +630,20 @@ with a proposed config to show which decisions would change.
 ```mermaid
 flowchart LR
   appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
-  facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
+  alerts[AlertTransition]:::notification --> ops
+  facts[Delivered · CheckQuarantined · CheckDefined · CheckRemoved · SeriesDropped]:::event --> ops
   watermark[Watermark: shard data time reached T]:::planned --> ops
   ticks[WallClockTicked: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[series phase machine, debounce]:::aggregate
-  machine --> transition[AlertTransition with evidence]:::event
+  machine --> transition[AlertTransition with evidence]:::notification
   dag{{"the check graph is a DAG: a cycle is refused at load; a batch is evaluated in topological order"}}:::planned --> ops
   repo([config repo, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned
   analyzer --> sarif[SARIF, exit code, PR comment]:::planned
   analyzer --> backtest[backtest: replay the WAL with the proposed config, diff the decisions]:::planned
   analyzer --> load[ingest refuses an invalid config at load]:::command
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
   classDef aggregate fill:#feca57,stroke:#a07800,color:#000

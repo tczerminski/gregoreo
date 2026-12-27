@@ -13,6 +13,7 @@ seam the code already had: the state and its rules (a roll, retention,
 compaction, the LRU's budget) here, with no thread and no file read in it.
 """
 
+import itertools
 import sys
 from array import array
 from collections import OrderedDict
@@ -30,17 +31,17 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
-    ConfigApplied,
     DeliveryFailed,
     DeliveryRestored,
     ScrapersConfigApplied,
     ScrapingLeaderChanged,
 )
 from gregoreo.facts.domain.snapshot import ManifestEntry
+from gregoreo.query.application.chart import Selector, series_selected
 from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Rolled
 
 # What a series' entry costs beside its two arrays' own (sys.getsizeof counts
@@ -150,6 +151,17 @@ class State:
         state.catalog_drops = list(self.catalog_drops)
         return state
 
+    def selected(self, selector: Selector, as_of_lsn: int | None) -> list[tuple[int, Labels]]:
+        """The series `selector` selects as of `as_of_lsn` (`series_selected`), of the
+        catalog's definitions and drops and the hot tail's."""
+        hot = self.hot.values()
+        return series_selected(
+            itertools.chain(self.catalog_definitions, *(h.definitions for h in hot)),
+            itertools.chain(self.catalog_drops, *(h.drops for h in hot)),
+            selector,
+            as_of_lsn,
+        )
+
     # What `apply` takes: every change but a Reset, which the cache answers
     # with a new state instead (SeriesCache.poll).
     type Applied = Rolled | Cataloged | Recorded[DomainEvent]
@@ -227,7 +239,6 @@ class State:
                     # so a fact kind added later is a type error here until placed.
                     case (  # pragma: no branch (every event kind is a case)
                         Delivered()
-                        | ConfigApplied()
                         | ScrapingLeaderChanged()
                         | ScrapersConfigApplied()
                         | CheckQuarantined()
@@ -236,6 +247,7 @@ class State:
                         | SeriesPhaseChanged()
                         | AlertChanged()
                         | CheckDefined()
+                        | CheckRemoved()
                     ):
                         pass
 

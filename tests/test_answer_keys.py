@@ -74,8 +74,10 @@ ROWS = {
     "transition": _part(
         FACTS, "TransitionRow", f"{HEAD} identity from to cause inputs drop", HEAD_OPTIONAL
     ),
-    "check_removed": _part(FACTS, "CheckRemovedRow", f"{HEAD} identity cause", HEAD_OPTIONAL),
-    "config_applied": _part(FACTS, "ConfigAppliedRow", f"{HEAD} sha identities", HEAD_OPTIONAL),
+    "check_removed": _part(FACTS, "CheckRemovedRow", f"{HEAD} identity", HEAD_OPTIONAL),
+    "check_defined": _part(
+        FACTS, "CheckDefinedRow", f"{HEAD} identity change again", HEAD_OPTIONAL
+    ),
     "operator_drop": _part(FACTS, "OperatorDropRow", f"{HEAD} note series", HEAD_OPTIONAL),
     "ttl_drop": _part(FACTS, "TTLDropRow", f"{HEAD} count lowest highest", HEAD_OPTIONAL),
     "retention_forced": _part(
@@ -102,11 +104,6 @@ ROWS = {
 """One row per fact kind, by its `kind`."""
 
 PARTS = {
-    # A config among an episode's facts: with the change it made to the
-    # episode (evidence.py, `_change`), always.
-    "EpisodeConfigRow": _part(
-        EVIDENCE, "EpisodeConfigRow", f"{HEAD} sha identities change", HEAD_OPTIONAL
-    ),
     "PositionObject": _part(FACTS, "PositionObject", "offset index"),
     "InputSample": _part(FACTS, "InputSample", "labels value timestamp"),
     "DropObject": _part(FACTS, "DropObject", "reason note series"),
@@ -136,8 +133,8 @@ PARTS = {
     "Closed": _part(EVIDENCE, "Closed", "lsn at clock cause identity inputs drop"),
     "QuarantinedSince": _part(EVIDENCE, "QuarantinedSince", "derived failed_lsn until fact"),
     "BlockedBy": _part(EVIDENCE, "BlockedBy", "derived fact decisions"),
-    "Change": _part(EVIDENCE, "Change", "from to difference note"),
-    "Difference": _part(EVIDENCE, "Difference", "key before after absent"),
+    "Change": _part(FACTS, "Change", "from to difference note"),
+    "Difference": _part(FACTS, "Difference", "key before after absent"),
     "EpisodeDelivery": _part(
         EVIDENCE,
         "EpisodeDelivery",
@@ -152,7 +149,7 @@ PARTS = {
     ),
     "Period": _part(EVIDENCE, "Period", "from to"),
     "ShardAnswer": _part(EVIDENCE, "ShardAnswer", "lsn checks open_alerts problems pending"),
-    "Sections": _part(EVIDENCE, "Sections", "live quarantined dead"),
+    "Sections": _part(EVIDENCE, "Sections", "live quarantined removed"),
     "TimelineAnswer": _part(EVIDENCE, "TimelineAnswer", "lsn facts next"),
     "Reader": _part(
         "query.application.live_shard",
@@ -193,10 +190,7 @@ PARTS = {
 # (or a list of them), dispatched by its kind.
 NESTED: dict[str, dict[str, tuple[str, str]]] = {
     "transition": {"inputs": ("InputSample", "list"), "drop": ("DropObject", "one")},
-    "EpisodeConfigRow": {
-        "change": ("Change", "one"),
-        "position": ("PositionObject", "one"),
-    },
+    "check_defined": {"change": ("Change", "one")},
     "delivered": {"deliveries": ("DeliveredReceipt", "list")},
     "scraping_leader_changed": {"sample": ("InputSample", "one")},
     "scrapers_config_applied": {"config": ("ScrapersConfigObject", "one")},
@@ -263,12 +257,10 @@ def walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> N
     """Record `value` as part `name`, then each part it holds.
 
     `episode`: a row among an episode's facts (an evidence answer's), where
-    `role` is; a config there is an EpisodeConfigRow."""
-    if episode and name == "config_applied":
-        name = "EpisodeConfigRow"
+    `role` is."""
     keys = frozenset(value)
     seen.keys.setdefault(name, []).append(keys)
-    if (name in ROWS or name == "EpisodeConfigRow") and ("role" in keys) != episode:
+    if name in ROWS and ("role" in keys) != episode:
         seen.wrong.append(f"{name}.role {'missing' if episode else 'present'}: {value}")
     for key, (part, shape) in NESTED.get(name, {}).items():
         held = value.get(key)
@@ -363,8 +355,7 @@ def _answers(seen: Seen, live: LiveShard, evidences: list[EvidenceAnswer]) -> No
     walk(seen, "BoardModel", model, episode=False)
 
 
-# cpu's definitions before and after its config change (EVERY_KIND's LSN 16),
-# both known: the change's difference is listed.
+# cpu's definitions before and after its version change (EVERY_KIND's LSN 16).
 _DEFINITIONS = {
     "cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.5).definition(),
     "cpu@v2": Check("cpu", {"__name__": "cpu"}, 0.9, max_gap=60).definition(),
@@ -396,11 +387,12 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Seen:
     _story(data)
     found = Seen({}, [])
     evidences: list[EvidenceAnswer] = []
-    with open_live_shard(data, shard_config(hot(0.9), nanny())) as live:
+    with open_live_shard(data, shard_config(hot(0.5), hot(0.9), nanny())) as live:
         _answers(found, live, evidences)
+        places = [live.places(answer) for answer in evidences]
     with open_series_log(data) as log:
-        for answer in evidences:
-            walk(found, "ChartAnswer", episode_chart(log, answer, None), episode=False)
+        for answer, at in zip(evidences, places, strict=True):
+            walk(found, "ChartAnswer", episode_chart(log, answer, None, places=at), episode=False)
     _every_kind(found)
     return found
 

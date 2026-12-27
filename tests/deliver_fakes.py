@@ -260,7 +260,7 @@ def transition(
 
 
 def removal(lsn: int, check: str = "hot") -> CheckRemovedEntry:
-    return CheckRemovedEntry(lsn, check, VERSION)
+    return CheckRemovedEntry(lsn, check, VERSION, 1_000 + lsn)
 
 
 def unowed(lsn: int) -> DeliveryRestoredEntry:

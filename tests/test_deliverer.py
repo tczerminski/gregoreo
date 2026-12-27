@@ -40,6 +40,7 @@ from tests.deliver_fakes import (
     transition,
     unowed,
 )
+from tests.uncollected import uncollected
 
 OK = Alert.State.OK
 A, B = Labels.of({"host": "a"}), Labels.of({"host": "b"})
@@ -207,6 +208,7 @@ def test_an_audit_out_of_the_log_s_order_fails_the_deliverer() -> None:
     assert deliverer.state is Deliverer.State.FAILED
 
 
+@uncollected()
 def steps_of(deliverer: Deliverer) -> int:
     """The jumps and branches the interpreter takes in one poll."""
     monitoring, count = sys.monitoring, 0

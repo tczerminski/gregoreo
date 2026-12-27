@@ -31,7 +31,12 @@ from gregoreo.query.application.fragments import checks_section, delta_fragments
 from gregoreo.query.application.page_parts import clock_text
 from gregoreo.query.application.svg import GLYPH_WIDTH
 from gregoreo.query.domain.shard_view import ShardView
-from tests.audit_entries import DB, config, firing, resolved
+from tests.audit_entries import (
+    DB,
+    firing,
+    resolved,
+    running,
+)
 from tests.board_tools import (
     Node,
     charts,
@@ -146,7 +151,7 @@ def all_row_strips(served: Board) -> list[tuple[str, Node, Node]]:
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
 
 
-OVERLAYS = ("quarantined", "dead")
+OVERLAYS = ("quarantined", "removed")
 """A check's states that lie over its series' strips: nothing decides for
 them, so a strip ends in the check's state, its row's badge in the
 series' own."""
@@ -154,7 +159,7 @@ series' own."""
 
 def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board: Board) -> None:  # noqa: F811
     """A row's strip ends in its row's state, but a check page's series row
-    under a check that overlays it (quarantined, dead): there it ends in the
+    under a check that overlays it (quarantined, removed): there it ends in the
     overlay, and the row says the series' own state (firing or ok)."""
     seen = 0
     for where, row, strip in all_row_strips(board):
@@ -206,7 +211,7 @@ def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Bo
 def flapping(flaps: int) -> tuple[ShardView, list[tuple[tuple[int, int], AuditEntry]]]:
     """A view of two checks: cpu fired and resolved `flaps` times on one
     series, then mem fires (the decision whose delta is measured)."""
-    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
+    entries: list[AuditEntry] = [running(0), running(1, "mem")]
     lsn = 2
     for _ in range(flaps):
         entries += [firing(lsn), resolved(lsn + 1)]
@@ -254,7 +259,7 @@ def test_a_longer_history_adds_no_bytes_to_the_checks_section() -> None:
 
 def test_a_row_strip_column_shows_the_worst_state_it_holds() -> None:
     """A column shows the worst state among the spans it touches (quarantined,
-    then firing, then ok), dead where none does: a flap shorter than a column
+    then firing, then ok), removed where none does: a flap shorter than a column
     still reads in it, a status board's whole point."""
     from gregoreo.query.application.row_strips import columns
     from gregoreo.query.application.strips import Span
@@ -268,7 +273,7 @@ def test_a_row_strip_column_shows_the_worst_state_it_holds() -> None:
     assert columns([firing_, ok], 0, 10, 1) == [(0, 10, "firing")]
     assert columns([ok, firing_, quarantined], 0, 10, 1) == [(0, 10, "quarantined")]
     assert columns([quarantined, firing_], 0, 10, 1) == [(0, 10, "quarantined")]
-    assert columns([], 0, 10, 1) == [(0, 10, "dead")]
+    assert columns([], 0, 10, 1) == [(0, 10, "removed")]
 
 
 def test_a_flapping_rows_every_history_column_reads_firing() -> None:
@@ -343,8 +348,8 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> No
     columns join into one FIRING segment, which counts its one transition.
     Then cpu resolved at once and mem's flaps after: the FIRING column counts
     two, and the OK stretch after it none (no count in its title)."""
-    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1"), firing(2)]
-    lsn = 3
+    entries: list[AuditEntry] = [running(1), firing(2), running(3, "mem")]
+    lsn = 4
     for _ in range(100):
         entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
         lsn += 2
@@ -352,8 +357,8 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> No
     counts = column_counts(strip_of(view, "cpu"))
     assert [n for _, _, n in counts] == [1], counts
 
-    entries = [config(1, "cpu@v1", "mem@v1"), firing(2), resolved(3)]
-    lsn = 4
+    entries = [running(1), firing(2), resolved(3), running(4, "mem")]
+    lsn = 5
     for _ in range(100):
         entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
         lsn += 2
@@ -437,7 +442,7 @@ def test_each_column_counts_its_own_transitions_in_any_history(steps: list[bool]
     LSNs, a decision on the first LSN past a column's end included in the
     next column only; together, every decision once. The decisions are the
     fixture's own, never read back from the page."""
-    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
+    entries: list[AuditEntry] = [running(0), running(1, "mem")]
     lsn, cpu, up = 2, [], False
     for decides in steps:
         if decides:

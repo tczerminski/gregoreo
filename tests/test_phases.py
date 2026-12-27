@@ -79,7 +79,7 @@ def test_edge_of_names_every_row_and_a_sample_is_the_default_cause() -> None:
 def test_every_other_pair_is_refused() -> None:
     assert issubclass(phases.IllegalTransition, ValueError)
     expected = _expected()
-    # Every cause, CONFIG too: a config never moves a series, so no row names it.
+    # Every cause, CHECK_DEFINED too: a definition never moves a series, so no row names it.
     refused = [triple for triple in itertools.product(P, P, Cause) if triple not in expected]
     assert len(refused) == 4 * 4 * len(Cause) - 13
     for before, after, cause in refused:

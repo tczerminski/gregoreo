@@ -8,7 +8,7 @@
   and no delivery position);
   amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): no round before the roll;
   amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): a section with the
-  definitions in force
+  definitions in force; amended 2026-12-26: no config in the snapshot, version 9
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -95,7 +95,7 @@ finds belong together.
   - only decisions of identities applied at the snapshot's LSN stay owed
     (replay keeps nothing else; so a `subscribe`d check owes nothing across
     a restart on either path);
-  - a `CheckRemoved` supersedes every earlier decision of its identity:
+  - a `CheckClosing` supersedes every earlier decision of its identity:
     what it owed is dropped, not sent before the closing (revises ADR
     0026). A full replay rebuilds owed decisions of every check configured
     today, a snapshot of those configured then; dropping them on both
@@ -259,3 +259,19 @@ snapshot. The codec refuses any other, on writing and on reading. The version is
 `ingest` has no delivery round (ADR [0032](0032-serve-and-query-are-separate-processes.md)). The
 roll comes at the end of a batch and of a drop, once the checks have decided, so the snapshot
 holds what they owe.
+
+## Amended 2026-12-26: the definitions in force are the only word on what runs
+
+The snapshot has no `ConfigApplied`, as there is none (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)). Its definitions in force say which
+checks are applied at its LSN. They are ascending by name, each name once, since a name has one
+definition at a time (ADR
+[0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). By identity, as before, two
+versions of one name could stand side by side, and the codec would have had to look for it.
+
+A section with a check's state needs its identity in force. So a check added with `subscribe` has
+none: after a restart it is new, and warms up. The version is 9. Another one is refused by its
+number, and the directory is left as it was.
+
+What step 4 says of a `ConfigApplied` before the snapshot's LSN holds for a definition and a removal
+there: they close and announce nothing.

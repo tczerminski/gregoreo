@@ -50,13 +50,14 @@ from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
 from tests.audit_entries import (
     DOWN,
+    V1,
     WEB,
-    config,
     delivered,
     delivery,
     firing,
     quarantined,
     resolved,
+    running,
 )
 from tests.board_store import (
     FLAPS,
@@ -228,16 +229,16 @@ def evidence_of(board: Board, alert: Mapping[str, Any]) -> EvidenceAnswer:
 
 def check_state(board: Board, name: str) -> tuple[str, int]:
     """A check's state as the view has it, and its open alerts: quarantined
-    while quarantined, dead when no config runs it, else firing with any
+    while quarantined, removed when no version runs, else firing with any
     open, else ok."""
     sections = board.shard["checks"]
-    by_section = {s: sections[s] for s in ("live", "quarantined", "dead")}
+    by_section = {s: sections[s] for s in ("live", "quarantined", "removed")}
     section = next(s for s, names in by_section.items() if name in names)
     count = sum(1 for a in board.shard["open_alerts"] if a["check"] == name)
     if section == "quarantined":
         return "quarantined", count
-    if section == "dead":
-        return "dead", count
+    if section == "removed":
+        return "removed", count
     return ("firing" if count else "ok"), count
 
 
@@ -514,7 +515,7 @@ def _version_change_page(tmp_path: Path) -> str:
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    return episode_page(found, chart, unsent=())
+    return episode_page(found, chart, unsent=(), places={})
 
 
 def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board: Board) -> None:
@@ -709,8 +710,8 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
 def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
     tmp_path: Path,
 ) -> None:
-    """warm arrives with a config while hosts a and b are over its threshold:
-    both its episodes open at the config's LSN. The first announcement is
+    """warm is defined while hosts a and b are over its threshold: both its
+    episodes open at the definition's LSN. The first announcement is
     told, the second fails. On warm's page the told episode carries no ✗;
     the other one does (each as its evidence says)."""
     data = tmp_path / "data"
@@ -816,7 +817,7 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board: Board) 
         assert first_badge(state).attrs["data-badge"] == row.attrs["data-state"]
 
 
-def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path: Path) -> None:
+def test_a_removed_and_a_quiet_check_read_removed_and_ok(tmp_path: Path) -> None:
     from gregoreo.query.application.fragments import page_model, status_page
     from tests.explain_store import WALL, A, Receipts, hot, warm
     from tests.stores import open_disk_store
@@ -832,10 +833,10 @@ def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path: Path) -> None:
         html = status_page(page_model(explorer.view), _READER, "1-0")
     rows = {r.attrs["data-check"]: r for r in tree(html).having("data-check")}
     assert set(rows) == {"hot", "warm"}, set(rows)
-    assert rows["hot"].attrs["data-state"] == "dead"
+    assert rows["hot"].attrs["data-state"] == "removed"
     assert rows["warm"].attrs["data-state"] == "ok"
-    assert first_badge(rows["hot"]).attrs["data-badge"] == "dead"
-    assert "dead" in first_badge(rows["hot"]).text()
+    assert first_badge(rows["hot"]).attrs["data-badge"] == "removed"
+    assert "removed" in first_badge(rows["hot"]).text()
     assert "ok" in first_badge(rows["warm"]).text()
     for row in rows.values():
         assert segment_states(strips(row)[0])[-1] == row.attrs["data-state"]
@@ -1162,14 +1163,15 @@ def mark_box(mark: Node, scale: float = 1.0) -> tuple[str, float, float, float]:
 
 EVENT_KINDS = {
     "transition",
+    "check_defined",
     "check_removed",
     "check_quarantined",
     "delivery_failed",
     "delivery_restored",
     "scraping_leader_changed",
 }
-"""The fact kinds the event lane draws (with each delivery): a config change
-is the version lane's."""
+"""The fact kinds the event lane draws (with each delivery). A definition is drawn in the
+version lane too, where the version changes."""
 
 
 def fact_symbol(row: Mapping[str, object]) -> str:
@@ -1207,6 +1209,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board: Board) -> No
 
 KIND_WORDS = {
     "transition": "decision",
+    "check_defined": "check defined",
     "check_removed": "removed",
     "check_quarantined": "quarantined",
     "delivery_failed": "delivery failed",
@@ -1261,7 +1264,7 @@ def test_no_two_event_marks_overprint(board: Board) -> None:
 
     for alert in board.alerts:
         e = alert["evidence"]
-        said = [title for _, _, _, title, _ in events(e, placed(e), {})]
+        said = [title for _, _, _, title, _ in events(e, placed(e, places={}), {}, places={})]
         for strip in strips(tree(alert["html"]).by_id("strip")):
             marks = event_marks(strip)
             for scale in SCALES:
@@ -1317,7 +1320,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board: Boar
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
     start, end = t1 - 60_000, t2 + 60_000
-    strip = tree(episode_strip(e, start, end, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(e, start, end, CHART_WIDTH, places={})).tagged("svg")[0]
     at = {mark_box(m)[0]: mark_box(m)[1:3] for m in event_marks(strip)}
     x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
     decision = fact_symbol(e["facts"][0])
@@ -1336,7 +1339,9 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board: Board) ->
     from gregoreo.query.application.strips import episode_strip
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
-    strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH, places={})).tagged("svg")[
+        0
+    ]
     walls = [m for m in event_marks(strip) if "wall" in m.classes()]
     assert len(walls) == 2  # the delivery and the quarantine
     for mark in walls:
@@ -1366,6 +1371,8 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         decision,
         {**decision, "lsn": decision["lsn"] + 1, "inputs": []},
         {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
+        {**wall, "kind": "check_defined", "lsn": decision["lsn"] + 7, "identity": "hot@x"}
+        | {"change": None, "again": True},
         {**wall, "kind": "check_quarantined", "lsn": decision["lsn"] + 3, "identity": "hot@x"}
         | {"error": "E: x", "failure": None},
         {**wall, "kind": "delivery_failed", "lsn": decision["lsn"] + 4, "error": "down"},
@@ -1374,11 +1381,15 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
         | {"previous": "n1", "leader": "n2"},
     ]
     every = e | {"facts": rows}
-    drawn = {symbol for _, symbol, _, _, _ in events(every, placed(every), {})}
+    drawn = {
+        symbol for _, symbol, _, _, _ in events(every, placed(every, places={}), {}, places={})
+    }
     expected = {fact_symbol(row) for row in rows} | {"mail"}
     assert drawn == expected, drawn ^ expected
     assert drawn <= sprite_symbols()
-    strip = tree(episode_strip(every, t - 60_000, t + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    strip = tree(episode_strip(every, t - 60_000, t + 60_000, CHART_WIDTH, places={})).tagged(
+        "svg"
+    )[0]
     assert assert_marks_name_their_facts(strip, every, "every kind") == len(rows) + 1
 
 
@@ -1394,12 +1405,15 @@ def test_no_event_mark_is_clipped(board: Board) -> None:
     for alert in board.alerts:
         for strip in strips(tree(alert["html"]).by_id("strip")):
             assert_no_event_mark_clipped(strip, alert["check"])
-    e = max((a["evidence"] for a in board.alerts), key=lambda e: len(events(e, placed(e), {})))
-    times = [t for t, _, _, _, _ in events(e, placed(e), {})]
+    e = max(
+        (a["evidence"] for a in board.alerts),
+        key=lambda e: len(events(e, placed(e, places={}), {}, places={})),
+    )
+    times = [t for t, _, _, _, _ in events(e, placed(e, places={}), {}, places={})]
     assert len(times) >= 3, times
     end = min(times)
     for width in (CHART_WIDTH, PHONE_WIDTH):
-        strip = tree(episode_strip(e, end - 60_000, end, width)).tagged("svg")[0]
+        strip = tree(episode_strip(e, end - 60_000, end, width, places={})).tagged("svg")[0]
         assert len(event_marks(strip)) == len(times)
         assert_no_event_mark_clipped(strip, f"right edge at {width}")
 
@@ -1890,7 +1904,7 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
 # Live updates: the row, the banner and the counts move together.
 
 
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
@@ -1917,7 +1931,7 @@ def board_numbers(html: str) -> dict[str, Any]:
     ("entries", "expected"),
     [
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILED),
+            (running(1), firing(2), FAILED),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1927,7 +1941,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="a-failing-delivery",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILED, RESTORED),
+            (running(1), firing(2), FAILED, RESTORED),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1937,7 +1951,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="restored",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
+            (running(1), firing(2), quarantined(4, failed_lsn=3)),
             {
                 "check": "quarantined",
                 "sent": "0 of 1 sent",
@@ -1947,7 +1961,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="quarantined",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2)),
+            (running(1), firing(2)),
             {
                 "check": "firing",
                 "sent": "0 of 1 sent",
@@ -1957,7 +1971,7 @@ def board_numbers(html: str) -> dict[str, Any]:
             id="decided",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
+            (running(1), firing(2), delivered(3, delivery(2))),
             {
                 "check": "firing",
                 "sent": "1 of 1 sent",
@@ -1980,10 +1994,10 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(
 
 def test_a_run_of_failed_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
-    entries: list[AuditEntry] = [config(1, "cpu@v1"), firing(2)]
+    entries: list[AuditEntry] = [running(1), firing(2)]
     lsn = 3
     for _ in range(pairs):
-        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, lsn)))
+        entries.append(DeliveryFailedEntry(lsn, DeliveryFailed("cpu", V1, WEB, 2, DOWN, lsn)))
         entries.append(DeliveryRestoredEntry(lsn + 1, DeliveryRestored(lsn + 1)))
         lsn += 2
     view, _ = folded(*entries)
@@ -2070,11 +2084,11 @@ def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> No
     decision: "1 notification owed" (the banner said 0, while ingest held
     it owed)."""
     view, _ = folded(
-        config(1, "cpu@v1"),
+        running(1),
         firing(2),
         delivered(3, delivery(2)),
         resolved(4),
-        DeliveryFailedEntry(5, DeliveryFailed("cpu", "v1", WEB, 4, DOWN, 40)),
+        DeliveryFailedEntry(5, DeliveryFailed("cpu", V1, WEB, 4, DOWN, 40)),
     )
     page = tree(page_of(view))
     banner = one(page.having("data-problem", "delivery_failed"), "delivery banners")
@@ -2365,7 +2379,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
     chart = alert["chart"] | {"note": note}
-    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=()))
+    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=(), places={}))
     drawn = charts(page)
     assert len(drawn) == 2
     for svg in drawn:
@@ -2386,7 +2400,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     e = alert["evidence"]
     opening = e["opened"]["inputs"][0]
     chart = alert["chart"] | {"points": [(opening["timestamp"], opening["value"])]}
-    page = tree(episode_page(e, chart, ASSETS, unsent=()))
+    page = tree(episode_page(e, chart, ASSETS, unsent=(), places={}))
     assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
     assert page.by_id("marbles").having("data-empty")
 
@@ -2584,8 +2598,8 @@ def test_a_collapsed_run_says_how_long_each_lasted(board: Board) -> None:
 
 
 def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) -> None:
-    """Two definitions known (an identity before this one, say) but no config
-    change among the episode's facts: one version held the whole window,
+    """Two definitions known (an identity before this one, say) but no
+    change of the check among the episode's facts: one version held the whole window,
     and the header names it. The lane was drawn whenever two were known."""
     from gregoreo.query.application.alert_page import episode_page
 
@@ -2594,8 +2608,8 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) ->
     [(identity, entry)] = e["definitions"].items()
     other = identity.rpartition("@")[0] + "@" + "0" * 16
     two = e | {"definitions": {other: entry, identity: entry}}
-    assert not any(row["kind"] == "config_applied" and row.get("change") for row in e["facts"])
-    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=()))
+    assert not any(row["kind"] == "check_defined" for row in e["facts"])
+    page = tree(episode_page(two, alert["chart"], ASSETS, unsent=(), places={}))
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
@@ -2633,7 +2647,7 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> No
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    page = tree(episode_page(found, chart, unsent=()))
+    page = tree(episode_page(found, chart, unsent=(), places={}))
     assert [g for g in page.tagged("g") if "band" in g.classes()]
 
 
@@ -2647,8 +2661,8 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
     found = two_versions(tmp_path)
     [t] = [
         t
-        for t, row in placed(found)
-        if row["kind"] == "config_applied" and row.get("change") is not None
+        for t, row in placed(found, places={})
+        if row["kind"] == "check_defined" and row["change"] is not None
     ]
 
     def lane(end: int) -> bool:
@@ -2661,7 +2675,8 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
             "beyond_retention": False,
         }
         return any(
-            "band" in g.classes() for g in tree(episode_page(found, chart, unsent=())).tagged("g")
+            "band" in g.classes()
+            for g in tree(episode_page(found, chart, unsent=(), places={})).tagged("g")
         )
 
     assert not lane(t)
@@ -3122,8 +3137,6 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
             seen["open"] += 1
             continue
         seen["closed"] += 1
-        if closed["at"] is None:
-            continue  # a removal: no time of its own
         end = iso_time(closed["at"])
         holders = [
             (name, t.attrs.get("data-clock"))

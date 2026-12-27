@@ -12,7 +12,10 @@
   `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25 by [0082](0082-delivered-names-its-notifications.md): format 2;
   amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): format 3, with each
-  check's definition
+  check's definition;
+  amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
+  format 4, with the time a check was removed;
+  amended 2026-12-26: format 5, without the applied config
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -40,7 +43,7 @@ The decisions:
 - **A separate file, `audit.log`, on the log's medium**, compact and
   append-only. The only stateful file this project adds.
 - **Every domain event except raw data.** In: decisions (`AlertTransition`)
-  with what decided them, `CheckRemoved`, `ConfigApplied`, `SeriesDropped`,
+  with what decided them, `CheckClosing`, `ConfigApplied`, `SeriesDropped`,
   `RetentionForced`, `Delivered`. Out: `SampleAppended` and
   `SeriesDefined`. **Events added later are in by default**: `DATA_EVENTS`
   (domain/audit.py) lists what is out, and the store hands the audit
@@ -236,7 +239,7 @@ How it is built:
   into files that recovery no longer reads.
 - A crash between the WAL and the audit, followed by a start with a config
   that no longer has a check, loses that check's decisions of the last
-  write from the audit; its `CheckRemoved` is there, as delivery has it.
+  write from the audit; its `CheckClosing` is there, as delivery has it.
 
 ## Amendment (2026-12-13): the audit log is chunks linked by hashes (planned)
 
@@ -346,8 +349,8 @@ samples become WAL events). The second half did not hold: the audit did
 get a new kind and a format number (see the next amendment). Not built:
 the `audit` process and its chunks; `ingest` still writes `audit.log`
 itself, and a config's announcements, a dropped series' closings and
-`CheckRemoved` are not decisions of a sample: they are written to the
-audit, and `CheckRemoved` is held by the snapshot too.
+`CheckClosing` are not decisions of a sample: they are written to the
+audit, and `CheckClosing` is held by the snapshot too.
 
 Options were:
 
@@ -413,3 +416,17 @@ The body of a `Delivered` names its notifications and has no position (ADR
 [0082](0082-delivered-names-its-notifications.md)), so `AUDIT_FORMAT_VERSION` is 2. An audit of
 format 1 is refused by its number, by a start, by `verify` and by a follower. The body is the
 WAL's payload, as before, so there is still one codec for both.
+
+## Amended 2026-12-26: format 5, without the applied config
+
+`ConfigApplied` is gone (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)), and its entry with it.
+`AUDIT_FORMAT_VERSION` is 5. Kind 2 is refused as unknown and is never given to another entry.
+
+Two orders of entries at one LSN are left for the facts of a check, and the scanner refuses any
+other: a `CheckRemovedEntry` alone, which is a removal; or a `CheckDefinedEntry`, then at most one
+`CheckRemovedEntry` of the version that it ended, then the alerts that it announced. The cause
+stored in an announcement is `check_defined`, with the code that `config` had, 1. The format's number
+tells the two apart.
+
+An audit of format 4 is refused by its number, by a start, by `verify` and by a follower.

@@ -30,6 +30,7 @@ from gregoreo.facts.domain import DeliveryRestored, ErrorValue, Labels, SeriesDe
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.series import Sample
@@ -59,8 +60,9 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
-from tests import medium_tools, restart_tools
-from tests.check_facts import CPU_80_IDENTITY, UP_IDENTITY
+from tests import check_removed_bytes, log_tools, medium_tools, restart_tools
+from tests.check_facts import AT, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
+from tests.definitions_in_force import InForce, append_fact
 from tests.definitions_kept import Kept, cpu, up
 from tests.stores import (
     compact_inline,
@@ -70,6 +72,7 @@ from tests.stores import (
     memory_events,
     open_disk_store,
     open_full_read_store,
+    open_test_store,
     read_segment,
     whole_records,
     with_log,
@@ -1499,5 +1502,151 @@ def test_verify_reads_a_log_with_definitions_and_writes_nothing(tmp_path: Path) 
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
     with DiskMedium(tmp_path, base_of) as medium:
         kept = Kept.of(medium)
-    assert list(kept.in_force) == [CPU_80_IDENTITY, UP_IDENTITY]
-    assert kept.in_force[UP_IDENTITY].lsn < kept.first.lsn
+    assert [entry.event.identity for entry in kept.in_force.values()] == [
+        CPU_80_IDENTITY,
+        UP_IDENTITY,
+    ]
+    assert kept.in_force["up"].lsn < kept.first.lsn
+
+
+# --- a removal and the definition it cites ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Lives:
+    """A log of four closed segments and the active one, a fact in each closed one: `UP`'s
+    definition, a fact that is no check's, `CPU_90`'s definition, and one more like the second."""
+
+    medium: MemoryMedium
+    log: LogWriter
+    lsns: list[int]
+
+    @classmethod
+    def written(cls) -> _Lives:
+        m = MemoryMedium()
+        log, live, lsns = log_tools.recovered(m, 1), InForce(), []
+        for fact in ((UP, AT), DeliveryRestored(AT), (CPU_90, AT), DeliveryRestored(AT + 1)):
+            entry = append_fact(log, live, fact)
+            assert log.roll(live.snapshot)
+            lsns.append(entry.lsn)
+        return cls(m, log, lsns)
+
+    @property
+    def end(self) -> int:
+        """Where the next record goes."""
+        name = segment_name(self.log.segments()[-1].start)
+        return base_of(name) + self.medium.size(name)
+
+    def damaged_by(self, cited: int) -> None:
+        """Close the log, and put a removal of `UP` that cites the LSN after its end."""
+        end, active = self.end, segment_name(self.log.segments()[-1].start)
+        self.log.close()
+        payload = check_removed_bytes.payload_of(end - cited)
+        assert medium_tools.append_record(self.medium, active, 30, payload) == end
+
+
+def _up_removed(log: LogWriter, definition: int) -> int:
+    return _removed(log, UP_IDENTITY, definition)
+
+
+@pytest.mark.parametrize("form", ["seg", "col"])
+def test_a_removal_whose_definition_is_retained_verifies(form: str) -> None:
+    # In a segment a start leaves unread, as it was written and compacted: the distance
+    # counts LSNs, not the bytes of a file.
+    lives = _Lives.written()
+    if form == "col":
+        log_tools.compact(lives.log, lives.medium, 0)
+    removal = _up_removed(lives.log, lives.lsns[0])
+    lives.log.close()
+    before = medium_tools.files(lives.medium)
+    report = verify_log(lives.medium, None)
+    assert (report.segments, report.beyond_retention) == (5, ())
+    assert medium_tools.files(lives.medium) == before
+    log = log_tools.recovered(lives.medium, 1)  # and a start takes it unlooked up
+    assert log.segments()[-1].start < removal
+    log.close()
+
+
+def _removed(log: LogWriter, identity: str, definition: int) -> int:
+    name, version = identity.split("@")
+    [recorded] = log.append(CheckRemoved(name, version, AT + 2), context=(definition,))
+    log.audit([Audited(recorded.lsn, recorded.event)])
+    return recorded.lsn
+
+
+def test_a_removal_whose_definition_retention_deleted_is_beyond_retention() -> None:
+    lives = _Lives.written()
+    for start in [segment.start for segment in lives.log.segments()[:3]]:
+        log_tools.delete_first(lives.log, start)
+    cited = {CPU_90_IDENTITY: lives.lsns[2], UP_IDENTITY: lives.lsns[0]}
+    removals = {identity: _removed(lives.log, identity, lsn) for identity, lsn in cited.items()}
+    lives.log.close()
+    before = medium_tools.files(lives.medium)
+    report = verify_log(lives.medium, None)
+    assert report.start > max(cited.values())
+    # One line for each: which removal, and which LSN nobody can look up any more.
+    assert report.beyond_retention == tuple(
+        f"{identity} removed at LSN {removals[identity]}: "
+        f"its definition at LSN {lsn} is beyond retention"
+        for identity, lsn in cited.items()
+    )
+    assert report.quarantined == ()
+    assert medium_tools.files(lives.medium) == before
+    with open_test_store(lives.medium, []) as store:
+        assert store.snapshot(1 << 40).definitions == {}
+    assert medium_tools.files(lives.medium) == before
+
+
+def test_the_floor_is_the_first_segment_retained() -> None:
+    # `UP`'s definition is the last fact of the segment that is gone, `CPU_90`'s the first of
+    # one that is not.
+    lives = _Lives.written()
+    for start in [segment.start for segment in lives.log.segments()[:2]]:
+        log_tools.delete_first(lives.log, start)
+    assert lives.lsns[0] < lives.log.segments()[0].start < lives.lsns[2]
+    _removed(lives.log, CPU_90_IDENTITY, lives.lsns[2])
+    assert verify_log(copied(lives.medium), None).beyond_retention == ()
+    removal = _up_removed(lives.log, lives.lsns[0])
+    lives.log.close()
+    [line] = verify_log(lives.medium, None).beyond_retention
+    assert line.startswith(f"{UP_IDENTITY} removed at LSN {removal}: ")
+
+
+@pytest.mark.parametrize("back", [1, 0], ids=["below the floor", "the first byte retained"])
+def test_a_wrong_cause_nobody_can_look_up_is_refused_all_the_same(back: int) -> None:
+    """The oldest snapshot still says at which LSN `UP` was defined, so a removal that cites
+    another is wrong wherever that LSN is: `verify` and a start refuse it."""
+    lives = _Lives.written()
+    log_tools.delete_first(lives.log, 0)
+    floor = lives.log.segments()[0].start
+    lives.damaged_by(floor - back)
+    log_tools.verify_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{floor - back}\b")
+    _start_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{floor - back}\b")
+
+
+def _start_refuses(medium: MemoryMedium, match: str) -> None:
+    """With the check that is said to be removed, and without it."""
+    before = medium_tools.files(medium)
+    for checks in ([], [Check("up", {"__name__": "up"}, 0.5)]):
+        with pytest.raises(WALCorrupted, match=match):
+            open_test_store(medium, checks)
+        assert medium_tools.files(medium) == before
+
+
+@pytest.mark.parametrize("cited", [1, 2], ids=["no definition", "another check's definition"])
+def test_a_wrong_cause_in_a_segment_a_start_leaves_unread_is_refused_by_the_start(
+    cited: int,
+) -> None:
+    lives = _Lives.written()
+    lsn = lives.lsns[cited]
+    unread = len(lives.log.segments()) - 2
+    assert lsn < lives.log.segments()[unread].start
+    lives.damaged_by(lsn)
+    # The log's own recovery looks up none that is so old: the snapshot's definitions do.
+    log_tools.recovered(lives.medium, 1).close()
+    _start_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{lsn}\b")
+    log_tools.verify_refuses(lives.medium, rf"{UP_IDENTITY}.*\b{lsn}\b")
+    before = medium_tools.files(lives.medium)
+    with pytest.raises(WALCorrupted, match=UP_IDENTITY):
+        log_tools.recovered(lives.medium, 1, full_read=True)
+    assert medium_tools.files(lives.medium) == before

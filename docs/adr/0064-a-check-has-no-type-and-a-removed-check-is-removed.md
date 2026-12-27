@@ -1,8 +1,12 @@
 # 64. A check has no type, and a check no version of which runs is "removed"
 
-- Status: Accepted (to be implemented together with checks submitted as
-  facts); amended by [0066](0066-names-in-the-code-are-the-glossarys-terms.md)
-  (the names the code takes)
+- Status: Accepted (`removed` is in the code, the answers and the pages; the
+  definition without a `type` is not); amended by
+  [0066](0066-names-in-the-code-are-the-glossarys-terms.md)
+  (the names the code takes); amended 2026-12-26: `removed` came before the
+  definition's format change (below); amended 2026-12-26 by
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a removal
+  is a fact, `CheckRemoved`
 - Date: 2026-12-18
 - Amends: [0043](0043-one-check-type.md) (the name of the one kind of
   check), [0048](0048-domain-driven-design.md) (one language)
@@ -20,7 +24,7 @@ one gap in the model showed up too.
   can never be taken (`board.py`, `marbles.py`). On screen, "threshold
   check" suggests there are other kinds.
 - **"dead" and "removed".** `removed` is said of an identity, a version
-  that a config dropped (`CheckRemoved`). `dead` is said of a name: no
+  that a config dropped (`CheckClosing`). `dead` is said of a name: no
   version of it runs any more. An operator sees one event, a check
   taken away, under two words. "dead" also reads as a failure, when it
   was a deliberate removal.
@@ -52,7 +56,20 @@ one gap in the model showed up too.
   the glossary and the page. Once checks are submitted as facts, a
   removal is an explicit command with a time, not an absence from the
   newest config, so the state follows an event, not a gap.
-- **Both changes land with checks submitted as facts.** That change
+- **`removed` came first** (amended 2026-12-26), when the pages began to tell a
+  check by its definitions and removals
+  ([0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It changes
+  no stored byte, so it had no format to wait for. `removed` is said of a check
+  and no longer of a version: a version that another one replaced was changed,
+  and "removed" there told one edit as two events. What closed an alert is
+  worded by what did it: `defined check` or `removed check`.
+- **A removal is a fact with a time** (amended 2026-12-26). `ingest` writes a
+  `CheckRemoved` for each check that its config no longer has
+  ([0026](0026-config-from-the-repo-identity-and-config-applied.md)), so the state
+  `removed` follows that fact, and no reader compares two lists. The request itself still
+  comes from the config, read at a start; through the ingest port it is planned.
+- **The definition loses its `type` with checks submitted as facts.** (Amended 2026-12-26: this
+  said "both changes"; `removed` came first, see above.) That change
   writes a new definition format and refuses old data directories. So
   dropping `type` costs no compatibility, and it changes the check's
   version hash once, along with every other definition.

@@ -19,7 +19,9 @@ from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.owed import name_of
 
-type ClosedBy = Literal["sample", "drop", "removed"]
+type ClosedBy = Literal["sample", "drop", "defined", "removed"]
+"""What closed an alert: a sample, the drop of its last firing series, a definition that gave
+its check another version, or its check's removal."""
 
 
 def group_key(labels: Labels) -> str:
@@ -100,8 +102,9 @@ class Episode:
     made, so no reader finds it again among `facts` (where it is the
     first). `version` is the identity it is held under now: the one that
     opened it, or the one a version change continued it under (the change is
-    a row in `facts`). `facts`: its transitions, the removal that closed or
-    continued it, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
+    a row in `facts`). `facts`: its transitions, the removal that closed it, each
+    definition that opened it, closed it or continued it, with the closing of the
+    version before, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
     audit order. `deliveries`: each Delivery of its decisions, one receipt
     per entry, or none in the entry of a delivery to nobody (see
     `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
@@ -135,7 +138,7 @@ class Episode:
     @property
     def notifications(self) -> list[NotificationName]:
         """The names of its decisions' notifications, in audit order: at least the
-        opening's. A removal and the announcement after it share one LSN."""
+        opening's. A closing and the announcement after it share one LSN."""
         return [
             name_of(fact)
             for fact in self.facts

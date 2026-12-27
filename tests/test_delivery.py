@@ -16,7 +16,7 @@ from gregoreo.facts.domain import (
     Recorded,
     SampleAppended,
 )
-from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved, Notification
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckClosing, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.series import Sample
@@ -297,7 +297,6 @@ def test_a_delivery_to_nobody_is_a_fact_also_beside_a_failure_of_its_lsn() -> No
     assert rtypes == [
         RecordType.CHECK_DEFINED,
         RecordType.CHECK_DEFINED,
-        RecordType.CONFIG_APPLIED,
         RecordType.EVENTS,
         RecordType.DELIVERED,
         RecordType.DELIVERY_FAILED,
@@ -432,7 +431,7 @@ def test_restored_is_written_by_a_start_with_nothing_owed() -> None:
 
 
 def test_a_failing_closing_names_no_group() -> None:
-    # A removed check's closing (CheckRemoved) is about every alert of it,
+    # A removed check's closing (CheckClosing) is about every alert of it,
     # so the fact's group is None, as in its name.
     medium = MemoryMedium()
     store = _store_on(medium, [cpu_high()], FlakyReceiver())
@@ -440,7 +439,7 @@ def test_a_failing_closing_names_no_group() -> None:
     medium = medium.crash()
     store = _store_on(medium, (), FlakyReceiver(down=True))  # the check goes
     [closing] = store.owed
-    assert isinstance(closing, CheckRemoved)
+    assert isinstance(closing, CheckClosing)
     [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailed)]
     assert (failed.check, failed.version, failed.group, failed.lsn) == (
         "cpu_high",
@@ -474,7 +473,6 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
     kinds = [type(e).__name__ for e in entries]
     assert kinds == [
         *["CheckDefinedEntry"] * 3,
-        "ConfigEntry",
         "PhaseEntry",  # cpu_high's series fires at the poisoned sample
         "TransitionEntry",  # and its alert
         "PhaseEntry",  # cpu_very_high's too
@@ -484,8 +482,8 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         "DeliveryFailedEntry",  # cpu_very_high did not
     ]
     assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
-    assert {e.lsn for e in entries[4:8]} == {poisoned}
-    assert poisoned < entries[8].lsn
+    assert {e.lsn for e in entries[3:7]} == {poisoned}
+    assert poisoned < entries[7].lsn
     # And a restart's catch-up leaves them as they are.
     with _shard_store(m.crash(), Clock(5), healthy(), FlakyReceiver(down=True)) as store:
         assert list(store.audit())[: len(entries)] == entries
@@ -534,8 +532,8 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
         )
 
     # A new log's catalog (header, end), audit header and segment start
-    # (header, snapshot, end): 6. Then the check's definition, the config, two
-    # samples, DeliveryFailed, Delivered, DeliveryRestored: 7, plus the series'
-    # catalog entry and the audit's 6 appends, one after each write that
+    # (header, snapshot, end): 6. Then the check's definition, two
+    # samples, DeliveryFailed, Delivered, DeliveryRestored: 6, plus the series'
+    # catalog entry and the audit's 5 appends, one after each write that
     # had something to audit (a Delivered and the DeliveryRestored after it are one).
-    assert for_each_failure(_failing_scenario, check) == 6 + 7 + 1 + 6
+    assert for_each_failure(_failing_scenario, check) == 6 + 6 + 1 + 5

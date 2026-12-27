@@ -1,6 +1,6 @@
 # The lifecycle of a notification: `Owed`
 
-A notification is an alert's transition or a removed check's closing. `Owed`
+A notification is an alert's transition or a check's closing. `Owed`
 in [owed.py](../domain/owed.py) says which of them still have to go out. It
 is one machine per notification, with its states, events and table inside
 the class (`Owed.State`, `Owed.Event`, `Owed.TRANSITIONS`). The diagram draws
@@ -19,13 +19,13 @@ name `Owed` does not hold.
 
 | Event | What causes it | Refused |
 |---|---|---|
-| `DECIDED` | `decided`: a check moved an alert, or a config removed a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
+| `DECIDED` | `decided`: a check moved an alert, a definition announced one, or a fact ended a version of a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
 | `DELIVERED` | `delivered`: the notification went out | the name is not owed: `NotOwed` |
 | `SUPERSEDED` | `decided` of a closing: one for each notification owed of the same check in the same version. `quarantined`: one for each alert owed of that check in that version, from the LSN it failed at on | never: only what is owed is superseded |
 
 `ingest` applies these to the facts of the WAL. `query` (`ShardView`) applies them to
 all of the audit's entries, through `audited`, so of a sound log the two owe the same
-([with two exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-two-cases)).
+([with three exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-three-cases)).
 
 `deliver` (`Deliverer`) goes through `audited` too, over the whole audit, so at its start it
 owes what `query` does. While it runs it also takes out what `ingest` has acknowledged, before

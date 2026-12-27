@@ -1,11 +1,10 @@
-"""A check's identity, the config that was applied, and what a change sends (docs/adr/0026).
+"""A check's identity, the facts that say which checks run, and what a change sends
+(docs/adr/0026, 0086).
 
 A changed check is a new check: its old identity (name@content hash) goes,
-a new one comes. `ConfigApplied` records every change of the set of
-identities, and its LSN is where the store closes all alerts of each
-identity that went (one CheckRemoved) and announces those of identities
-that came. Receivers are
-never left with an alert nobody will resolve.
+a new one comes. A `CheckDefined` or a `CheckRemoved` records every change, and its LSN is
+where the store closes all alerts of the identity that went (one CheckClosing) and announces
+those of the identity that came. Receivers are never left with an alert nobody will resolve.
 """
 
 from typing import Any
@@ -13,7 +12,6 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
     Delivered,
     Delivery,
     Labels,
@@ -27,17 +25,16 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     Notification,
     Samples,
     SeriesPhase,
 )
-from gregoreo.facts.domain.checks.definition import CheckDefined
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, canonical
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
@@ -92,12 +89,21 @@ def event_at(m: MemoryMedium, lsn: int) -> object:
     return event
 
 
-def configs(m: MemoryMedium) -> list[Recorded[ConfigApplied]]:
-    return [r for r in events(m) if holds(r, ConfigApplied)]
+def facts(m: MemoryMedium) -> list[Recorded[Any]]:
+    """The definitions and the removals of checks, in the order of the log."""
+    return [r for r in events(m) if isinstance(r.event, CheckDefined | CheckRemoved)]
+
+
+def told(m: MemoryMedium) -> list[tuple[str, str]]:
+    """What `facts` says, each by its identity."""
+    return [
+        ("defined" if isinstance(r.event, CheckDefined) else "removed", r.event.identity)
+        for r in facts(m)
+    ]
 
 
 def what(n: Notification) -> tuple[Any, ...]:
-    if isinstance(n, CheckRemoved):
+    if isinstance(n, CheckClosing):
         return (n.check, REMOVED)
     return (n.check, n.from_state, n.to_state)
 
@@ -112,8 +118,8 @@ def test_removing_a_check_closes_all_its_alerts_once() -> None:
     with delivering(open_memory_store(m, []), n):
         pass
     # One closing for the check, naming no series: "close all of cpu_high@v".
-    [applied] = configs(m)[1:]
-    assert n.sent == [CheckRemoved("cpu_high", cpu_high().version, applied.lsn)]
+    [applied] = facts(m)[1:]
+    assert n.sent == [CheckClosing("cpu_high", cpu_high().version, applied.lsn)]
 
 
 def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> None:
@@ -124,13 +130,13 @@ def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> Non
     with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
     old, new = n.sent
-    assert old == CheckRemoved("cpu_high", cpu_high(0.9).version, configs(m)[1].lsn)
+    assert old == CheckClosing("cpu_high", cpu_high(0.9).version, facts(m)[1].lsn)
     assert isinstance(new, AlertTransition)
     assert what(new) == ("cpu_high", OK, FIRING)
     assert new.lsn == old.lsn
     assert new.version == cpu_high(0.8).version != old.version
-    assert new.timestamp == 1  # the newest sample of the series: when the config met the data
-    assert new.value is None  # no sample decided it, the config did
+    assert new.timestamp == 1  # the newest sample of the series: when the definition met the data
+    assert new.value is None  # no sample decided it, the definition did
 
 
 def test_changed_check_that_is_ok_now_only_closes() -> None:
@@ -144,7 +150,7 @@ def test_changed_check_that_is_ok_now_only_closes() -> None:
     assert (what(t), t.version) == (("cpu_high", REMOVED), cpu_high(0.9).version)
 
 
-def test_unchanged_checks_write_no_config_applied_and_send_nothing() -> None:
+def test_unchanged_checks_write_no_fact_and_send_nothing() -> None:
     m = MemoryMedium()
     with delivering(open_memory_store(m, [cpu_high(), mem_high()]), RecordingReceiver()) as s:
         s.append(CPU, 1, 1.0)
@@ -153,7 +159,7 @@ def test_unchanged_checks_write_no_config_applied_and_send_nothing() -> None:
     with delivering(open_memory_store(m, [mem_high(), cpu_high()]), n):
         pass
     assert n.sent == []
-    assert len(configs(m)) == 1
+    assert told(m) == [("defined", cpu_high().identity), ("defined", mem_high().identity)]
 
 
 def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
@@ -180,7 +186,7 @@ def test_a_closing_supersedes_what_the_removed_check_owed() -> None:
     # snapshot (docs/adr/0027). The re-added check announces afresh.
     with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
-    removed, added = [r.lsn for r in configs(m)][1:]
+    removed, added = [r.lsn for r in facts(m)][1:]
     assert fired < removed
     assert [(what(t), t.lsn) for t in n.sent] == [
         (("cpu_high", REMOVED), removed),
@@ -189,13 +195,13 @@ def test_a_closing_supersedes_what_the_removed_check_owed() -> None:
 
 
 def test_a_historical_closing_is_the_same_whatever_is_configured_now() -> None:
-    # Closings depend on the log's identity sets alone: replayed under any
+    # Closings depend on the log's facts alone: replayed under any
     # config, the removal at L1 is the closing the live run owed.
     for now in ([cpu_high()], [], [mem_high()], [cpu_high(0.8)]):
         m, _, live = _removed_while_down()
-        [closing] = [t for t in live if isinstance(t, CheckRemoved)]
+        [closing] = [t for t in live if isinstance(t, CheckClosing)]
         with delivering(open_memory_store(m, now), RecordingReceiver(down=True)) as s:
-            replayed = [t for t in s.owed if isinstance(t, CheckRemoved)]
+            replayed = [t for t in s.owed if isinstance(t, CheckClosing)]
         assert replayed[0] == closing, now
 
 
@@ -211,7 +217,7 @@ def test_a_removed_check_is_closed_even_with_its_resolve_owed() -> None:
         pass
     [t] = n.sent
     assert what(t) == ("cpu_high", REMOVED)
-    assert isinstance(event_at(m, t.lsn), ConfigApplied)
+    assert isinstance(event_at(m, t.lsn), CheckRemoved)
 
 
 def test_a_removed_check_is_closed_even_if_nothing_is_known_to_be_open() -> None:
@@ -237,10 +243,12 @@ def test_a_check_that_came_and_went_is_closed_once_per_identity() -> None:
     n = RecordingReceiver()
     with delivering(open_memory_store(m, []), n):
         pass
-    last = configs(m)[-1].lsn
+    # Each closed by its own removal, in the order of the names.
+    assert told(m)[-2:] == [("removed", cpu_high(0.8).identity), ("removed", mem_high().identity)]
+    cpu, mem = facts(m)[-2:]
     assert n.sent == [
-        CheckRemoved("cpu_high", cpu_high(0.8).version, last),
-        CheckRemoved("mem_high", mem_high().version, last),
+        CheckClosing("cpu_high", cpu_high(0.8).version, cpu.lsn),
+        CheckClosing("mem_high", mem_high().version, mem.lsn),
     ]
 
 
@@ -250,46 +258,36 @@ def test_a_closing_is_recorded_as_a_delivery_with_no_group() -> None:
         s.append(CPU, 1, 1.0)
     with delivering(open_memory_store(m, [], clock=lambda: 7), RecordingReceiver(), lambda: 7):
         pass
-    removed = configs(m)[-1].lsn
+    removed = facts(m)[-1].lsn
     *_, last = [r.event for r in events(m) if isinstance(r.event, Delivered)]
     # Deduplicated by (check, version, no group, lsn), like an alert's decision.
     name = NotificationName("cpu_high", cpu_high().version, None, removed)
     assert last == Delivered((Delivery(name, OK, 7, (Receipt("alice", "slack", "#oncall"),)),))
 
 
-def test_config_applied_records_the_sha() -> None:
+def test_a_start_defines_each_check_in_the_order_of_the_names() -> None:
     m = MemoryMedium()
-    checks = [mem_high(), cpu_high()]
-    with TimeSeriesStore(LogWriter(m), checks, clock=lambda: 42, config_sha="abc123"):
+    with TimeSeriesStore(LogWriter(m), [mem_high(), cpu_high()], clock=lambda: 42):
         pass
-    [applied] = configs(m)
-    assert applied.event == ConfigApplied(
-        "abc123", tuple(sorted((cpu_high().identity, mem_high().identity))), 42
-    )
+    assert [r.event for r in facts(m)] == [
+        CheckDefined.of(canonical(check), 42) for check in (cpu_high(), mem_high())
+    ]
 
 
-def test_config_applied_without_a_known_commit_has_an_empty_sha() -> None:
-    m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()]):
-        pass
-    [applied] = configs(m)
-    assert applied.event.sha == ""  # checks built in code
-
-
-def test_store_without_checks_writes_no_config_applied() -> None:
+def test_store_without_checks_writes_no_fact_of_one() -> None:
     m = MemoryMedium()
     with open_memory_store(m) as s:
         s.append(CPU, 1, 1.0)
     with open_memory_store(m):
         pass
-    assert configs(m) == []
+    assert facts(m) == []
 
 
-def test_the_first_start_with_checks_writes_config_applied_before_any_sample() -> None:
+def test_the_first_start_with_checks_defines_them_before_any_sample() -> None:
     m = MemoryMedium()
     with open_memory_store(m, [cpu_high()]) as s:
         lsn = s.append(CPU, 1, 1.0)
-    [applied] = configs(m)
+    [applied] = facts(m)
     assert lsn is not None
     assert applied.lsn < lsn
 
@@ -307,7 +305,7 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
     [t] = n.sent
     assert isinstance(t, AlertTransition)
     assert what(t) == ("cpu_high", OK, FIRING)
-    assert (t.lsn, t.timestamp) == (configs(m)[0].lsn, 3)
+    assert (t.lsn, t.timestamp) == (facts(m)[0].lsn, 3)
 
 
 def test_a_crash_before_the_closing_went_out_sends_it_again_at_the_same_lsn() -> None:
@@ -320,7 +318,7 @@ def test_a_crash_before_the_closing_went_out_sends_it_again_at_the_same_lsn() ->
     n = RecordingReceiver()
     with delivering(open_memory_store(m, [cpu_high(0.8)]), n):
         pass
-    [applied] = configs(m)[1:]  # none written again
+    [applied] = facts(m)[1:]  # none written again
     assert [(what(t), t.lsn) for t in n.sent] == [
         (("cpu_high", REMOVED), applied.lsn),
         (("cpu_high", OK, FIRING), applied.lsn),
@@ -354,7 +352,7 @@ def test_decisions_of_a_check_while_it_was_not_applied_are_discarded() -> None:
     with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     [t] = n.sent
-    assert (what(t), t.lsn) == (("cpu_high", OK, FIRING), configs(m)[-1].lsn)
+    assert (what(t), t.lsn) == (("cpu_high", OK, FIRING), facts(m)[-1].lsn)
 
 
 def test_a_subscribed_check_counts_as_new_on_the_next_start() -> None:
@@ -364,15 +362,14 @@ def test_a_subscribed_check_counts_as_new_on_the_next_start() -> None:
         s.subscribe(cpu_high())
         s.append(CPU, 1, 1.0)
     assert [what(t) for t in n.sent] == [("cpu_high", OK, FIRING)]
-    assert configs(m) == []  # subscribe writes none
+    assert facts(m) == []  # subscribe writes none
     n = RecordingReceiver()
     with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
-    # New to the config, so warmed up and its decisions discarded; but the
+    # No fact had defined it, so warmed up and its decisions discarded; but the
     # announcement starts from what receivers were told, FIRING, and the
     # check is still FIRING: nothing to say.
-    [applied] = configs(m)
-    assert applied.event.identities == (cpu_high().identity,)
+    assert told(m) == [("defined", cpu_high().identity)]
     assert n.sent == []
 
 
@@ -391,10 +388,10 @@ def test_a_subscribed_check_whose_resolve_was_owed_is_resolved_on_the_next_start
     with delivering(open_memory_store(m, [cpu_high()]), n):
         pass
     [t] = n.sent
-    assert (what(t), t.lsn) == (("cpu_high", FIRING, OK), configs(m)[0].lsn)
+    assert (what(t), t.lsn) == (("cpu_high", FIRING, OK), facts(m)[0].lsn)
 
 
-def test_config_applied_reaches_every_projection() -> None:
+def test_both_facts_reach_every_projection() -> None:
     class Recorder:
         def __init__(self) -> None:
             self.seen: list[Any] = []
@@ -403,6 +400,8 @@ def test_config_applied_reaches_every_projection() -> None:
             self.seen.append(entry.event)
 
     m = MemoryMedium()
+    with open_memory_store(m, [mem_high()]):
+        pass
     live = Recorder()
     with open_memory_store(m, [live, cpu_high()]):
         pass
@@ -411,23 +410,7 @@ def test_config_applied_reaches_every_projection() -> None:
         late = Recorder()
         s.subscribe(late)
     for r in (live, replayed, late):
-        assert [type(e) for e in r.seen] == [CheckDefined, ConfigApplied]
-
-
-def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written() -> None:
-    m = MemoryMedium()
-    checks = [Check(f"{i:03}".ljust(255, "x"), CPU, threshold=0.9) for i in range(260)]
-    with pytest.raises(ValueError, match="record"):
-        open_memory_store(m, checks)
-    assert MAX_PAYLOAD_SIZE < 260 * 255
-    assert configs(m) == []
-
-
-def test_config_applied_lists_identities_sorted_and_unique() -> None:
-    with pytest.raises(ValueError, match="identities must be sorted and unique"):
-        ConfigApplied("", ("b@1", "a@1"), 0)
-    with pytest.raises(ValueError, match="identities must be sorted and unique"):
-        ConfigApplied("", ("a@1", "a@1"), 0)
+        assert [type(e) for e in r.seen] == [CheckDefined, CheckRemoved, CheckDefined]
 
 
 def _decided(
@@ -447,15 +430,15 @@ def test_open_alerts_keep_the_newest_decided_state_per_alert() -> None:
     alerts.record(_decided("a", "2", "z", OK, FIRING, 12))  # another identity
     alerts.record(_decided("a", "1", "x", FIRING, OK, 20))
     alerts.record(_decided("a", "1", "x", OK, FIRING, 5))  # older: changes nothing
-    assert alerts.open_for("a@1") == [(y, FIRING)]
+    assert (alerts.state("a@1", y), alerts.open_count("a@1")) == (FIRING, 1)
     assert alerts.state("a@1", x) is OK
     assert alerts.state("a@1", Labels.of({"host": "q"})) is OK  # never decided
-    assert alerts.open_for("nobody@0") == []
-    assert alerts.open_identities() == {"a@1", "a@2"}
+    assert alerts.open_count("nobody@0") == 0
+    assert alerts.open_count("a@2") == 1
     alerts.close("a@1", 11)  # closed: everything decided up to 11 is
     alerts.close("a@1", 3)  # an older closing changes nothing
-    assert alerts.open_for("a@1") == []
-    assert alerts.open_identities() == {"a@2"}
+    assert alerts.open_count("a@1") == 0
+    assert alerts.open_count("a@2") == 1
     alerts.record(_decided("a", "1", "y", OK, FIRING, 30))  # back, and fired again
     assert alerts.state("a@1", y) is FIRING
 
@@ -471,8 +454,7 @@ def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
     closing = Delivery(NotificationName("a", "1", None, 20), OK, 0, (receipt,))
     with pytest.raises(ValueError, match="close"):
         alerts.delivered(closing)
-    assert alerts.open_for("a@1") == [(Labels.of({"host": "x"}), FIRING)]
-    assert alerts.open_identities() == {"a@1"}
+    assert alerts.state("a@1", Labels.of({"host": "x"})) is FIRING
 
 
 def test_an_alert_goes_from_ok_to_firing_or_back() -> None:
@@ -493,7 +475,7 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
     with the new config: whatever was heard before the crash plus what the
     restart sends closes the old identity (if it was ever applied) and
     leaves the new one FIRING (if the sample made it). Nothing is invented:
-    every closing and announcement sits at a ConfigApplied LSN, and only
+    every closing and announcement sits at the LSN of a definition, and only
     the expected kinds of notification are heard.
     """
     sent: list[Notification] = []
@@ -514,16 +496,16 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
             pass
         heard = sent + n.sent
         log = events(m)
-        applied = [r for r in log if holds(r, ConfigApplied)]
-        at_config = {r.lsn for r in applied}
+        defined = [r for r in log if holds(r, CheckDefined)]
+        at_definition = {r.lsn for r in defined}
         samples = [r.lsn for r in log if isinstance(r.event, SampleAppended)]
 
         # Only what is expected, where it is expected.
-        kinds = {(t.version, REMOVED if isinstance(t, CheckRemoved) else t.to_state) for t in heard}
+        kinds = {(t.version, REMOVED if isinstance(t, CheckClosing) else t.to_state) for t in heard}
         assert kinds <= {(old.version, FIRING), (old.version, REMOVED), (new.version, FIRING)}
         for t in heard:
-            if isinstance(t, CheckRemoved) or t.version == new.version:
-                assert t.lsn in at_config  # a closing or an announcement
+            if isinstance(t, CheckClosing) or t.version == new.version:
+                assert t.lsn in at_definition  # a closing or an announcement
             else:
                 assert t.lsn in samples  # the old check's own decision
 
@@ -535,13 +517,13 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
             assert what(last[new.version]) == ("cpu_high", OK, FIRING)
         else:
             assert new.version not in last
-        if any(old.identity in r.event.identities for r in applied):
-            assert last[old.version] == CheckRemoved("cpu_high", old.version, applied[-1].lsn)
+        if any(old.identity == r.event.identity for r in defined):
+            assert last[old.version] == CheckClosing("cpu_high", old.version, defined[-1].lsn)
         else:
             assert old.version not in last
 
-        # One config listing the new identity, and a restart sends nothing more.
-        assert sum(new.identity in r.event.identities for r in applied) == 1
+        # One definition of the new identity, and a restart sends nothing more.
+        assert sum(new.identity == r.event.identity for r in defined) == 1
         again = RecordingReceiver()
         with delivering(open_memory_store(m, [cpu_high(0.8)]), again):
             pass

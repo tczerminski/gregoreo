@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, override
 from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -48,7 +47,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import Receiver, delivering
 
 if TYPE_CHECKING:
-    from gregoreo.facts.domain.checks.definition import CheckDefined
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 
 # The log each store a test opened was built over. The store keeps its log
 # private: it is the port the composition root injected, and a public way
@@ -432,13 +431,12 @@ class FullReplay:
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
 
-    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         self.log.check_fits(event)
 
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
@@ -447,9 +445,10 @@ class FullReplay:
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]:
-        return self.log.append(event)
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+        return self.log.append(event, context=context)
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         return self.log.roll(snapshot)

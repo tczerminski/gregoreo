@@ -73,6 +73,21 @@ def stands_clear(box: Box, placed: Sequence[Box], width: int) -> bool:
     return True
 
 
+def beside(
+    at: float, dx: float, text: str, y: float, placed: list[Box], width: int
+) -> tuple[float, str] | None:
+    """The offset (px) and the anchor of `text` beside its mark at `at`: `dx` to the
+    right of it, else ending as far to its left (near the right edge, or where the
+    right side is taken), else None: it is left out, and its mark's title keeps the
+    words. Its box joins `placed`."""
+    for offset, anchor in ((dx, "start"), (-dx, "end")):
+        box = text_box(at, offset, anchor, text, y)
+        if stands_clear(box, placed, width):
+            placed.append(box)
+            return offset, anchor
+    return None
+
+
 def axis_ticks(
     events: Sequence[int],
     start: int,

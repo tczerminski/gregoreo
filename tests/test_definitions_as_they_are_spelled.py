@@ -23,7 +23,7 @@ from gregoreo.query.adapters.cli import explain_cli
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.domain.episodes import group_key
-from tests.audit_entries import WEB, config, defined, firing, removed
+from tests.audit_entries import WEB, defined, firing, removed
 from tests.check_facts import AT
 from tests.explain_store import WALL, Receipts
 from tests.readers import GivenAudit, define
@@ -46,26 +46,25 @@ def _of(
 
 
 def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
-    """The difference that the evidence gives when a config moves an open alert from one
-    definition to the other, and the same as `explain` prints it."""
+    """The difference that the evidence gives when an open alert goes on under another
+    definition, and the same as `explain` prints it."""
     old, new = CheckDefined.of(before, AT), CheckDefined.of(after, AT)
     explorer = Explorer(
         GivenAudit(
             defined(10, before),
-            config(20, old.identity),
             firing(100, "cpu", old.version),
-            defined(150, after),
-            config(200, new.identity),
+            defined(200, after),
             removed(200, "cpu", old.version),
-            firing(200, "cpu", new.version, cause=Cause.CONFIG),
+            firing(200, "cpu", new.version, cause=Cause.CHECK_DEFINED),
         )
     )
     explorer.refresh()
     answer = evidence(explorer.view, "cpu", group_key(WEB), 100, explorer.definition)
     assert answer is not None
-    [change] = [row["change"] for row in answer["facts"] if "change" in row]
+    [change] = [row["change"] for row in answer["facts"] if row["kind"] == "check_defined"]
+    assert change is not None
     assert (change["from"], change["to"], change["note"]) == (old.identity, new.identity, None)
-    [line] = [text for text in explain_cli.episode(answer).splitlines() if "config changed" in text]
+    [line] = [text for text in explain_cli.episode(answer).splitlines() if "check defined" in text]
     return change["difference"], line
 
 

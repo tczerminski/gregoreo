@@ -58,6 +58,7 @@ from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Point
 from gregoreo.query.application.definitions import interpreted, why_not_interpreted
 from gregoreo.query.application.evidence import CheckAnswer, Closed, EvidenceAnswer, Opened
+from gregoreo.query.application.facts import DEFINED_CHECK, REMOVED_CHECK
 from gregoreo.query.application.marble_fold import PHASES, Column, fold
 from gregoreo.query.application.page_parts import alert_href, icon
 from gregoreo.query.application.svg import (
@@ -158,23 +159,26 @@ class Decision(NamedTuple):
     at: int
     """The data time of the last sample folded when it was made."""
     mark: str
-    """● it opened an alert, ○ it closed one, "." nothing to draw: a removal."""
+    """● it opened an alert, ○ it closed one, "." nothing to draw: a definition or a
+    removal closed it."""
     opening: int
     """Its alert's opening LSN: the page its fact is on."""
     changed: bool
-    """Whether a config made it: the samples after `at` are another version's."""
+    """Whether a definition or a removal made it: the samples after `at` are not
+    this version's."""
 
 
 def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
-    """One alert's opening and closing, by LSN. A removal has no data time: the
-    opening's stands in, the last one known to be the removed version's (cost:
-    samples between the two are not drawn). A drop's closing is in wall time,
-    which no sample has, so it is left out."""
+    """One alert's opening and closing, by LSN. A closing by a definition or a
+    removal is in wall time, which no sample has: the opening's stands in, the
+    last one known to be the closed version's (cost: samples between the two are
+    not drawn). A drop's closing is in wall time too, and changes no version, so
+    it is left out."""
     lsn = opened["lsn"]
-    found = {lsn: Decision(opened["at"], "●", lsn, changed=opened["cause"] == "config")}
-    if closed is not None and closed["at"] is None:
+    found = {lsn: Decision(opened["at"], "●", lsn, changed=opened["cause"] == DEFINED_CHECK)}
+    if closed is not None and closed["cause"] in (DEFINED_CHECK, REMOVED_CHECK):
         found[closed["lsn"]] = Decision(opened["at"], ".", lsn, changed=True)
-    elif closed is not None and closed["at"] is not None and closed["clock"] == "data":
+    elif closed is not None and closed["clock"] == "data":
         found[closed["lsn"]] = Decision(closed["at"], "○", lsn, changed=False)
     return found
 
@@ -182,7 +186,7 @@ def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
 def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decision]:
     """Each decision of one group of a check, by LSN (evidence.py's `check`
     answer): what a diagram shows of the alerts before and after its own. By
-    LSN, not by data time: a config may open an alert at the time of the
+    LSN, not by data time: a definition may open an alert at the time of the
     sample that closed the one before."""
     found: dict[int, Decision] = {}
     for e in check_answer["episodes"]:
@@ -220,7 +224,7 @@ def diagrams(
 
     One rule for what follows the edge: no sample is drawn that another version
     decided. A sample is another version's when it is later than the last one
-    folded before a config changed the check (the audit has that time where the
+    folded before a definition changed the check (the audit has that time where the
     change left, opened or ended an alert), or when the fold notifies and the
     audit does not, or the other way round (a change while no alert was open
     leaves no time). Such a disagreement has two more causes: another series of
@@ -241,10 +245,10 @@ def diagrams(
         may be past retention (the audit is kept, they are not), and in a group
         of several series the one drawn, the opening's (chart.py,
         `chart_series`), need not be the one that closed the alert. Never for a
-        config's opening: a diagram says which samples made the decision, and
+        definition's opening: a diagram says which samples made the decision, and
         none did."""
-        if decision["cause"] == "config":
-            return "a config opened it, no sample did"
+        if decision["cause"] == DEFINED_CHECK:
+            return "a definition opened it, no sample did"
         entry = evidence["definitions"].get(decision["identity"])
         stored = None if entry is None else entry["definition"]
         if stored is not None and (why := why_not_interpreted(stored)) is not None:
@@ -252,7 +256,7 @@ def diagrams(
         definition = interpreted(stored)
         if definition is None or not points:
             return "no threshold definition recorded, or no samples"
-        # An alert that a config opened names no series until its closing does.
+        # An alert that a definition opened names no series until its closing does.
         first = opened["inputs"]
         if first and first[0]["labels"] != decision["inputs"][0]["labels"]:
             return "another series of the group decided it"
@@ -406,20 +410,22 @@ def diagrams(
         for lsn, d in [*known.items(), *own.items()]
         if d.mark != "."
     }
-    # Where a config changed the check, by LSN: a change that left the alert on
+    # Where a definition changed the check, by LSN: a change that left the alert on
     # is a transition among its facts, and no decision of its own.
     changes = sorted(
         {(lsn, d.at) for lsn, d in [*known.items(), *own.items()] if d.changed}
         | {
             (row["lsn"], row["at"])
             for row in evidence["facts"]
-            if row["kind"] == "transition" and row["cause"] == "config" and row["at"] is not None
+            if row["kind"] == "transition"
+            and row["cause"] == DEFINED_CHECK
+            and row["at"] is not None
         }
     )
     edges: list[tuple[str, Opened | Closed, int, SeriesPhase, str]] = [
         ("open", opened, opened["at"], SeriesPhase.OK, "firing")
     ]
-    if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
+    if closed is not None and closed["clock"] == "data":
         edges.append(("resolve", closed, closed["at"], SeriesPhase.FIRING, "ok"))
     rules = [_rule(decision) for _, decision, *_ in edges]
     # A reason that holds for every edge is said once, for the section.

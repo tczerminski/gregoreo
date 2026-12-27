@@ -9,7 +9,9 @@
   [0045](0045-query-process-and-explain.md) and
   [0065](0065-one-directory-per-process.md); the writer's syncs per roll
   measured again on Linux, 2026-12-20; amended 2026-12-22 by
-  [0072](0072-ingest-has-one-thread.md): how a compaction is driven
+  [0072](0072-ingest-has-one-thread.md): how a compaction is driven; amended
+  2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
+  what a check subscribed again gets back
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -431,13 +433,17 @@ in.
 - **A check removed from config and added back is a new check.** If a
   config removes a check and a later config brings it back with no roll in
   between, the newest snapshot still holds the old object's section. It is
-  ignored: `CheckRemoved` closed that identity, and the memory would
+  ignored: `CheckClosing` closed that identity, and the memory would
   reach back across a time the check didn't exist. The returning check
   warms up from the hot tail, as any first-time add does.
 - **Subscribing the same identity again with no roll since restores the
   older section at the next restart.** `subscribe` is a tool for tests and
   embedding, not a config path, and at-least-once delivery makes a
-  repeated notification harmless. Documented, not guarded.
+  repeated notification harmless. Documented, not guarded. (Amended
+  2026-12-26: it cannot happen. A start whose config lacks the
+  check writes its removal, and the section from before it is ignored, as
+  above; and a check only subscribed has no section. ADR
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).)
 - **Hot tails agree across stores only where their segment boundaries
   do.** A store that compacts writes `SegmentCompacted` facts, which take
   space, so its rolls land at other samples. The equivalence tests compare

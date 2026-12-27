@@ -3,13 +3,13 @@
 A check's identity is its name and a hash of its definition (ADR 0026), and a
 definition holds the threshold as a number, never as the text a file spells
 it with: `70`, `70.0` and `7e1` are one check. If the spelling reached the
-identity, a restart with the file reformatted would be a config change: a
-`ConfigApplied`, the check new, its open alert fired again. Here one check
+identity, a restart with the file reformatted would be another definition: a
+`CheckDefined`, the check new, its open alert fired again. Here one check
 runs for four simulated days of minute samples, the series above the
 threshold for one hour a day; each day, in the middle of that hour, the
 process restarts with the threshold spelled the next way. Retention (a TTL
-of a day) deletes the segment that held the first `ConfigApplied`, and every
-closed segment is compacted. No start writes a `ConfigApplied`, and each
+of a day) deletes the segment that held the `CheckDefined`, and every
+closed segment is compacted. No later start writes one, and each
 day's alert fires once and resolves once.
 
 Last, a threshold no float holds (2**53 + 1) is refused before anything is
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied
+from gregoreo.facts.domain import CheckDefined
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Notification
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
@@ -98,7 +98,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
         store.close()
         medium = medium.crash()
         store = opened(spelling)
-        assert not [e for e in written_since(end) if isinstance(e, ConfigApplied)]
+        assert not [e for e in written_since(end) if isinstance(e, CheckDefined)]
     store.close()
 
     assert len(set(identities)) == 1
@@ -116,7 +116,7 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
         FIRING,
     ]
     # Retention and compaction both ran: the first segment, which held the
-    # first ConfigApplied, is gone, and closed segments are `.col`s.
+    # CheckDefined, is gone, and closed segments are `.col`s.
     names = segments(medium)
     assert min(int(n.removeprefix("wal/")[:-4]) for n in names) > 0  # its start, either form
     assert any(n.endswith(".col") for n in names)

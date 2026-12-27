@@ -57,13 +57,20 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailed
-from gregoreo.facts.domain.audit import DeliveryFailedEntry
+from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry
 from gregoreo.query.application.alert_page import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.page_parts import time_html
 from gregoreo.query.application.svg import chart_svg
-from tests.audit_entries import DOWN, WEB, config, firing
+from tests.audit_entries import (
+    DOWN,
+    V1,
+    WEB,
+    firing,
+    leader,
+    running,
+)
 from tests.board_tools import Node, as_json, charts, plotted, series_lines, tree, view_box
 from tests.test_chart_axis import MIDNIGHT, over_midnight  # noqa: F401  (its fixture)
 from tests.test_fragments import folded, page_of
@@ -352,10 +359,10 @@ def _stream() -> tuple[Node, list[Node], list[Node]]:
     """A status page, then a delta's out-of-band sections (each without its
     `hx-swap-oob`, as htmx swaps it) and the new timeline rows it prepends,
     and the elements every swapped part holds."""
-    configs = [config(lsn, "cpu@v1") for lsn in range(1, 3)]
-    page = tree(page_of(folded(*configs)[0]))
-    failing = DeliveryFailedEntry(4, DeliveryFailed("cpu", "v1", WEB, 3, DOWN, 30))
-    view, rows = folded(*configs, firing(3), failing)
+    before: list[AuditEntry] = [running(1), leader(2)]
+    page = tree(page_of(folded(*before)[0]))
+    failing = DeliveryFailedEntry(4, DeliveryFailed("cpu", V1, WEB, 3, DOWN, 30))
+    view, rows = folded(*before, firing(3), failing)
     fragments = tree(delta_fragments(view, rows))
     sections: list[Node] = []
     prepended: list[Node] = []

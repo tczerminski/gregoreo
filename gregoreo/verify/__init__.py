@@ -11,6 +11,7 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config
+from gregoreo.ingest.domain.defined_checks import IllegalFact
 
 
 class LogKeptMoving(Exception):
@@ -51,6 +52,11 @@ class VerifyReport:
     <error type>: <message>`. A check that doesn't reproduce its record
     (DecisionMismatch, docs/adr/0049) is a check's problem, not damage, so
     it is reported, not refused.
+
+    `beyond_retention`: one line per removal whose definition's segment retention
+    deleted, in LSN order: `<identity> removed at LSN <n>: its definition at LSN
+    <m> is beyond retention`. No damage, but said: what the removal cites could
+    not be checked (docs/adr/0067).
     """
 
     segments: int
@@ -58,6 +64,7 @@ class VerifyReport:
     end: int
     sections_restored: bool
     quarantined: tuple[str, ...] = ()
+    beyond_retention: tuple[str, ...] = ()
 
 
 def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
@@ -68,8 +75,9 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     A start reads the hot tail and checks every older segment by name, form
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's scraping
-    section, config, definitions in force and manifest against the replay up
-    to it, the audit not leading the log, and, with `config`, each check's section of the newest
+    section, definitions in force and manifest against the replay up
+    to it, each removal of a check against the definition it cites, the audit
+    not leading the log, and, with `config`, each check's section of the newest
     snapshot (the store restores them; an older snapshot's are framed by
     the codec and held by the chain hash). With None no check decodes its
     section: the sections are checked at the codec level only (their
@@ -181,11 +189,18 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
                 log.replayed_to(),
                 sections_restored=config is not None,
                 quarantined=quarantined,
+                beyond_retention=tuple(
+                    f"{removal.event.identity} removed at LSN {removal.lsn}: "
+                    f"its definition at LSN {removal.context[0]} is beyond retention"
+                    for removal in log.beyond_retention()
+                ),
             )
             return report, log.gone()
         except MalformedState as error:
             # As the composition root reports it (open_store_over): damage in a snapshot.
             raise WALCorrupted(f"snapshot: {error}") from error
+        except IllegalFact as error:
+            raise WALCorrupted(str(error)) from error
         finally:
             log.close()
 

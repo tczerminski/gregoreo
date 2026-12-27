@@ -67,7 +67,7 @@ class CheckRow(TypedDict):
 
 class OldestOwed(TypedDict):
     """The oldest notification owed, as `#problems` names it: `group` is None for a
-    removed check's closing, `href` its alert's page, or its check's without one."""
+    check's closing, `href` its alert's page, or its check's without one."""
 
     check: str
     group: LabelsObject | None
@@ -107,8 +107,9 @@ def threshold_of(definition: ParsedDefinition | None) -> float | None:
 def board_alerts(
     view: ShardView, answer: ShardAnswer, definition: Definition, *, waiting: bool
 ) -> list[BoardAlert]:
-    """Each open alert, as the answer has it, with what its row shows: its
-    identity's threshold (None when not recorded), whether it was
+    """Each open alert, as the answer has it, with what its row shows: the
+    threshold of the version it was opened under, which judged the value beside
+    it (None when not recorded; the check may have another since), whether it was
     sent (`ShardView.unsent` has none of its decisions, the rule
     every page says it by), and whether a quarantine holds it
     (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
@@ -135,7 +136,7 @@ def board_alerts(
         out.append(
             {
                 **alert,
-                "threshold": threshold_of(definition(alert["identity"])),
+                "threshold": threshold_of(definition(alert["opened"]["identity"])),
                 "sent": sent,
                 "told": "sent" if sent else "owed" if owed else "not sent",
                 "quarantined": quarantined_since(episode) is not None,
@@ -150,7 +151,7 @@ def check_rows(
     """Every check as a row: its section, its answer (evidence.py's `check`,
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
-    quarantined, dead when no config runs it, firing with an open alert,
+    quarantined, removed when no version runs, firing with an open alert,
     else ok), its open alerts and how many of them were sent."""
     summaries = view.checks()
     answers = {name: check_of(view, summary, definition) for name, summary in summaries.items()}
@@ -227,7 +228,7 @@ def board_model(
 
     def _oldest() -> OldestOwed | None:
         """The oldest notification owed, linked to its alert's page when an episode
-        holds it. A removed check's closing is of every group at once, and an OK can
+        holds it. A check's closing is of every group at once, and an OK can
         be of an alert the audit never saw open: neither has an alert's page, so
         they link to their check's."""
         if (oldest := view.oldest_owed()) is None:

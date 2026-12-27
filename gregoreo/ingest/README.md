@@ -9,13 +9,12 @@ shard per process, one `ingest` per data directory.
 
 - `domain/`: the series registry (`registry.py`, `SeriesRegistry`), the
   aggregate that admits a sample into its series and holds the hot tail in
-  memory, and the rules a sender's labels pass first (`label_rules.py`,
-  `normalize_labels`).
+  memory, the rules a sender's labels pass first (`label_rules.py`,
+  `normalize_labels`), and the lifecycle of a check's name (`defined_checks.py`,
+  `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
   admission (`admission.py`), the checks' decisions on it (`deciding.py`),
-  the checks' definitions it holds and those a start has to write
-  (`definitions.py`, `HeldDefinitions`),
   the ingest port's side of one connection, each frame one call of the store (`stream.py`,
   `Stream`), and the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
@@ -46,9 +45,9 @@ It writes the shard's log in `--data` through `LogWriter`
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
 config from `--config`, at a start: that is where the checks come from. A start writes
-the definition of each check that it does not hold, and then the `ConfigApplied` that
-lists them (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)), so no
-reader of the log needs the config to know a check's rule. At `--socket` it makes
+the removal of each check that the config no longer has, then the definition of each one
+that is not in force (below), so no reader of the log needs the config to know what runs and
+by what rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). At `--socket` it makes
 a socket file, which holds nothing
 and stays after a stop. Every other process reads what it writes, read-only.
 
@@ -60,6 +59,31 @@ retention deletes it, and compacts no segment longer than a `.col` may span,
 so it needs the codec as long as `ingest` does either. Two more are in
 `gregoreo/facts`, as `ingest` reads its log through them until then:
 `log_reader.py` and `segments.py`.
+
+## The lifecycle of a check's name
+
+`DefinedChecks` holds which definition of each name is in force (ADR
+[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). `define` and
+`remove` say which fact a request is, or refuse it, and `apply` moves the name:
+
+```mermaid
+stateDiagram-v2
+  UNDEFINED --> DEFINED : CheckDefined
+  DEFINED --> DEFINED : CheckDefined
+  DEFINED --> UNDEFINED : CheckRemoved
+```
+
+A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
+`define` writes nothing for them. A `CheckRemoved` cites the LSN of the definition it ends.
+A name past the 100,000th is refused by `define` alone, so a log written under a higher
+limit is still read.
+
+At a start the store asks it what the config changes (`changes`), after the replay and before the
+first write, so a config with too many checks is refused with the log as it was. Then it writes
+each fact as a record of its own, with its own audit entry: the removals by name, then the
+definitions by name. A name that gets another version has the definition alone. At the LSN of each,
+the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
+fire. A start with the checks that are in force writes nothing.
 
 ## Ports and adapters
 

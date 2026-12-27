@@ -37,8 +37,8 @@ from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DB,
     DOWN,
+    V1,
     WEB,
-    config,
     delivered,
     delivery,
     firing,
@@ -47,6 +47,8 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
+    version_of,
 )
 from tests.board_tools import Node, one, tree, use_targets
 from tests.explain_store import WALL
@@ -57,11 +59,11 @@ from tests.test_fragments import PAYLOADS, READER, TEXTS, assert_html_whole, sec
 Overdue = BoardWatch.Overdue
 WEB_KEY, DB_KEY = "e01b6b4c13df7b6c", "1e0dc12ec68b3dd8"
 
-QUIET = (config(1, "cpu@v1"),)
+QUIET = (running(1),)
 TWO = (*QUIET, firing(2), firing(3, group=DB))
 ONE_LEFT = (*TWO, delivered(4, delivery(2)))
 CLOSING = (*QUIET, firing(2), delivered(3, delivery(2)), resolved(4))
-REMOVED = (*QUIET, firing(2), config(3), removed(3))
+REMOVED = (*QUIET, firing(2), removed(3))
 # An OK for an alert the audit never saw open: a decision of no episode.
 NO_EPISODE = (*QUIET, resolved(2))
 # A quarantine takes off what is owed the decisions of the sample it failed on, and no older.
@@ -70,20 +72,21 @@ HELD = (*QUIET, firing(2), quarantined(4, failed_lsn=3))
 FAILED = (
     *QUIET,
     firing(2),
-    DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30)),
+    DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30)),
 )
 RESTORED = (*FAILED, DeliveryRestoredEntry(4, DeliveryRestored(40)))
 # The problem is open still, and what it blocked was told.
 FAILED_NOTHING_OWED = (*FAILED, delivered(4, delivery(2)))
 # One alert that nobody will be told of, beside one that waits.
 SUPERSEDED_AND_ONE_OWED = (
-    config(1, "cpu@v1", "mem@m1"),
+    running(0),
+    running(1, "mem"),
     firing(2),
     quarantined(4, failed_lsn=2),
-    firing(5, "mem", "m1"),
+    firing(5, "mem", version_of("mem")),
 )
 # One sample, two checks: two notifications of one LSN.
-TWO_OF_ONE_LSN = (config(1, "cpu@v1", "mem@m1"), firing(2), firing(2, "mem", "m1"))
+TWO_OF_ONE_LSN = (running(0), running(1, "mem"), firing(2), firing(2, "mem", version_of("mem")))
 
 STORIES: dict[str, tuple[AuditEntry, ...]] = {
     "nothing owed": QUIET,
@@ -220,7 +223,7 @@ def test_the_case_is_decided_by_what_is_owed_a_failed_delivery_and_the_word(
         # An alert that opened at LSN 0 has an opening, unlike the two before.
         ((firing(0),), ("cpu", {"instance": "web-1"}, 0, f"/alerts/cpu/{WEB_KEY}/0")),
         (
-            (config(1, "..@v1"), firing(2, "..")),
+            (running(1, ".."), firing(2, "..")),
             (
                 "..",
                 {"instance": "web-1"},
@@ -229,7 +232,7 @@ def test_the_case_is_decided_by_what_is_owed_a_failed_delivery_and_the_word(
             ),
         ),
         (
-            (config(1, "..@v1"), resolved(2, "..")),
+            (running(1, ".."), resolved(2, "..")),
             ("..", {"instance": "web-1"}, 2, "/checks?name=.."),
         ),
     ],
@@ -497,9 +500,9 @@ def _checks_name(href: str) -> str:
 def test_hostile_names_stay_text_in_the_line_and_the_banner(name: str, value: str) -> None:
     def pages(check: str, host: str) -> list[str]:
         group = Labels.of({"host": host})
-        live = config(1, f"{check}@v1")
+        live = running(1, check)
         alert = fold(live, firing(2, check, group=group))
-        closing = fold(live, firing(2, check, group=group), config(3), removed(3, check))
+        closing = fold(live, firing(2, check, group=group), removed(3, check))
         return [
             html_of(view, word)
             for view, lsn in ((alert, 2), (closing, 3))

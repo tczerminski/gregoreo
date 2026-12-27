@@ -20,7 +20,6 @@ import pytest
 import gregoreo.ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -108,7 +107,7 @@ def medium() -> MemoryMedium:
 @pytest.mark.parametrize(
     ("opener", "takes"),
     [
-        (TimeSeriesStore, ["log", "projections", "clock", "config_sha", "retention", "scrapers"]),
+        (TimeSeriesStore, ["log", "projections", "clock", "retention", "scrapers"]),
         (open_store, ["medium", "config", "clock", "projections"]),
         (
             open_memory_store,
@@ -237,7 +236,7 @@ def test_a_drop_rolls_a_segment_it_filled_and_owes_what_it_closed(medium: Memory
 def test_a_check_added_while_running_stays_owed_and_no_reader_of_the_audit_knows(
     medium: MemoryMedium,
 ) -> None:
-    # No config lists it, so the audit has nothing of it, and `deliver` reads the audit
+    # No fact defines it, so the audit has nothing of it, and `deliver` reads the audit
     # alone: nobody will be told. The store owes it until its next start.
     with open_test_store(medium, clock=lambda: AT) as store:
         store.subscribe(cpu())
@@ -564,8 +563,8 @@ def test_a_store_beside_a_process_that_delivers_takes_a_turn_after_each_command_
         assert (len(receiver.sent), store.owed) == (4, ())
 
 
-def test_a_config_is_no_fact_of_a_delivery(medium: MemoryMedium) -> None:
+def test_a_definition_is_no_fact_of_a_delivery(medium: MemoryMedium) -> None:
     # The guard of `delivery_facts` above: the log it reads is not empty.
     open_test_store(medium, [cpu()]).close()
     facts = [type(r.event) for r in memory_events(copied(medium))]
-    assert facts == [CheckDefined, ConfigApplied]
+    assert facts == [CheckDefined]

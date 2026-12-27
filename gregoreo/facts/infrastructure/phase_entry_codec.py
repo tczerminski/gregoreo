@@ -173,7 +173,7 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         lsn,
         check,
         version,
-        # The body holds the series once, in its cause; a CONFIG cause has
+        # The body holds the series once, in its cause; a CHECK_DEFINED cause has
         # none, and PhaseEntry refuses it (no table row) whatever is here.
         sample.labels if sample else drop.series if drop else Labels(()),
         from_code(CODE_PHASE, frm),

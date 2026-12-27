@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.definition import CheckDefined
-from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailed, Recorded
+from gregoreo.facts.domain.events import CheckQuarantined, DeliveryFailed, Recorded
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import Sample, SeriesId
@@ -69,8 +69,7 @@ class Snapshot:
     superseded, whole, in the order they are sent in (NotificationName.order).
     What it lacks of that time is settled, so no other word on delivery is
     needed (docs/adr/0082). `last_timestamps`: the newest sample time per
-    series, for the out-of-order guard. `config`: the last ConfigApplied, whose
-    identities are the checks that were running.
+    series, for the out-of-order guard.
     `scrapers_config`: the scrapers' config in force (None: there is none), and
     `scraping_leaders`: each scraping cluster's (leader, last_seen),
     ScrapingLeaders.table() (docs/adr/0034).
@@ -113,13 +112,12 @@ class Snapshot:
     Both default to empty, what a store with no held sample and no closed
     segment holds; the store fills them at each roll.
 
-    `definitions`: per identity, the CheckDefined that defined it, recorded
-    below `lsn` (docs/adr/0085). Past retention only the snapshot says what
-    a check in force was. Only an identity that `config` lists may be here,
-    and one it lists that has a section in `checks` must be: nothing in the
-    log contradicts the oldest snapshot retained. One it lists without a
-    section may be missing, as a deciding projection that is no Check has
-    neither.
+    `definitions`: the definitions in force, by check name, each recorded below `lsn`
+    (docs/adr/0085, docs/adr/0086). Past retention only the snapshot says what a check in
+    force was, and that it is. An identity with a section in `checks` must be here: nothing
+    in the log contradicts the oldest snapshot retained, and alerts of a check that nothing
+    defines would never be closed. A definition may have no section: its check is
+    quarantined.
     """
 
     lsn: int
@@ -127,7 +125,6 @@ class Snapshot:
     owed: tuple[Notification, ...]
     open_alerts: OpenAlertsState
     last_timestamps: dict[SeriesId, int]
-    config: ConfigApplied | None
     scrapers_config: ScrapersConfig | None = None
     scraping_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
     problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailed], ...] = ()

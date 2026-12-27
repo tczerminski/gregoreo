@@ -1,13 +1,13 @@
 """A change of a check is drawn where it happened, on an alert that stays open across it.
 
 An alert's page draws a band for each version that ran while the alert was open, and that
-version's threshold as a line over the chart. Both are in data time, and a config is not: its
-place is the time of the last sample there was when it was applied, which its own transition
+version's threshold as a line over the chart. Both are in data time, and a definition is not:
+its place is the time of the last sample there was when it was applied, which its own transition
 holds. Drawn a decision too early, a line lies over samples that another version judged, and
 shows an alert that stays open for an hour under its own threshold.
 
-A change that closes the alert makes no transition with a data time. It keeps the place of the
-last decision before it.
+A change that closes the alert makes no transition with a data time. It stands at the last sample
+before it, the last that its version judged (tests/test_where_a_closing_stands.py).
 """
 
 import re
@@ -128,11 +128,7 @@ def test_a_threshold_is_drawn_from_the_last_sample_before_its_change(
 def test_a_versions_band_says_the_time_of_its_change(tmp_path: Path, story: str) -> None:
     runs, lines = STORIES[story]
     page, answer = _alert(tmp_path / "data", runs)
-    changes = [
-        fact["lsn"]
-        for fact in answer["facts"]
-        if fact["kind"] == "transition" and fact["cause"] == "config"
-    ]
+    changes = [fact["lsn"] for fact in answer["facts"] if fact["kind"] == "check_defined"]
     lsns = [answer["opened"]["lsn"], *changes, answer["closed"]["lsn"]]
     assert len(lsns) == len(lines) + 1
 
@@ -148,27 +144,30 @@ def test_a_versions_band_says_the_time_of_its_change(tmp_path: Path, story: str)
 
 
 @pytest.mark.parametrize(
-    ("last", "bands"),
-    [(0.99, 2), (None, 1)],
+    ("last", "cause", "bands"),
+    [(0.99, "defined check", 1), (None, "removed check", 0)],
     ids=["raised above the last sample", "removed"],
 )
-def test_a_change_that_closed_the_alert_keeps_the_place_of_the_last_decision(
-    tmp_path: Path, last: float | None, bands: int
+def test_a_change_that_closed_the_alert_stands_at_the_last_sample_before_it(
+    tmp_path: Path, last: float | None, cause: str, bands: int
 ) -> None:
     page, answer = _alert(tmp_path / "data", [(0.9, [0.1, 0.95, 0.96, 0.97]), (last, [])])
-    assert (answer["closed"]["cause"], answer["closed"]["at"]) == ("removed", None)
+    closed = answer["closed"]
+    assert (closed["cause"], closed["clock"], closed["at"]) == (cause, "wall", WALL)
     said = [title.split("data clock, ")[1] for title in _titles(page.by_id("strip"), "band")]
     # In the wide strip and in the phone's.
-    assert said == ["1970-01-01T00:02:00Z to 1970-01-01T00:02:00Z"] * (2 * bands)
-    assert _values(page) == [0.9, 0.99][:bands] * 2
+    assert said == ["1970-01-01T00:02:00Z to 1970-01-01T00:04:00Z"] * (2 * bands)
+    # The version that closed it ran for none of the alert's time: no line of its own.
+    assert _values(page) == [0.9] * 2
 
 
 UNTRUE = "fact before it"
 """What a mark says that stands at the decision before its own."""
+LAST_SAMPLE = "placed in audit order, at the group's last sample before it"
 
 
 def _marks_of(page: Node, lsn: int) -> list[str]:
-    """The titles of the strip's marks of a config: what its record says, not a delivery."""
+    """The titles of the strip's marks of a definition or a removal: what its record says, not a delivery."""
     marks = [
         "".join(title.children)
         for mark in page.by_id("strip").all(lambda node: node.classes() >= {"mark", "wall"})
@@ -182,15 +181,11 @@ def test_the_mark_of_a_change_says_that_it_stands_at_its_own_decision(
     tmp_path: Path, story: str
 ) -> None:
     page, answer = _alert(tmp_path / "data", STORIES[story][0])
-    changes = [
-        fact["lsn"]
-        for fact in answer["facts"]
-        if fact["kind"] == "transition" and fact["cause"] == "config"
-    ]
+    changes = [fact["lsn"] for fact in answer["facts"] if fact["kind"] == "check_defined"]
     assert changes
     for lsn in changes:
         marks = _marks_of(page, lsn)
-        assert any("config change" in said for said in marks)
+        assert all("check defined" in said for said in marks)
         for said in marks:
             place = said[said.index("placed") :]
             assert UNTRUE not in place
@@ -202,16 +197,15 @@ def test_the_mark_of_a_change_that_closed_the_alert_says_what_it_stands_after(
     tmp_path: Path, last: float | None
 ) -> None:
     page, answer = _alert(tmp_path / "data", [(0.9, [0.1, 0.95, 0.96, 0.97]), (last, [])])
-    marks = _marks_of(page, answer["closed"]["lsn"])
+    marks = _marks_of(page, answer["facts"][-1]["lsn"])
     assert marks
     for said in marks:
-        assert "placed in audit order" in said
-        assert UNTRUE in said
+        assert said.endswith(LAST_SAMPLE)
 
 
-def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -> None:
-    """The drop is in wall time, 55 years after the samples. Only a config's transition is in
-    data time and gives its record a place."""
+def test_a_closing_by_a_drop_stands_at_the_last_sample_before_it(tmp_path: Path) -> None:
+    """The drop is in wall time, 55 years after the samples. The series was seen until minute 4,
+    and the second version ran from minute 3."""
     data, now = tmp_path / "data", 0
     for threshold, values in ((0.9, [0.1, 0.95, 0.96]), (0.8, [0.97])):
         with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL) as store:
@@ -222,19 +216,19 @@ def test_a_closing_by_a_drop_stands_at_the_data_time_before_it(tmp_path: Path) -
                 store.drop_series(dict(A), "the host is gone")
     page, answer = _page(data)
     closed = answer["closed"]
-    assert (closed["cause"], closed["clock"], closed["at"]) == ("series_dropped", "wall", WALL)
+    assert (closed["cause"], closed["clock"], closed["at"]) == ("dropped series", "wall", WALL)
 
     ends = [title.split("data clock, ")[1] for title in _titles(page.by_id("strip"), "band")]
     assert (
         ends
         == [
             "1970-01-01T00:02:00Z to 1970-01-01T00:03:00Z",
-            "1970-01-01T00:03:00Z to 1970-01-01T00:03:00Z",
+            "1970-01-01T00:03:00Z to 1970-01-01T00:04:00Z",
         ]
         * 2
     )
     marks = _marks_of(page, closed["lsn"])
     assert len(marks) == 2  # in the wide strip and in the phone's
     for said in marks:
-        assert "(series_dropped)" in said
-        assert UNTRUE in said
+        assert "(dropped series)" in said
+        assert said.endswith(LAST_SAMPLE)

@@ -30,11 +30,10 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, CheckRemoved
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, CheckClosing
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import NotOwed, Owed, audited
 from tests.audit_entries import (
-    config,
     defined,
     delivered,
     delivery,
@@ -44,6 +43,8 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
+    version_of,
 )
 from tests.check_facts import CPU_90
 from tests.page_tools import EVERY_KIND
@@ -95,7 +96,7 @@ def test_the_name_of_an_alert_s_transition_and_of_a_removed_check_s_closing() ->
     assert NotificationName.of(fired) == NotificationName("cpu", "a1", A, 10)
     everywhere = dataclasses.replace(fired, group=EMPTY)
     assert NotificationName.of(everywhere) == NotificationName("cpu", "a1", EMPTY, 10)
-    gone = CheckRemoved("cpu", "a1", 40)
+    gone = CheckClosing("cpu", "a1", 40)
     assert NotificationName.of(gone) == NotificationName("cpu", "a1", None, 40)
 
 
@@ -479,20 +480,21 @@ def test_a_summary_is_a_value() -> None:
 
 
 def test_the_audit_folded_entry_by_entry() -> None:
-    disk, mem = NotificationName("disk", "c1", EMPTY, 10), NotificationName("mem", "b1", EMPTY, 10)
+    disk = NotificationName("disk", version_of("disk"), EMPTY, 9)
+    mem = NotificationName("mem", version_of("mem"), EMPTY, 10)
     steps: list[tuple[AuditEntry, list[NotificationName]]] = [
-        (config(10, "cpu@a1", "disk@c1", "mem@b1"), []),
-        (firing(10, "disk", "c1", EMPTY, Cause.CONFIG), [disk]),
-        (firing(10, "mem", "b1", EMPTY, Cause.CONFIG), [disk, mem]),
+        (running(9, "disk"), []),
+        (firing(9, "disk", None, EMPTY, Cause.CHECK_DEFINED), [disk]),
+        (running(10, "mem"), [disk]),
+        (firing(10, "mem", None, EMPTY, Cause.CHECK_DEFINED), [disk, mem]),
         (phase(20, "cpu", "a1", A), [disk, mem]),
         (firing(20, "cpu", "a1", A), [disk, mem, cpu(20)]),
         (
             # Two people were told: one notification, delivered. Only its name says so,
-            # and disk, decided before it at the same LSN, stays owed.
-            delivered(21, delivery(10, "mem", "b1", EMPTY, ("alice", "bob"))),
+            # and disk, decided before it, stays owed.
+            delivered(21, delivery(10, "mem", None, EMPTY, ("alice", "bob"))),
             [disk, cpu(20)],
         ),
-        (config(30, "disk@c1", "mem@b1"), [disk, cpu(20)]),
         (removed(30, "cpu", "a1"), [disk, closing(30)]),
         (
             # The first of the two was superseded, so it is not owed: passed over, and

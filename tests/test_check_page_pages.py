@@ -1,6 +1,6 @@
 """The check page's lists that grow with history, its series, its episodes
 and its own facts: what is open comes first, and each list is served a page
-of `PAGE_ROWS` rows at a time. Its definitions grow only with its config's
+of `PAGE_ROWS` rows at a time. Its definitions grow only with its own
 versions and are not paged.
 
 - **Order.** Series: those with an open alert first, then the rest by their
@@ -40,13 +40,13 @@ from typing import Any
 
 import pytest
 
+from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application import pages, row_strips
 from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
-from tests.readers import open_live_shard
 from tests.stores import open_disk_store
 
 SERIES_PAGE = "series_page"
@@ -112,7 +112,7 @@ def many(data: Path, opened: int, closed: int) -> Board:
 def get(board: Board, target: str) -> Reply:
     """The answer to `target` as a browser asks it: without its fragment,
     which never leaves the browser."""
-    with open_live_shard(board.data, None) as live:
+    with open_live_shard(board.data) as live:
         while live.tick():
             pass
         return answered(live, "GET", target.partition("#")[0])
@@ -451,8 +451,7 @@ def test_a_page_draws_at_most_page_rows_rows_and_strips(
 
 FACTS_PAGE = "facts_page"
 CHANGES = PAGE_ROWS + 10
-"""Config changes of the facts board: each is at least one fact of the
-check's (its config applied), so its facts fill more than a page."""
+"""Definitions of the facts board: each is a fact of the check's, so its facts fill more than a page."""
 
 
 @pytest.fixture(scope="module")
@@ -473,7 +472,7 @@ def versioned(tmp_path_factory: pytest.TempPathFactory) -> Board:
 
 def fact_ids(doc: Node) -> list[str]:
     """The ids of the facts' rows, in order: `f-<lsn>-<index>`, one per fact
-    (a config change writes two facts at one LSN)."""
+    (one LSN may hold several)."""
     found = section(doc, "audit").all(
         lambda n: n.tag == "li" and n.attrs.get("id", "").startswith("f-")
     )
@@ -553,8 +552,8 @@ def test_a_short_facts_list_still_has_its_pager_on_one_page(sized: Board) -> Non
 
 
 def test_the_definitions_have_no_pager(versioned: Board) -> None:
-    """However many versions the check has had: they grow only with its
-    config, and every one is listed."""
+    """However many versions the check has had: they grow only when it
+    is defined again, and every one is listed."""
     doc, _ = page(versioned)
     definitions = section(doc, "definitions")
     assert not definitions.all(lambda n: n.tag == "nav"), "a pager on the definitions"

@@ -43,7 +43,7 @@ from typing import Any
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -61,7 +61,6 @@ from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -78,7 +77,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import (
     AlertTransition,
     Cause,
-    CheckRemoved,
+    CheckClosing,
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.infrastructure.audit_codec import (
@@ -124,12 +123,10 @@ def _transition(audited: Audited, t: AlertTransition) -> TransitionEntry:
     )
 
 
-def _check_removed(audited: Audited, removed: CheckRemoved) -> CheckRemovedEntry:
-    return CheckRemovedEntry(audited.lsn, removed.check, removed.version)
-
-
-def _config(audited: Audited, event: ConfigApplied) -> ConfigEntry:
-    return ConfigEntry(audited.lsn, event)
+def _check_closing(audited: Audited, closing: CheckClosing) -> CheckRemovedEntry:
+    if audited.at is None:
+        raise ValueError(f"a check's closing at LSN {audited.lsn} without its definition's time")
+    return CheckRemovedEntry(audited.lsn, closing.check, closing.version, audited.at)
 
 
 def _dropped(audited: Audited, drop: SeriesDropped) -> OperatorDropEntry | TTLDropEntry:
@@ -177,6 +174,10 @@ def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentComp
 
 def _check_defined(audited: Audited, event: CheckDefined) -> CheckDefinedEntry:
     return CheckDefinedEntry(audited.lsn, event)
+
+
+def _check_removed(audited: Audited, event: CheckRemoved) -> CheckRemovedEntry:
+    return CheckRemovedEntry(audited.lsn, event.check, event.version, event.at)
 
 
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
@@ -231,8 +232,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(AlertTransition, _transition),
     _row(SeriesPhaseChanged, phase_entry),
     _row(AlertChanged, alert_entry),
-    _row(CheckRemoved, _check_removed),
-    _row(ConfigApplied, _config),
+    _row(CheckClosing, _check_closing),
     _row(SeriesDropped, _dropped),
     _row(RetentionForced, _retention),
     _row(SegmentCompacted, _segment_compacted),
@@ -243,6 +243,7 @@ AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(DeliveryFailed, _delivery_failed),
     _row(DeliveryRestored, _delivery_restored),
     _row(CheckDefined, _check_defined),
+    _row(CheckRemoved, _check_removed),
 )
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog", "encode_entry"]

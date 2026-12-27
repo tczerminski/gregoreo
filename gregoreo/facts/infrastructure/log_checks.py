@@ -1,10 +1,12 @@
 """The rules a log obeys, held by what reads it and by the live append.
 
-As a log is read: its series' lives (`Lineage`), and the succession of its
-scraping leaders and its definitions in force (`Succession`), hold what it has
-said so far and refuse the event, or the snapshot, that contradicts it. As it
-is read and as it is written: `manifest_refusal` says which fact may change the
-manifest, and `advance` makes the change. None of them reads a file.
+As a log is read: its series' lives (`Lineage`), the succession of its
+scraping leaders and its definitions in force (`Succession`), and the definitions
+its removals cite (`CitedDefinitions`), hold what it has said so far and refuse
+the event, or the snapshot, that contradicts it; `check_leader_changes` asks each
+record alone for the sample behind a leader change. As it is read and as it is
+written: `manifest_refusal` says which fact may change the manifest, and `advance`
+makes the change. None of them reads a file.
 """
 
 from collections.abc import Mapping, Sequence
@@ -12,7 +14,7 @@ from dataclasses import replace
 
 from gregoreo.facts.domain import (
     CheckDefined,
-    ConfigApplied,
+    CheckRemoved,
     DomainEvent,
     Labels,
     Recorded,
@@ -25,7 +27,8 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.definitions_in_force import DefinitionsInForce
+from gregoreo.facts.domain.checks.definition import DEFINED
+from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -98,7 +101,7 @@ class Lineage:
             case SeriesDropped(series_ids):
                 self.drop(entry.lsn, series_ids)
             case _:
-                pass  # deliveries, configs, forced retention, scraping facts: no series' life
+                pass  # deliveries, definitions, forced retention, scraping: no series' life
 
     def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""
@@ -123,8 +126,8 @@ class Lineage:
 
 class Succession:
     """Each new scraping leader must name its true predecessor (docs/adr/0034), and each
-    snapshot must say what the log came to: its leaders, its config and the checks'
-    definitions in force (docs/adr/0085).
+    snapshot must say what the log came to: its leaders and the checks' definitions in
+    force (docs/adr/0085, docs/adr/0086).
 
     Holds these at each point of the log, to refuse a log that contradicts
     them. Seeded from the first snapshot replayed and fed every event
@@ -134,7 +137,7 @@ class Succession:
         (None while it has one, or a replica that isn't it);
       - a change to the leader the cluster has already;
       - a later snapshot whose scrapers' config or leaders are not the replay's;
-      - a later snapshot whose config or definitions are not the replay's. Its CRC
+      - a later snapshot whose definitions are not the replay's. Its CRC
         and the chain are right when a writer with a fault wrote it, and once
         retention deletes the segments before it nothing is left to contradict it.
 
@@ -143,14 +146,18 @@ class Succession:
     store acted on any of them, and the domain keeps `apply` a plain
     function of what it is told. The cost: the leaders are replayed twice
     per start, here and in the store, a dict lookup per sample; the
-    definitions too, by config and by roll.
+    definitions too, one per definition or removal.
+
+    Of the definitions this holds which are in force, and refuses none: a removal is held
+    to the definition it cites by `CitedDefinitions`, and to the one in force by the
+    aggregate of `ingest` (`DefinedChecks`).
     """
 
     def __init__(self, first: Snapshot, lineage: Lineage) -> None:
         self._leaders = ScrapingLeaders(first.scrapers_config)
         self._leaders.restore(first.scraping_leaders, first.scrapers_config)
-        self._definitions = DefinitionsInForce()
-        self._definitions.restore(first)
+        # The definitions in force, by check name.
+        self._definitions = dict(first.definitions)
         self._lineage = lineage
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
@@ -175,15 +182,16 @@ class Succession:
             case SampleAppended(series_id, sample):
                 # Checked by Lineage first: the series is alive.
                 self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
-            case CheckDefined() | ConfigApplied() as event:
-                self._definitions.apply(event, entry.lsn)
+            case CheckDefined() as event:
+                self._definitions[event.check] = Recorded(entry.lsn, event)
+            case CheckRemoved(check=name):
+                self._definitions.pop(name, None)
             case _:
                 pass  # no other fact moves a leader or a definition
 
     def agree(self, start: int, snapshot: Snapshot) -> None:
         """The log rolled to segment `start`: WALCorrupted if its snapshot disagrees with
         the replay to it."""
-        self._definitions.rolled()
         if snapshot.scrapers_config != self._leaders.config:
             raise WALCorrupted(
                 f"the scrapers' config in segment {start}'s snapshot disagrees with the log "
@@ -194,11 +202,7 @@ class Succession:
                 f"the scraping leaders in segment {start}'s snapshot disagree with the log "
                 "replayed up to it"
             )
-        if snapshot.config != self._definitions.config:
-            raise WALCorrupted(
-                f"the config in segment {start}'s snapshot disagrees with the log replayed up to it"
-            )
-        said, replayed = snapshot.definitions, self._definitions.table()
+        said, replayed = snapshot.definitions, self._definitions
         if said != replayed:
 
             def _of(table: Mapping[str, Recorded[CheckDefined]]) -> str:
@@ -210,6 +214,69 @@ class Succession:
                 f"the definitions in segment {start}'s snapshot disagree with the log "
                 f"replayed up to it: {first!r} is {_of(said)} in the snapshot and "
                 f"{_of(replayed)} in the log"
+            )
+
+
+def check_leader_changes(events: Sequence[Recorded[DomainEvent]]) -> None:
+    """WALCorrupted for a scraping leader change its record doesn't follow with its
+    sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
+
+    The store writes a change just before the events of the sample that
+    caused it, in that sample's record, and the audit entry of the change
+    carries that sample (docs/adr/0031). Recovery's catch-up takes it from
+    there, so a change without it is damage. Options were the store
+    refusing it at the end of replay (but the application doesn't know
+    WALCorrupted, and it doesn't see records: a change at the end of one
+    record would take the first sample of the next as its cause) or the
+    log, which sees each record whole (this), before the store acts on any
+    of it, as Succession does. For every change, not only those the audit
+    lacks: a log we wrote never fails it, and damage is damage wherever.
+    """
+    for i, r in enumerate(events):
+        if not isinstance(r.event, ScrapingLeaderChanged):
+            continue
+        after = [type(e.event) for e in events[i + 1 : i + 3]]
+        if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
+            raise WALCorrupted(f"a scraping leader change at LSN {r.lsn} without its sample")
+
+
+class CitedDefinitions:
+    """Each CheckRemoved must cite the definition it ends: a fact of the kind its role
+    `defined` requires (`DEFINED`, a CheckDefined), of that name and version, by the LSN its
+    record starts at (docs/adr/0067, docs/adr/0086).
+
+    Fed every event the replay reads, from the one at `start` on. A log we wrote never fails
+    it. Whether the definition cited was still in force is not asked here: that is the
+    aggregate's rule (`DefinedChecks.apply`, `ingest`), and this holds the reference alone.
+
+    Below `start` nothing was read, so a removal that cites a definition there is kept in
+    `unread` and not refused. For a reader of the whole log that is what retention deleted.
+    For a start it is any older segment, which `verify` reads. Options were refusing it (a
+    check that outlives its definition's segment could never be removed), or looking the LSN
+    up in the first snapshot, which has the definitions in force there (but then this asks
+    what was in force, the aggregate's rule again). Cost: a wrong LSN below `start` passes.
+
+    It holds a name and a version per definition read, never its bytes.
+    """
+
+    def __init__(self, start: int) -> None:
+        self._start = start
+        self._defined: dict[int, tuple[str, str]] = {}
+        self.unread: list[Recorded[CheckRemoved]] = []
+
+    def check(self, entry: Recorded[DomainEvent]) -> None:
+        """Take the next event in; WALCorrupted for a removal that cites anything else."""
+        if isinstance(entry.event, DEFINED.kind):
+            self._defined[entry.lsn] = (entry.event.check, entry.event.version)
+        if not holds(entry, CheckRemoved):
+            return
+        [cited] = entry.context
+        if cited < self._start:
+            self.unread.append(entry)
+        elif self._defined.get(cited) != (entry.event.check, entry.event.version):
+            raise WALCorrupted(
+                f"{entry.event.identity} removed at LSN {entry.lsn}, citing LSN {cited}, "
+                "where no definition of it begins"
             )
 
 

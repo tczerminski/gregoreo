@@ -88,14 +88,14 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert found["closed"]["clock"] == "wall", found["closed"]
-    page = tree(episode_page(found, CHART, unsent=()))
+    page = tree(episode_page(found, CHART, unsent=(), places={}))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
     assert closing.attrs.get("data-clock") == "wall", closing.attrs
 
 
 def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None:
-    """Closed by a removal, which has no time of its own: nothing to subtract."""
+    """Closed by a removal, whose time is the wall's, as a drop's: nothing to subtract."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -107,8 +107,8 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
         assert found is not None
     assert found["closed"] is not None, found["closed"]
-    assert found["closed"]["at"] is None, found["closed"]
-    _status_says_no_duration(tree(episode_page(found, CHART, unsent=())), "a removal")
+    assert (found["closed"]["clock"], found["closed"]["at"]) == ("wall", WALL), found["closed"]
+    _status_says_no_duration(tree(episode_page(found, CHART, unsent=(), places={})), "a removal")
 
 
 def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) -> None:
@@ -129,12 +129,12 @@ def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) ->
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
         assert found is not None
     changes = [
-        f for f in found["facts"] if "change" in f and f["change"]["from"] != f["change"]["to"]
+        f for f in found["facts"] if f["kind"] == "check_defined" and f["change"] is not None
     ]
     assert len(changes) == 2, [f["kind"] for f in found["facts"]]
     first, second = (c["lsn"] for c in changes)
     identities = [hot().version, hot(0.8).version, hot(0.85).version]
-    page = tree(episode_page(found, CHART, unsent=()))
+    page = tree(episode_page(found, CHART, unsent=(), places={}))
     said = {}
     for item in page.by_id("definitions").having("data-identity"):
         version = item.attrs["data-identity"].split("@")[1]

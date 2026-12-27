@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     Delivery,
     DomainEvent,
@@ -24,6 +24,7 @@ from gregoreo.facts.domain import (
     Recorded,
 )
 from gregoreo.facts.domain.checks import AlertChanged, Check
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -35,10 +36,12 @@ from tests import restart_tools
 from tests.delivered_bytes import delivery_bytes, labels_bytes, payload_of, text
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
+from tests.medium_tools import files
 from tests.restart_tools import down
 from tests.stores import (
     copied,
     disk_events,
+    holds,
     log_of,
     memory_events,
     open_test_store,
@@ -68,11 +71,11 @@ def medium() -> MemoryMedium:
 
 
 def closed_at(medium: MemoryMedium, check: Check) -> NotificationName:
-    """The name of `check`'s closing by the newest config of the log."""
-    [*_, applied] = [
-        r.lsn for r in memory_events(copied(medium)) if isinstance(r.event, ConfigApplied)
+    """The name of `check`'s closing by the newest removal of the log."""
+    [*_, removal] = [
+        r.lsn for r in memory_events(copied(medium)) if isinstance(r.event, CheckRemoved)
     ]
-    return NotificationName(check.name, check.version, None, applied)
+    return NotificationName(check.name, check.version, None, removal)
 
 
 def _with_payload(
@@ -109,33 +112,34 @@ def test_a_delivery_of_a_check_no_config_lists_any_more_is_passed_over(
     # The check comes back, and its alerts are announced anew: neither `a` nor the
     # closing, which are delivered, nor `b`, which the closing superseded.
     with opened(medium := medium.crash()) as store:
-        applied = closed_at(medium, cpu()).lsn
-        assert names(store) == [firing("a", applied), firing("b", applied)]
+        [*_, again] = [r for r in memory_events(copied(medium)) if holds(r, CheckDefined)]
+        assert names(store) == [firing("a", again.lsn), firing("b", again.lsn)]
 
 
 @pytest.mark.parametrize("receipts", [(ALICE,), ()], ids=["told", "nobody"])
-def test_a_delivery_of_a_check_added_while_running_closes_it_at_the_next_start(
+def test_a_delivery_of_a_check_added_while_running_is_passed_over(
     medium: MemoryMedium, receipts: tuple[Receipt, ...]
 ) -> None:
-    # No config lists the check, so only its delivery says that its alert went out. One to
-    # nobody is a delivery as any other: whoever is told next starts from what is closed.
+    # No fact defines the check, so the log has none to end: nothing is owed of it at a start
+    # without it, and its delivery names an alert that nobody decided.
     with opened(medium, []) as store:
         store.subscribe(cpu())
         [a, b] = owing(store, "a", "b")
         assert names(store) == [a, b]
         store.report_delivered([sent(a, *receipts)])
-    with opened(medium := medium.crash(), []) as store:
-        assert names(store) == [closed_at(medium, cpu())]
+    before = files(medium := medium.crash())
+    with opened(medium, []) as store:
+        assert names(store) == []
+    assert files(medium) == before
 
 
 @pytest.mark.parametrize(("durable", "told"), [(0, False), (1, False), (2, True)])
 def test_the_leading_part_of_a_delivery_tells_nobody_of_the_alert(
     medium: MemoryMedium, durable: int, *, told: bool
 ) -> None:
-    # The same check, and a crash between the two records of its one delivery. Until the
-    # last part is in the log the notification is not delivered, so nothing is closed.
-    with opened(medium, []) as store:
-        store.subscribe(cpu())
+    # A crash between the two records of one delivery. Until the last part is in the log the
+    # notification is not delivered, so it is owed still.
+    with opened(medium) as store:
         [a] = owing(store, "a")
         medium.fail_after(durable + 1)
         with pytest.raises(SimulatedCrash):
@@ -145,8 +149,8 @@ def test_the_leading_part_of_a_delivery_tells_nobody_of_the_alert(
         one for fact in facts(medium) if isinstance(fact, Delivered) for one in fact.deliveries
     ]
     assert [one.last for one in parts] == [False, True][:durable]
-    with opened(medium, []) as store:
-        assert names(store) == ([closed_at(medium, cpu())] if told else [])
+    with opened(medium) as store:
+        assert names(store) == ([] if told else [a])
 
 
 def test_a_name_delivered_twice_is_delivered_once(medium: MemoryMedium) -> None:

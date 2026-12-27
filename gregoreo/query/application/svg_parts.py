@@ -145,7 +145,7 @@ GRID = "#212a48"
 """The chart's grid lines and the page's rules and borders: no state."""
 MUTED = "#7988b8"
 """Text that is meta (a time, a crumb), and what is past or gone (a closed
-episode, a removed or a dead check)."""
+episode, a removed check)."""
 TEXT = "#c7d3f5"
 GREEN = "#98c06d"
 """ok."""
@@ -179,7 +179,6 @@ STATE_GLYPHS: dict[str, str] = {
     "pending": "◔",
     "resolving": "◕",
     "removed": "×",
-    "dead": "–",
 }
 """The glyph a segment too narrow for its word carries instead: the state is
 never told by colour alone. Its word is the state itself, as the domain

@@ -10,7 +10,13 @@
   `shard.json`); amended 2026-12-25 by
   [0085](0085-a-checks-definition-is-a-fact.md): the log holds each check's
   definition, which "Check definitions in ConfigApplied (or `CheckDefined`
-  events ...)" below had rejected
+  events ...)" below had rejected; amended 2026-12-26: the check-level
+  closing is named `CheckClosing` (it was `CheckRemoved`), for a redefined
+  check closes its old version's alerts too, and nothing is removed there;
+  amended 2026-12-26 by
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): there is
+  no `ConfigApplied`; a definition and a removal say what runs, each at its own
+  LSN, and the pages, the answers and `explain` tell a check by them
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -57,7 +63,7 @@ taken from.
   like `Delivery.at`.
 - **At its LSN `L`:**
   - every identity that went gets **one check-level closing**,
-    `CheckRemoved(check, version, lsn=L)`: "`name@version` was removed,
+    `CheckClosing(check, version, lsn=L)`: "`name@version` was removed,
     close all its alerts". It names no series and no causing sample, and
     is sent always, whether or not anything is known to be open. It
     supersedes every earlier decision of the identity: what it still owed
@@ -138,7 +144,7 @@ taken from.
   crash with no durable Delivered. A decision still owed when its check
   was removed is never sent, whatever is configured later; the closing
   covers it (ADR 0027).
-- Receivers must handle `CheckRemoved` (close all alerts of the identity,
+- Receivers must handle `CheckClosing` (close all alerts of the identity,
   ignore it if none). A notifier written for transitions only has to
   learn one more type.
 - A removal closes even when nothing was open: one notification per
@@ -153,7 +159,7 @@ taken from.
   up again, and reconciled from what it told receivers.
 - **Note (open alerts of runtime subscriptions, ADR 0028):** a check added
   with `subscribe` whose FIRING went out (a durable `Delivered`) and that
-  is not configured at the next start used to get no `CheckRemoved` (it
+  is not configured at the next start used to get no `CheckClosing` (it
   was never in a ConfigApplied) and its alert stayed open. Now every
   identity with an alert known open (from `Delivered`, through OpenAlerts)
   that is not in the new set is closed too, at the LSN of a ConfigApplied
@@ -244,3 +250,48 @@ ADR [0074](0074-shard-not-tenant.md). The config this ADR describes is a
 shard's, the only word now for what was also called a tenant. Its settings
 file, beside `checks/`, was `tenant.json` and is `shard.json`, with the same
 keys. A directory that still holds `tenant.json` is refused by name.
+
+## Amended 2026-12-26: each check starts and ends at a fact of its own
+
+Decided: `ConfigApplied` goes. `ingest` decides by two facts, `CheckDefined`
+([0085](0085-a-checks-definition-is-a-fact.md)) and `CheckRemoved`
+([0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Checks still come from the
+config, read at a start, and an identity is what it was.
+
+The options were:
+
+- **Keep the list beside the two facts.** What runs is then said twice, and a crash between a
+  definition and the list leaves them saying different things until the next start. A list is one
+  record of 64 KiB too, so it caps a shard at some 2,000 checks, by the length of their names.
+- **The two facts alone (chosen).** Cost: a start that changes n checks makes n records with a
+  sync each, and as many in the audit, where the list was one of each. A crash among them leaves
+  some of the changes made. Every such prefix is a state that the facts describe, and the next
+  start writes the rest.
+
+At a start, after the replay, the store compares the definitions in force with the config:
+
+1. for each name in force that the config does not have, ascending, a `CheckRemoved` that cites
+   its definition;
+2. for each configured check whose definition is not in force, ascending by name, a `CheckDefined`.
+
+A name with another version gets the definition alone, which ends the version before. So the
+removals make room for the names that come, under the limit of 100,000. A start with the checks
+in force writes nothing.
+
+What "At its LSN `L`" says above holds at the LSN of each fact: the version that ended gets its
+one `CheckClosing`, the version that began announces its alerts that fire. An edited check that is
+firing is still closed and opened at one LSN, that of its `CheckDefined`. Two checks that change at
+one start change at two LSNs. Closings still depend on the log alone. The cause of an announcement
+is `Cause.CHECK_DEFINED`, stored as `check_defined`; it was `config`.
+
+"Audit path" above no longer goes over a commit: a transition's identity names its definition,
+which the audit holds. `sha` had always been empty.
+
+A check added with `subscribe` is in neither fact, so nothing closes what it told receivers. The
+start that found such an alert open wrote a `ConfigApplied` to close it (the note above, and ADR
+[0028](0028-a-check-is-one-alert.md)). Options were a removal of a check that no fact defined, which
+would have nothing to cite, or none (chosen). Cost: an alert of a check that was only subscribed can
+stay open at a receiver. `subscribe` is a test tool.
+
+Record type 10 is refused as unknown, and is never given to another record: an older log would be
+read as something it does not say.

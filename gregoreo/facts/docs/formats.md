@@ -66,7 +66,7 @@ Then each delivery:
 
 | Field | Type | Meaning |
 |---|---|---|
-| ABOUT | `u8` | 0: an alert; 1: a removed check's closing |
+| ABOUT | `u8` | 0: an alert; 1: a check's closing |
 | LAST | `u8` | 1; 0 on a leading part of a delivery cut by its receipts |
 | STATE | `u8` | the state told: 0 OK, 2 FIRING. A closing's is OK |
 | LSN | `u64` | the fact that decided the notification; 2^63 or more is refused |
@@ -136,6 +136,64 @@ bytes, in the same spelling and within the same limits of size and nesting. Its 
 anything. Booleans (`true`, `false`) and `-0.0` may be there, and stay as they are written; a
 number that no float can hold is refused. Such a definition is shown and never run.
 
+## The CHECK_REMOVED record
+
+Record type 30 in a segment (ADR
+[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). Little
+endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| SIGNATURE | `u8` | what caused the fact: 0, `reported`, the only one |
+| DEFINED | `u64` | the role `defined`: how many bytes before this record the CHECK_DEFINED record it ends begins, from 1 |
+| AT | `i64` | when it was written, ms since the epoch, wall clock |
+| CHECK | `str` | the check's name |
+| VERSION | `str` | its version |
+
+A `str` is its length as a `u16` and its UTF-8 bytes. The removal of `up@e1b2d5cd41b197ca`,
+defined 300 bytes earlier, at 1765000000000, is 39 bytes:
+
+```text
+00                                        SIGNATURE 0
+2c 01 00 00 00 00 00 00                   DEFINED 300
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+02 00 75 70                               CHECK "up"
+10 00 65 31 62 32 64 35 63 64 34 31 62 31 39 37 63 61
+                                          VERSION "e1b2d5cd41b197ca"
+```
+
+With the 17 bytes of its header, the record is 56. A reader has the reference as an LSN: the
+record's own minus DEFINED.
+
+What a payload is refused for: another signature, a DEFINED of 0 or one that reaches past LSN 0,
+a string that is no UTF-8, and a byte too few or too many. No log ever held anything before LSN 0,
+so that is damage and never "beyond retention".
+
+What a read of the log checks of the reference (`CitedDefinitions`, `log_checks.py`):
+
+| The cited LSN | What happens |
+|---|---|
+| in a segment that was read | a CHECK_DEFINED of that name and version must begin there, or the log is refused as corrupted |
+| below the first segment read, a full read (`verify`) | beyond retention: accepted, and `verify` says so |
+| below the first segment read, a start | accepted: `verify` checks it |
+
+Whether that definition was still in force is `DefinedChecks`' to refuse, in `ingest`.
+
+## A removed check, in the audit
+
+The body of the audit's kind 1 since format 4, 30 bytes for the check above. Little endian.
+
+| Field | Type | Meaning |
+|---|---|---|
+| AT | `i64` | when the fact behind the entry was written, ms since the epoch, wall clock |
+| CHECK | `str` | |
+| VERSION | `str` | |
+
+Two facts have this entry, each at its own LSN and with its own AT: a `CheckRemoved`, and a
+`CheckDefined` that gives a name another version, for the version it ends. It is never the time the entry
+was written: a start writes the entries a crash kept back, and they must be the same bytes. The
+definition a removal cites is not in the entry.
+
 ## What is owed, in a snapshot
 
 Since version 7 the snapshot begins with its LSN (`i64`) alone; up to 6 a delivery position
@@ -145,9 +203,11 @@ is there once, and each was decided at an LSN of 0 or more, before the snapshot'
 
 ## The definitions in force, in a snapshot
 
-The last section of version 8 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)).
-Little endian: COUNT `u32`, then for each definition, ascending by identity, which is by the UTF-8
-bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
+The last section of version 9 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),
+[0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It alone says
+which checks run at the snapshot's LSN.
+Little endian: COUNT `u32`, then for each definition, ascending by the UTF-8 bytes of the check's
+name (so `a` comes before `a-b`):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -155,13 +215,26 @@ bytes of `name@version` as one string (so `a-b@…` comes before `a@…`):
 | LENGTH | `u32` | how many bytes of payload follow |
 | PAYLOAD | bytes | the payload of that record, byte for byte |
 
-Each identity is there once, each at an LSN of its own, and only one the snapshot's config
-lists. An identity it lists must be there if the snapshot has a section with that check's state.
-One without such a section may be missing: a deciding projection that is no `Check` has neither.
+Each name is there once, and each definition has an LSN of its own. The definition of `up` above,
+from a CHECK_DEFINED record at LSN 300 written at 1765000000000, is the whole section of a shard
+with that one check, in 172 bytes:
+
+```text
+01 00 00 00                               COUNT 1
+2c 01 00 00 00 00 00 00                   LSN 300
+9c 00 00 00                               LENGTH 156
+00                                        SIGNATURE 0
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+91 00                                     LENGTH 145
+7b 22 64 65 62 6f 75 6e ... 22 7d         DEFINITION {"debounce":null, ... "type":"threshold"}
+```
+
+A section with a check's state is there only for an identity in force. The other way round none is
+asked for: a check quarantined, or one that has just been defined, may have no state.
 A section that breaks one of these rules is refused by the writer, and by the reader whatever
 its CRC says.
 
 A section that keeps these rules can still say something else than the log, if a writer with a
-fault wrote it. So each reading of the log compares it, and the config beside it, with the facts
+fault wrote it. So each reading of the log compares it with the facts
 from the first snapshot it reads. That first one has nothing before it, and is taken at its
 word: for `verify` it is the oldest one retained, for a start that of the newest closed segment.

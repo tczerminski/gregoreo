@@ -67,7 +67,7 @@ the retained window (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
 
 Series can be dropped, by an operator (`store.drop_series(matcher, note)`)
 or by retention once they are quiet past the TTL; an alert a dropped series
-held open is closed with cause `series_dropped`. The catalog shrinks with
+held open is closed with cause `dropped series`. The catalog shrinks with
 them: it is a sequence of generation files, `series.<LSN>.catalog`, and once
 a drop's segment is gone the next generation is written without its series.
 Series IDs are never reused (ADR [0030](adr/0030-dropping-series.md)).
@@ -360,7 +360,8 @@ labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gre
 
 **Unique check names.** Decisions identify a check by name, so a second
 check with a name already taken (including by a quarantined check) is
-refused, both at construction and in `subscribe()`.
+refused, both at construction and in `subscribe()`. So is a quarantined
+projection that is subscribed again.
 
 ### Notifications, at least once
 
@@ -408,7 +409,7 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
 check's open alerts stay open, quarantined, since nothing closes them; they close
-when a config drops the check. A delivery reported as failed is a fact too
+when the check is removed or changed. A delivery reported as failed is a fact too
 (`DeliveryFailed`, then `DeliveryRestored`), and what failed stays owed.
 Errors in the series registry stay fatal: they mean the log itself
 is inconsistent (ADR [0007](adr/0007-quarantine.md)).
@@ -418,12 +419,10 @@ is inconsistent (ADR [0007](adr/0007-quarantine.md)).
 `audit.log`, next to the segments, keeps every domain fact but raw data
 past retention, and gregoreo never deletes it: every FIRING and OK with
 what decided it (the sample's labels and value, or the drop's reason, note
-and series), configs and removed checks, drops (an operator's with every
+and series), checks' definitions and removals, drops (an operator's with every
 series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
-labels and value), scrapers' configs and checks' definitions (`CheckDefined`,
-ADR [0085](adr/0085-a-checks-definition-is-a-fact.md): `ingest` writes one at
-a start for each check whose definition it does not hold).
+labels and value) and scrapers' configs.
 Written after the WAL, one synced
 record per write, before the caller hears; a crash in between is caught up
 at the next start. `store.audit()` reads it, in order (ADR
@@ -439,10 +438,13 @@ reviewed, in git. Every file is strict: an unknown key, a wrong type or an
 unknown check type refuses the whole config and names the file.
 
 Only `ingest` runs what the config says, and it reads it at a start. It writes the
-definition of each check that it does not hold to the log (`CheckDefined`), and then
-the list of the checks that run (`ConfigApplied`). `query` and `explain` take the
-definitions from there and no config (ADR
-[0085](adr/0085-a-checks-definition-is-a-fact.md)). An edited check is another check,
+removal of each check that the config no longer has to the log (`CheckRemoved`), and then
+the definition of each one that is not in force (`CheckDefined`). A start with the same
+checks writes neither. `query` and `explain` take the
+definitions from there, not from the config (ADR
+[0085](adr/0085-a-checks-definition-is-a-fact.md),
+[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). At most 100,000
+checks can be defined at once. An edited check is another check,
 with a definition of its own, and the alerts decided before the edit are still
 explained by the rule that decided them.
 
@@ -554,7 +556,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the frame in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one that lists more checks than a record of the log holds included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one of more than 100,000 checks included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
@@ -617,7 +619,8 @@ delivery problem closes at the next accepted delivery, also in an idle store (AD
 A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
 `.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
-force, which it reads from the log, included), and with `--config`
+force, which it reads from the log, included), each removal of a check against the
+definition it cites, and with `--config`
 each check's saved state in the newest snapshot (older snapshots' are
 framed by the codec and covered by the chain hash; without `--config` the
 newest's are only framed too, and the output says so), and changes
@@ -630,7 +633,7 @@ uv run python -m gregoreo verify --data data [--config config]
 
 | Code | Meaning |
 |---|---|
-| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
+| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; then one line per removal of a check whose definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`; and with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
 | 65 | any mismatch: one line on stderr naming the segment and the check. A data directory that kept its catalog but lost every segment is 65 too, as for `ingest` |
 | 75 | `EX_TEMPFAIL`: a busy `ingest` moved the log under every pass. Nothing was found damaged; run it again later |
 | 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation); a bad `--config` |
@@ -645,7 +648,7 @@ the log moved under in another way is read again, at most three times, then
 ### The shard explorer: `query` and `explain`
 
 `query` explains one shard from its audit: which checks run (live), which
-are blind (quarantined), which are gone (dead), which alerts are open and
+are blind (quarantined), which were taken away (removed), which alerts are open and
 which problems, and for each alert why, from the facts that decided it,
 with a chart of the series that did. It reads the files `ingest` writes,
 read-only and without a lock, so it runs beside `ingest` (or without it),
@@ -671,7 +674,9 @@ there is no authentication.
   checks by section beside the shard's own timeline (scraping leaders, drops, retention, compaction). A page per check: its
   series, each with its history strip by LSN, firing ones first; its
   episodes, open ones first, then closed ones newest first; its
-  definitions; its own facts, newest first. The timeline has a page of
+  definitions; its own facts, newest first: when it was defined, what each
+  later definition changed (`0.9 → 0.8`), when it was removed and defined
+  again, each with the time it was said. The timeline has a page of
   its own below any LSN (`/timeline?before=LSN`), where a failing
   delivery's banner links once newer facts pushed its row off the status
   page. With no delivery problem open, the status page still says what is owed: a quiet
@@ -742,7 +747,7 @@ in `audit.log`, and a claim computed from facts (`quarantined_since`,
 `/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
 queue state. Pending (a series over its threshold, waiting for its
 debounce) is not shown until a fact records it. What surprises:
-[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-dead-check-keeps-its-history).
+[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-removed-check-keeps-its-history).
 
 ### Handing notifications on: `deliver`
 
@@ -752,8 +757,7 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket r
 
 `deliver` follows `audit.log` in `--data` read-only, without a lock, as
 `query` does, and appends each notification owed (an alert's transition or a
-removed check's closing) to the
-journal, one compact JSON line each, synced line by line. One that was
+check's closing) to the journal, one compact JSON line each, synced line by line. One that was
 superseded or delivered by the time it is read is left out. It polls every
 200 ms, hands on at most 100 notifications at a time, and reports them to `ingest` through
 the socket at `--socket`. Until `ingest` has acknowledged them it hands on nothing more, nor

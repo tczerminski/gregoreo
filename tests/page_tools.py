@@ -37,8 +37,10 @@ from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
+    V1,
+    V2,
     WEB,
-    config,
+    defined,
     delivered,
     delivery,
     firing,
@@ -47,7 +49,10 @@ from tests.audit_entries import (
     quarantined,
     removed,
     resolved,
+    running,
+    version_of,
 )
+from tests.check_facts import UP_IDENTITY
 from tests.explain_store import WALL, A, B, NanBuggy, Switch, hot
 from tests.stores import open_disk_store
 
@@ -247,8 +252,9 @@ def shown(page: str) -> str:
 
 
 EVERY_KIND: tuple[AuditEntry, ...] = (
-    ScrapersConfigEntry(1, ScrapersConfigApplied(ScrapersConfig(), 10)),
-    config(2, "cpu@v1", "mem@m1"),
+    ScrapersConfigEntry(0, ScrapersConfigApplied(ScrapersConfig(), 10)),
+    running(1),
+    running(2, "mem"),
     firing(3),
     delivered(4, delivery(3, reference="ref-3")),
     leader(5),
@@ -257,21 +263,24 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     SegmentCompactedEntry(8, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
     resolved(9),
     firing(10),
-    DeliveryFailedEntry(11, DeliveryFailed("cpu", "v1", WEB, 10, DOWN, 110)),
+    DeliveryFailedEntry(11, DeliveryFailed("cpu", V1, WEB, 10, DOWN, 110)),
     DeliveryRestoredEntry(12, DeliveryRestored(120)),
     delivered(13),
-    firing(14, check="mem", version="m1"),
-    quarantined(15, identity="mem@m1"),
-    config(16, "cpu@v2", "mem@m1"),
-    removed(16, version="v1"),
-    firing(16, version="v2", cause=Cause.CONFIG),
+    firing(14, check="mem", version=version_of("mem")),
+    quarantined(15, identity=f"mem@{version_of('mem')}"),
+    running(16, threshold=0.8),
+    removed(16, version=V1),
+    firing(16, version=V2, cause=Cause.CHECK_DEFINED),
     OperatorDropEntry(17, 170, "gone", (WEB,)),
     ScrapersConfigEntry(18, ScrapersConfigApplied(None, 180)),
+    defined(19),
+    removed(20, "up", UP_IDENTITY.rpartition("@")[2]),
 )
 """An entry of every kind of the AuditEntry union that is a fact row: every
 kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,
-PhaseEntry, are none). With a version change, a frozen alert, a closed and
-an open episode, a failing and restored delivery. A kind added to the union
+PhaseEntry, are none).
+With a version change, a frozen alert, a closed and an open episode, a failing and
+restored delivery, a check defined and removed. A kind added to the union
 fails tests/test_evidence.py until it is here, with a row, or excluded."""
 
 

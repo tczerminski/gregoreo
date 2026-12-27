@@ -843,35 +843,29 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
     assert [(n.check, n.to_state) for n in receiver.sent] == [("hot", Alert.State.OK)]
 
 
-def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> None:
-    # A check added at runtime whose FIRING went out, and whose samples
-    # behind it are gone. A start that configures it restores its state
-    # from the snapshot (it has a section there), so the alert stays FIRING
-    # and resolves with the next sample; a start that doesn't closes it.
-    # Never left open either way.
-
+def test_a_subscribed_check_s_alert_resolves_after_its_history_is_gone() -> None:
+    # A check added at runtime whose FIRING went out, and whose samples behind it are gone.
+    # A start that configures it defines it, and its alert is still the one that is open: it
+    # resolves with the next sample. (A start without it writes nothing of a check that no
+    # fact defined: tests/test_alerts.py.)
     def sub() -> Check:
         return Check("sub", CPU, 50.0)
 
-    for configured, expected in (
-        ([sub()], [("AlertTransition", Alert.State.OK)]),
-        ([], [("CheckRemoved", Alert.State.OK)]),
-    ):
-        m = MemoryMedium()
-        clock = Clock(1000)
-        with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Receiver()) as s:
-            s.append(CPU, 999, 1.0)
-            s.subscribe(sub())
-            s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
-            clock.now = 2000
-            for t in (1950, 1951, 1952):
-                s.append(CPU, t, 99.0)
-            assert _starts(s)[0] > 0
-        receiver = restart_tools.Receiver()
-        with _store(m.crash(), clock, Retention(ttl_ms=100), configured, receiver) as s:
-            s.append(CPU, 2000, 1.0)
-        states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in receiver.sent]
-        assert states == expected
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Receiver()) as s:
+        s.append(CPU, 999, 1.0)
+        s.subscribe(sub())
+        s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
+        clock.now = 2000
+        for t in (1950, 1951, 1952):
+            s.append(CPU, t, 99.0)
+        assert _starts(s)[0] > 0
+    receiver = restart_tools.Receiver()
+    with _store(m.crash(), clock, Retention(ttl_ms=100), [sub()], receiver) as s:
+        s.append(CPU, 2000, 1.0)
+    assert [n.to_state for n in receiver.sent if isinstance(n, AlertTransition)] == [Alert.State.OK]
+    assert len(receiver.sent) == 1
 
 
 # --- the RETENTION_FORCED record --------------------------------------------------
@@ -1593,12 +1587,13 @@ def test_the_retention_machine_deletes_compacted_segments() -> None:
     machine.teardown()
 
 
-def test_a_subscribe_then_a_roll_restores_its_section_at_the_next_start() -> None:
+def test_a_check_subscribed_right_before_a_roll_is_new_at_the_next_start() -> None:
     # A start writes its config into the active segment and never rolls; a
     # delivery rolls it later. With a subscribe just before that delivery and
     # nothing written between, the new snapshot sits at the log end where the
-    # subscribed check began, and carries that check's section: the next
-    # start restores it. The shrunk case of the machine, run as written.
+    # subscribed check began. It has no section of that check, which no fact
+    # defines: the next start defines it, and warms it up from the hot tail.
+    # The shrunk case of the machine, run as written.
     machine = RetentionEquivalence()
     try:
         machine.the_same()

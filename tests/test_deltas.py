@@ -23,9 +23,10 @@ from gregoreo.query.application.fragments import delta_fragments, page_renderers
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
 from tests.audit_entries import (
+    CPU_V1,
     DOWN,
+    V1,
     WEB,
-    config,
     defined,
     delivered,
     delivery,
@@ -34,14 +35,17 @@ from tests.audit_entries import (
     leader,
     quarantined,
     removed,
+    running,
     writes,
 )
 from tests.board_tools import one, tree
+from tests.check_facts import UP_IDENTITY
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
-DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
+UP_VERSION = UP_IDENTITY.rpartition("@")[2]
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
+DEFINITIONS = {CPU_V1: Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
 def patched(*entries: AuditEntry, last: int = 1) -> tuple[str, str, str]:
@@ -93,33 +97,44 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
     ("entries", "sections"),
     [
         pytest.param(
-            (config(1, "cpu@v1"), firing(2)),
+            (running(1), firing(2)),
             {"lsn", "open-alerts", "checks"},
             id="transition",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), config(3), removed(3)),
+            (running(1), firing(2), removed(3)),
             {"lsn", "open-alerts", "checks", "problems", "problem-count"},
-            id="config-and-removal",
+            id="removal",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
+            (running(1), firing(2), quarantined(4, failed_lsn=3)),
             {"lsn", "open-alerts", "checks", "problems", "problem-count"},
             id="quarantine",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3), config(5)),
+            (
+                running(1),
+                firing(2),
+                quarantined(4, failed_lsn=3),
+                running(5, threshold=0.8),
+                removed(5),
+            ),
             {"lsn", "open-alerts", "checks", "problems", "problem-count"},
-            id="config-ending-a-quarantine",
+            id="definition-ending-a-quarantine",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), FAILED),
+            (running(1), firing(2), quarantined(4, failed_lsn=3), removed(5)),
+            {"lsn", "open-alerts", "checks", "problems", "problem-count"},
+            id="removal-ending-a-quarantine",
+        ),
+        pytest.param(
+            (leader(0), running(1), firing(2), FAILED),
             {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
             id="delivery-failed",
         ),
         pytest.param(
             (
-                config(1, "cpu@v1"),
+                running(1),
                 firing(2),
                 FAILED,
                 DeliveryRestoredEntry(4, DeliveryRestored(40)),
@@ -128,7 +143,7 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
             id="delivery-restored",
         ),
         pytest.param(
-            (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
+            (running(1), firing(2), delivered(3, delivery(2))),
             {"lsn"},
             id="delivered",
         ),
@@ -146,7 +161,7 @@ def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
 
 
 def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
-    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILED)
+    page, _, _ = patched(running(1), firing(2), FAILED)
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
     assert banner.attrs["data-problem"] == "delivery_failed"
@@ -155,14 +170,14 @@ def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
 
 
 def test_a_delivered_alert_is_sent_on_its_row() -> None:
-    page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
+    page, _, _ = patched(running(1), firing(2), delivered(3, delivery(2)))
     [row] = tree(page).by_id("open-alerts").having("data-sent")
     assert row.attrs["data-sent"] == "yes"
     assert "✓" in row.text()
 
 
 def test_rows_of_one_delta_are_prepended_newest_first() -> None:
-    entries = (config(1, "cpu@v1"), leader(2), leader(3), leader(4))
+    entries = (running(1), leader(2), leader(3), leader(4))
     page, fresh, delta = patched(*entries, last=2)
     prepended = _group(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)
     assert re.findall(r'<li id="f-(\d+)-\d+"', prepended) == ["4", "3"]
@@ -191,12 +206,21 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
     assert "quarantined" not in by_check["cpu"].text()
 
 
-def test_a_definition_changes_no_section_but_the_position() -> None:
-    # Taken for what it is and shown nowhere: it has no row, and until a config lists it
-    # the page has no check to show it for.
-    page, fresh, delta = patched(config(1, "cpu@v1"), firing(2), defined(3))
-    assert sections_in(delta) == {"lsn"}
+def test_a_definition_puts_its_check_on_the_open_page() -> None:
+    page, fresh, delta = patched(running(1), firing(2), defined(3))
+    assert {"lsn", "checks"} <= sections_in(delta) <= {"lsn"} | ALERTS_AND_BANNERS
     assert page == fresh
+    # A check's own fact: on its page, never on the shard's timeline.
+    assert "up" in tree(page).by_id("checks").text()
+    assert "check defined" not in tree(page).by_id("timeline").text()
+
+
+def test_a_removal_takes_its_check_from_those_that_run_on_the_open_page() -> None:
+    page, fresh, delta = patched(defined(1), leader(2), removed(3, "up", UP_VERSION), last=1)
+    assert {"lsn", "checks"} <= sections_in(delta) <= {"lsn"} | ALERTS_AND_BANNERS
+    assert page == fresh
+    assert "removed" in tree(page).by_id("checks").text()
+    assert "check removed" not in tree(page).by_id("timeline").text()
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.
@@ -213,7 +237,7 @@ def leaders(first: int, last: int) -> list[ScrapingLeaderEntry]:
 
 @pytest.mark.usefixtures("three")
 def test_a_full_list_drops_its_oldest_row_for_each_new_one() -> None:
-    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 6))
+    entries: tuple[AuditEntry, ...] = (running(1), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
     assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)-\d+">', delta) == ["3", "2"]
@@ -225,14 +249,14 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one() -> None:
 
 @pytest.mark.usefixtures("three")
 def test_a_list_not_yet_full_deletes_nothing() -> None:
-    _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
+    _, _, delta = patched(running(1), *leaders(2, 3), last=1)
     assert 'hx-swap-oob="delete"' not in delta
     assert "timeline-older" not in delta
 
 
 @pytest.mark.usefixtures("three")
 def test_more_new_rows_than_a_page_send_the_timeline_whole() -> None:
-    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
+    entries: tuple[AuditEntry, ...] = (running(1), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
     assert 'hx-swap-oob="delete"' not in delta
@@ -243,11 +267,11 @@ def test_more_new_rows_than_a_page_send_the_timeline_whole() -> None:
 def test_older_pages_a_reader_loaded_go_when_rows_fall_out() -> None:
     """Loaded pages would no longer join the list once rows fall out between
     them: they go, and the button starts again below the list."""
-    before = fold(config(1, "cpu@v1"), *leaders(2, 8))
+    before = fold(running(1), *leaders(2, 8))
     page = page_of(before)
     page = apply_swaps(page, timeline_page(timeline(before, 6, 3)))
     assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', page)
-    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 9))
+    entries: tuple[AuditEntry, ...] = (running(1), *leaders(2, 9))
     view, _ = folded(*entries)
     delta = delta_fragments(view, rows_after(entries, len(entries) - 1))
     patched_page = apply_swaps(page, delta)
@@ -259,7 +283,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out() -> None:
 def test_a_crossing_leaves_the_timeline_and_the_older_pages_alone() -> None:
     """What the page's stream sends when a wait turns overdue is no fact: no row is added, so
     none falls out, and what a reader loaded still joins the list."""
-    view = fold(config(1, "cpu@v1"), *leaders(2, 8), firing(9))
+    view = fold(running(1), *leaders(2, 8), firing(9))
     page = apply_swaps(page_of(view), timeline_page(timeline(view, 6, 3)))
     sent = page_renderers()["render_overdue"](view, BoardWatch.Overdue(9, 1_000))
     assert sections_in(sent) == {"problems", "problem-count", "checks", "open-alerts"}
@@ -274,7 +298,7 @@ def test_a_crossing_leaves_the_timeline_and_the_older_pages_alone() -> None:
 
 
 def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None:
-    view, _ = folded(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
+    view, _ = folded(running(1), firing(2), delivered(3, delivery(2)))
 
     def row_text(page: str) -> str:
         [row] = tree(page).by_id("open-alerts").having("data-sent")

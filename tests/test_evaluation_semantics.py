@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, ConfigApplied
+from gregoreo.facts.domain import CheckDefined, CheckQuarantined
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.test_decision_mismatch import CPU, Eager33, double, host, logged_events, open_checked
@@ -122,7 +122,7 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
 ) -> None:
     # Written under number 1: hot records nothing at 33. A release whose
     # evaluate fires at 33 bumps the number: at its start hot is a new check
-    # (its ConfigApplied lists only the new identity), warms up, and nothing
+    # (its CheckDefined is of the new identity), warms up, and nothing
     # is compared against what the old identity recorded.
     m = MemoryMedium()
     with open_checked(m, [double(Check)]) as s:
@@ -140,8 +140,8 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
         assert s.quarantined == ()
         assert s.problems() == ()
     logged = logged_events(m)
-    configs = [e.event for e in logged if isinstance(e.event, ConfigApplied)]
-    assert [c.identities for c in configs] == [(old,), (released.identity,)]
+    defined = [e.event.identity for e in logged if isinstance(e.event, CheckDefined)]
+    assert defined == [old, released.identity]
     assert not [e for e in logged if isinstance(e.event, CheckQuarantined)]
     # And it stays a new check, not a quarantined one, at the next start.
     with open_checked(m.crash(), [double(Eager33)]) as s:

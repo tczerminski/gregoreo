@@ -41,7 +41,11 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.verify import LogKeptMoving
 from tests.background import in_background
+from tests.check_facts import AT, UP, UP_IDENTITY
+from tests.definitions_in_force import Gone, InForce, append_fact
+from tests.definitions_kept import up
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
+from tests.log_tools import delete_first, recovered
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
 from tests.stores import disk_events, log_of, open_disk_store
@@ -677,6 +681,77 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
     out, _ = capsys.readouterr()
     assert out.splitlines()[1:] == [
         f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot"
+    ]
+
+
+def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # Retention deleted the segment of a definition whose check is removed later: the cause
+    # cannot be looked up, which is no damage, and is said whether a config is given or not.
+    with DiskMedium(data, base_of) as medium:
+        log, live = recovered(medium, 1), InForce()
+        definition = append_fact(log, live, (UP, AT))
+        for at in (AT, AT + 1):
+            assert log.roll(live.snapshot)
+            append_fact(log, live, DeliveryRestored(at))
+        delete_first(log, 0)
+        removal = append_fact(log, live, Gone("up", AT + 2))
+        log.close()
+    before = contents(data)
+    for given in ([], ["--config", str(config)]):
+        assert main(["verify", "--data", str(data), *given]) == 0
+        out, err = capsys.readouterr()
+        first, *rest = out.splitlines()
+        assert first.startswith("verified 2 segments, LSN [")
+        assert rest == [
+            f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
+            f"its definition at LSN {definition.lsn} is beyond retention"
+        ]
+        assert err == ""
+    assert contents(data) == before
+
+
+def test_verify_says_what_is_beyond_retention_before_what_is_quarantined(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
+    # What the log says of itself, then what the replay of the given checks found. Not by
+    # LSN: here the quarantine is the earlier of the two.
+    from gregoreo.facts.domain import SampleAppended
+    from gregoreo.facts.domain.checks import Check
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+
+    class Buggy(Check):
+        @override
+        def apply(self, entry: Recorded) -> None:
+            if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
+                raise ZeroDivisionError("bug in hot")
+            super().apply(entry)
+
+    with DiskMedium(data, base_of) as medium:
+        log, live = recovered(medium, 1), InForce()
+        definition = append_fact(log, live, (UP, AT))
+        for at in (AT, AT + 1):
+            assert log.roll(live.snapshot)
+            append_fact(log, live, DeliveryRestored(at))
+        delete_first(log, 0)
+        log.close()
+    buggy = Buggy("hot", {"__name__": "temp"}, 0.9)
+    with open_disk_store(data, [up(), buggy]) as store:
+        failed = store.append({"__name__": "temp"}, 1, 0.5)
+    open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]).close()
+    [removal] = [e for e in disk_events(data) if isinstance(e.event, CheckRemoved)]
+    assert removal.context == (definition.lsn,)
+    assert failed is not None
+    assert failed < removal.lsn
+
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, _ = capsys.readouterr()
+    [configured] = load_config(config).checks
+    assert out.splitlines()[1:] == [
+        f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
+        f"its definition at LSN {definition.lsn} is beyond retention",
+        f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot",
     ]
 
 

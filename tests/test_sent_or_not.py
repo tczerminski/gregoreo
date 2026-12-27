@@ -40,8 +40,9 @@ from gregoreo.query.application.pages import check_page
 from tests.board_tools import Node, one, tree
 from tests.explain_store import Receipts, Switch, hot, shard_config
 from tests.page_tools import answered
-from tests.readers import open_live_shard
+from tests.readers import caught_up, open_live_shard, query_of
 from tests.sent_store import (
+    closed_by_a_definition_on_its_way,
     closing_delivered,
     closing_on_its_way,
     continued_and_delivered,
@@ -85,9 +86,8 @@ class Said(NamedTuple):
 def _said(data: Path, capsys: pytest.CaptureFixture[str]) -> Said:
     """What each place says of the newest episode of `hot`: the only one, b's, or
     a's of two that opened at one LSN."""
-    with open_live_shard(data, shard_config(hot())) as live:
-        for _ in range(100):
-            live.tick()
+    with query_of(data) as live:
+        caught_up(live)
 
         def page(path: str) -> str:
             reply = answered(live, "GET", path)
@@ -180,16 +180,28 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
         closing_on_its_way,
         Said(
             None,
-            "hot dead",
+            "hot removed",
             "not sent ✗",
             ["not sent ✗ 05:46:40 UTC wall"],
             ["●"],
             ["deliveries none"],
         ),
     ),
+    # The definition decided the closing at its own time, and that is the wall's.
+    "opening delivered, its closing by a definition owed": (
+        closed_by_a_definition_on_its_way,
+        Said(
+            None,
+            "hot ok",
+            "not sent ✗",
+            [ALICE, "not sent ✗ 05:46:40 UTC wall"],
+            ["●"],
+            ["deliveries"],
+        ),
+    ),
     "opening superseded by a closing that was delivered": (
         closing_delivered,
-        Said(None, "hot dead", None, [ALICE], ["●"], ["deliveries"]),
+        Said(None, "hot removed", None, [ALICE], ["●"], ["deliveries"]),
     ),
     "one of a check's two owed": (
         one_of_two_on_its_way,
@@ -202,8 +214,8 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             ["deliveries none"],
         ),
     ),
-    # a's, which was told. An LSN alone does not say whose notification waits. A config opened
-    # both, and no sample: its page has no diagram to mark.
+    # a's, which was told. An LSN alone does not say whose notification waits. A definition
+    # opened both, and no sample: its page has no diagram to mark.
     "delivered, another of its LSN owed": (
         one_of_two_of_one_lsn_failed,
         Said(SENT, "hot 2 firing 1 of 2 sent", None, [ALICE], [], ["deliveries"]),
@@ -308,7 +320,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
     # What a receiver has to know of an alert that is closed is that it is closed.
     "superseded by a quarantine, its closing delivered": (
         superseded_by_a_quarantine_then_closed,
-        Said(None, "hot dead", None, [ALICE], ["●"], ["deliveries"]),
+        Said(None, "hot removed", None, [ALICE], ["●"], ["deliveries"]),
     ),
     "continued under a new version, nothing delivered": (
         continued_and_failed,
@@ -316,7 +328,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             NOT_SENT,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
-            ["not sent ✗ 05:46:40 UTC wall"],
+            ["not sent ✗ 00:00:01 UTC data"],
             ["●"],
             [
                 "blocked decisions at LSN M wait behind the failing delivery"
@@ -332,7 +344,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             NOT_SENT,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
-            [ALICE, "not sent ✗ 05:46:40 UTC wall"],
+            [ALICE, "not sent ✗ 00:00:01 UTC data"],
             ["●"],
             [
                 "blocked decisions at LSN M wait behind the failing delivery"
@@ -347,7 +359,7 @@ CASES: dict[str, tuple[Callable[[Path], Path], Said]] = {
             OWED,
             "hot 1 firing 0 of 1 sent",
             "not sent ✗",
-            [ALICE, ALICE, "not sent ✗ 05:46:40 UTC wall"],
+            [ALICE, ALICE, "not sent ✗ 00:00:01 UTC data"],
             ["●"],
             ["deliveries"],
         ),

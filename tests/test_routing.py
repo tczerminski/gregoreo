@@ -14,6 +14,8 @@ from gregoreo.facts.domain import (
     Labels,
     Recorded,
     SampleAppended,
+    ScrapersConfigApplied,
+    ScrapingLeaderChanged,
     SeriesDefined,
     SeriesId,
 )
@@ -27,11 +29,13 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.check_facts import AT, UP, UP_DEFINED
+from tests.delivering import report_all
 from tests.log_tools import segment_file
 from tests.stores import disk_events, holds, log_of, open_disk_store
 
@@ -499,3 +503,102 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
     for untold in (observer, check, later_observer, later_check):
         assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 2
         assert not any(isinstance(entry.event, CheckDefined) for entry in untold.entries)
+
+
+def test_a_removal_reaches_plain_projections_and_no_check() -> None:
+    # As the definition it ends, and with the cause it names, which a projection may show.
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+
+    m = MemoryMedium()
+    with open_memory_store(m) as store:
+        store.append(CPU_A, timestamp=0, value=1.0)
+    log = LogWriter(m)
+    list(log.recover()[1])
+    log.finish_recovery()
+    [definition] = log.append(CheckDefined.of(UP, AT))
+    fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
+    [recorded] = log.append(fact, context=(definition.lsn,))
+    log.close()
+    assert recorded.context == (definition.lsn,)
+
+    plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
+    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    with open_memory_store(m, [plain, observer, check]) as store:
+        for projection in (later, later_observer, later_check):
+            store.subscribe(projection)
+        assert store.quarantined == ()
+    for told in (plain, later):
+        assert [e for e in told.entries if isinstance(e.event, CheckRemoved)] == [recorded]
+    for untold in (observer, check, later_observer, later_check):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
+        assert not any(isinstance(entry.event, CheckRemoved) for entry in untold.entries)
+
+
+@pytest.mark.parametrize("kind", [ScrapersConfigApplied, ScrapingLeaderChanged])
+def test_an_observer_subscribed_late_is_not_told_of_the_scrapers(kind: type[DomainEvent]) -> None:
+    # Live no observer is told who sends the samples, so its warm-up passes it by as well.
+    m = MemoryMedium()
+    plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
+    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    with open_memory_store(m, [plain, observer, check], scrapers=ScrapersConfig()) as store:
+        store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
+        for projection in (later, later_observer, later_check):
+            store.subscribe(projection)
+        assert store.quarantined == ()
+    for told in (plain, later):
+        assert sum(isinstance(entry.event, kind) for entry in told.entries) == 1
+    for untold in (observer, check, later_observer, later_check):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
+        assert not any(isinstance(entry.event, kind) for entry in untold.entries)
+
+
+class ToldDecider(Told):
+    """A check by its protocol alone, which names no series it wants: `observes` is absent,
+    or None. It keeps every entry, and a real check decides for it."""
+
+    def __init__(self, name: str, *, absent: bool) -> None:
+        super().__init__()
+        self._check = Check(name, {"__name__": "cpu"}, 0.9)
+        self.name, self.version, self.identity = name, self._check.version, self._check.identity
+        self.drain, self.decided = self._check.drain, self._check.decided
+        self.scratchpad, self.alerts = self._check.scratchpad, self._check.alerts
+        if not absent:
+            self.observes = None
+
+    @override
+    def apply(self, entry: Recorded) -> None:
+        super().apply(entry)
+        self._check.apply(entry)
+
+
+@pytest.mark.parametrize("absent", [True, False], ids=["absent", "None"])
+def test_a_check_that_names_no_series_is_told_late_what_it_is_told_live(*, absent: bool) -> None:
+    # It is no Observer, so what keeps the definitions and the recorded decisions from it is
+    # that it decides. The rest it is told as any projection that is no Observer. What it
+    # decides is recorded nowhere, as no fact defines it, so a real check stands beside it.
+    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+
+    m = MemoryMedium()
+    log = LogWriter(m)
+    list(log.recover()[1])
+    log.finish_recovery()
+    [definition] = log.append(CheckDefined.of(UP, AT))
+    fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
+    log.append(fact, context=(definition.lsn,))
+    log.close()
+
+    plain, check = Told(), ToldDecider("cpu", absent=absent)
+    later, later_check = Told(), ToldDecider("later", absent=absent)
+    assert isinstance(later_check, DecidingProjection)
+    real = Check("real", {"__name__": "cpu"}, 0.9)
+    with open_memory_store(m, [plain, check, real], scrapers=ScrapersConfig()) as store:
+        store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
+        assert [name.check for name in report_all(store)] == ["up", "cpu", "real"]
+        store.subscribe(later)
+        store.subscribe(later_check)
+        assert store.quarantined == ()
+    untold = {CheckDefined, CheckRemoved, SeriesPhaseChanged, AlertChanged}
+    for told in (plain, later):
+        assert {type(entry.event) for entry in told.entries} >= untold
+    assert not {type(entry.event) for entry in check.entries} & untold
+    assert later_check.entries == check.entries

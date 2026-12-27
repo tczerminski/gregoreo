@@ -150,7 +150,7 @@ def test_the_heading_names_the_facts_the_timeline_holds(
     [heading] = page(data, lsns[-1] + 1).by_id("timeline").tagged("h2")
     assert heading.attrs["title"] == (
         "the facts of no one check or alert: drops, retention, compaction, scraping leaders,"
-        " delivery trouble, configs that change no check; a check's and an alert's facts are"
+        " delivery trouble; a check's and an alert's facts are"
         " on their pages"
     )
 

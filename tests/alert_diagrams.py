@@ -63,9 +63,10 @@ def columns_in(section: Node, edge: str) -> str:
 
 
 def assert_no_sample_opened_it(section: Node) -> None:
-    """No diagram of the opening: a change of the check opened the alert, and the page says so."""
+    """No diagram of the opening: a definition of the check opened the alert, and the page says
+    so."""
     assert drawn_in(section, "open") is None
     [why] = [said for said in withheld_in(section) if "resolving" not in said]
-    assert re.search("change|config", why)
+    assert "a definition opened it" in why
     assert "no sample did" in why
     assert not re.search("series|retained|retention|start after|wait", why)

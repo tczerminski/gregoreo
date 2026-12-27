@@ -20,7 +20,8 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
-    ConfigApplied,
+    CheckDefined,
+    CheckRemoved,
     Delivered,
     DeliveryRestored,
     DropReason,
@@ -39,7 +40,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     MalformedState,
     Samples,
@@ -72,11 +73,13 @@ from tests.restart_tools import CPU, LOG_A, LOG_B, Receiver
 from tests.stores import (
     FullReplay,
     KeepingLog,
+    copied,
     delete_oldest,
     forge_snapshots,
     locked_reader,
     log_of,
     medium_of,
+    memory_events,
     quarantined_check,
     read_segment,
     whole_records,
@@ -230,8 +233,8 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     with restart_tools.open_restarted_store(m, checks) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in checks)
-    # The config's record and the sample's batch filled the first segment
-    # (a start rolls nothing: the config waits for the batch's roll).
+    # The definitions' records and the sample's batch filled the first segment
+    # (a start rolls nothing: the definitions wait for the batch's roll).
     names = medium_tools.segments(m)
     first_name, before, second_name = names[0], names[-2], names[-1]
     records = list(m.open(second_name, medium_tools.segment_start(second_name)).recover())
@@ -258,8 +261,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     assert snapshot.lsn == medium_tools.segment_start(second_name)
     assert sorted(snapshot.checks) == identities
     assert snapshot.last_timestamps == {SeriesId(1): 1}
-    assert snapshot.config is not None
-    assert snapshot.config.identities == tuple(identities)
+    assert [d.event.identity for d in snapshot.definitions.values()] == identities
     # Nobody reported a delivery: what the sample decided is owed, and in the snapshot.
     assert [(n.check, n.lsn) for n in snapshot.owed] == [("flappy", first), ("hot", first)]
 
@@ -420,6 +422,25 @@ class _DecidesNothing(CheckScratchpad):
         pass
 
 
+def test_a_subscribed_check_has_no_section_and_stays_open_at_a_start_without_it() -> None:
+    # No fact defines it, so none can end it: a section of it would hold open an alert that no
+    # start could close. What it told stays open at the receivers, over a roll too.
+    m, told = MemoryMedium(), Receiver()
+    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
+        s.subscribe(Check("sub", CPU, 50.0))
+        s.append(CPU, 1, 99.0)
+        s.roll_and_retain()
+    assert sorted(n.check for n in told.sent) == ["hot", "sub"]
+    snapshot = medium_tools.snapshot_of(m, medium_tools.segments(m)[-1])
+    assert list(snapshot.checks) == [Check("hot", CPU, 50.0).identity]
+    m = m.crash()
+    before, told = memory_events(copied(m)), Receiver()
+    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
+        assert s.owed == ()
+    assert told.sent == []
+    assert memory_events(m) == before
+
+
 def test_a_check_without_a_codec_warms_up() -> None:
     class Plain:
         """A DecidingProjection that is no Check: it has no section, so it replays everything."""
@@ -506,6 +527,21 @@ def test_a_config_announcement_owed_in_a_snapshot_survives() -> None:
         m, [Check("hot", CPU, 50.0)], restart_tools.down()
     ) as s:
         assert [restart_tools.plain(n) for n in s.owed] == [restart_tools.plain(announced)]
+
+
+def test_an_alert_that_a_definition_announced_is_open_in_a_snapshot_at_the_definition() -> None:
+    # Live and after a restart alike, though no sample has decided anything since.
+    m = MemoryMedium()
+    with restart_tools.open_restarted_store(m, []) as s:
+        s.append(CPU, 1, 99.0)
+    hot = Check("hot", CPU, 50.0)
+    taken = []
+    for _ in range(2):
+        with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)]) as s:
+            taken.append(s.snapshot(1 << 40))
+    at = taken[0].definitions["hot"].lsn
+    opened = (hot.identity, Labels.of({}), at, Alert.State.FIRING)
+    assert [one.open_alerts.decided for one in taken] == [(opened,), (opened,)]
 
 
 def test_a_snapshot_owes_only_the_one_that_failed_of_two_of_one_lsn() -> None:
@@ -1090,12 +1126,12 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     ]
     with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
         [closing] = s.owed
-        assert isinstance(closing, CheckRemoved)
+        assert isinstance(closing, CheckClosing)
     m = m.crash()
     subject, replayed = _both(m, hot)
     assert subject == replayed
     owed = subject[0]
-    assert [p[0] for p in owed] == ["CheckRemoved", "AlertTransition"]
+    assert [p[0] for p in owed] == ["CheckClosing", "AlertTransition"]
     assert fired not in [p[6] for p in owed if p[0] == "AlertTransition"]  # its LSN
 
 
@@ -1253,19 +1289,11 @@ SCRAPERS_CONFIGS = [
 ]
 
 
-def _taken_names(store: TimeSeriesStore) -> set[str]:
-    """The check names `subscribe` refuses as taken: the active checks' and the
-    quarantined ones' (a quarantined check's name stays taken)."""
-    quarantined = {quarantined_check(q).name for q in store.quarantined}
-    active = restart_tools.snapshot_now(store).checks  # by identity, name@version
-    return quarantined | {identity.rpartition("@")[0] for identity in active}
-
-
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
     states and the same bytes. Config changes remove identities and bring
-    them back; a check subscribed at runtime is closed or announced at the
+    them back; a check subscribed at runtime is gone or announced at the
     next start.
 
     Checks warm up from the hot tail: the reference's checks are each held to
@@ -1307,8 +1335,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # Identity -> the hot tail's start when its check last started: the
         # first sample the reference's check of it is to see.
         self.since: dict[str, int] = {}
-        # The identities running in the stores: configured at the last
-        # start, or subscribed since.
+        # The identities configured at the last start.
         self.running: set[str] = set()
         # Identity -> each check object of it the stores began, at a start
         # or a subscribe: (the log's end then, where its memory begins). A
@@ -1327,24 +1354,20 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
         As the subject's recovery decides, read from a copy of its log (the
         medium is left alone), before this start writes anything:
-        - a check the newest snapshot has a section for, whose identity no
-          ConfigApplied after the snapshot left out, is restored from it: its
-          memory is that of the check object that wrote the section (the
-          last one begun at or before the snapshot's LSN). That is not always the
-          newest: a check subscribed, gone at a restart that wrote no
-          ConfigApplied, and subscribed again, with no roll since, comes
-          back to its first run's section. Subscribe writes nothing to the
-          log that could tell the two apart; it is a test tool, and
-          at-least-once delivery covers what the older memory may decide
-          again. A check a config removed and a later one brought back,
-          with no roll in between, is not restored (docs/adr/0040, "The hot
-          tail"; _hold): the ConfigApplied that removed it follows the
-          snapshot;
-        - else one running before this start (configured at the last one,
-          or subscribed since) goes on: it is quarantined, whose decisions
-          before its L the subject keeps from the snapshot, or started with
-          no roll since, so it warms up from the same hot tail again;
-        - else it starts now, from the hot tail as it is.
+        - a check the newest snapshot has a section for, which no fact after
+          the snapshot ended (its removal, or another definition of its name),
+          is restored from it: its memory is that of the check object that
+          wrote the section (the last one begun at or before the snapshot's
+          LSN). A check removed and brought back, with no roll in between, is
+          not restored (docs/adr/0040, "The hot tail"; _hold): the
+          CheckRemoved follows the snapshot;
+        - else one configured at the start before goes on: it is
+          quarantined, whose decisions before its L the subject keeps from
+          the snapshot, or started with no roll since, so it warms up from
+          the same hot tail again;
+        - else it starts now, from the hot tail as it is. So does a check
+          subscribed since the start before: it is defined by no fact, so no
+          snapshot has a section for it.
         Options were keying on the sections alone (wrong for a quarantined
         check) or on running alone (wrong for one that comes back to a
         section); the incarnations are what both need.
@@ -1354,8 +1377,14 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             snapshot, events = log.recover()
             removed: set[str] = set()
             for entry in events:
-                if isinstance(entry.event, ConfigApplied) and entry.lsn > snapshot.lsn:
-                    removed |= snapshot.checks.keys() - set(entry.event.identities)
+                fact = entry.event
+                if isinstance(fact, CheckDefined | CheckRemoved) and entry.lsn > snapshot.lsn:
+                    removed |= {
+                        identity
+                        for identity in snapshot.checks
+                        if identity.rpartition("@")[0] == fact.check
+                        and (isinstance(fact, CheckRemoved) or identity != fact.identity)
+                    }
             log.finish_recovery()  # the active segment's end is known only then
             hot, end = log.hot_tail_start(), log.segments()[-1].end
         finally:
@@ -1368,9 +1397,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 # Begun at or before the snapshot's LSN: the last such
                 # object wrote the section. Equality is an object begun at
                 # the log's end with nothing written after it before the
-                # roll that took the snapshot (a subscribe, then a delivery
-                # that rolls a segment this start's own records filled: a
-                # start never rolls, so the next delivery does). That
+                # roll that took the snapshot (a start that writes nothing,
+                # for its checks are in force, then a delivery that rolls a
+                # full segment: a start never rolls). That
                 # object was running when the snapshot was taken, so its
                 # memory is the section's. An object begun after a roll is
                 # past the snapshot's LSN: the log end counts the new
@@ -1462,10 +1491,11 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
     @rule()
     def subscribe(self) -> None:
-        # Added at runtime, in no ConfigApplied: at the next start it is
-        # closed if its FIRING went out, or announced if configured then.
+        # Added at runtime, defined by no fact: at the next start it is gone,
+        # with no word of it, or defined and announced if configured then.
         subject, _ = self.stores
-        if "sub" not in _taken_names(subject):
+        # A name is taken once, by a check that is quarantined too.
+        if not any(check.name == "sub" for check in self.given[0]):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself
             # holds back what is before (restart_tools.warming_from).
@@ -1473,11 +1503,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             end = log_of(subject).segments()[-1].end
             self.incarnations.setdefault(_sub().identity, []).append((end, hot))
             self.since[_sub().identity] = hot
-            self.running.add(_sub().identity)
-        for store, given in zip(self.stores, self.given, strict=True):
-            if "sub" not in _taken_names(store):
-                since = self.since[_sub().identity]
-                check = _sub() if store is subject else restart_tools.warming_from(_sub(), since)
+            for store, given in zip(self.stores, self.given, strict=True):
+                check = _sub() if store is subject else restart_tools.warming_from(_sub(), hot)
                 store.subscribe(check)
                 given.append(check)
 
@@ -1700,9 +1727,9 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts() -> None:
     machine.teardown()
 
 
-def test_the_state_machine_closes_a_subscribed_check_on_both_paths() -> None:
-    # What the subscribe rule is there for: a runtime check whose FIRING went
-    # out, not configured at the next start, is closed by both stores alike.
+def test_the_state_machine_leaves_a_subscribed_check_alike_on_both_paths() -> None:
+    # What the subscribe rule is there for: no fact defines a runtime check, so a start
+    # without it has nothing to remove, and neither path closes the FIRING that went out.
     machine = SnapshotEquivalence()
     machine.subscribe()
     machine.append([99.0, 10.0])
@@ -1710,8 +1737,7 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths() -> None:
     machine.restart(0)
     machine.the_same()
     for receiver in machine.receivers:
-        # flap leaves with config 0 too; sub was in no config at all.
-        assert [n.check for n in receiver.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
+        assert [n.check for n in receiver.sent if isinstance(n, CheckClosing)] == ["flap"]
     machine.teardown()
 
 
@@ -1748,7 +1774,7 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths() -> None:
     machine.restart(5)
     machine.the_same()
     for receiver in machine.receivers:
-        hot = [n for n in receiver.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
+        hot = [n for n in receiver.sent if not isinstance(n, CheckClosing) and n.check == "hot"]
         assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
             ({"host": "h0"}, Alert.State.FIRING),
             ({"host": "h0"}, Alert.State.OK),

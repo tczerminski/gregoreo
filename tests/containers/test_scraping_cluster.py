@@ -129,7 +129,6 @@ def test_scraping_cluster_of_prometheus_gives_one_stream(
         contents,
         {
             "CheckDefined": 1,
-            "ConfigApplied": 1,
             "ScrapersConfigApplied": 1,
             "ScrapingLeaderChanged": 1,
         },
@@ -173,7 +172,6 @@ def test_failover_when_the_leader_container_stops(
         contents,
         {
             "CheckDefined": 1,
-            "ConfigApplied": 1,
             "ScrapersConfigApplied": 1,
             "ScrapingLeaderChanged": 2,
         },
@@ -217,7 +215,6 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
         contents,
         {
             "CheckDefined": 2,
-            "ConfigApplied": 1,
             "ScrapersConfigApplied": 1,
             "ScrapingLeaderChanged": 2,
             "SeriesPhaseChanged": 2,
@@ -250,6 +247,6 @@ def test_misconfigured_replica_without_cluster_is_rejected_loudly(
 
     contents = gregoreo.read_back()
     assert contents.samples == {}
-    assert_events(contents, {"CheckDefined": 1, "ConfigApplied": 1, "ScrapersConfigApplied": 1})
+    assert_events(contents, {"CheckDefined": 1, "ScrapersConfigApplied": 1})
     assert not gregoreo.acked_all()
     assert_audit_agrees_with_the_wal(contents)  # nothing to roll: no sample was written

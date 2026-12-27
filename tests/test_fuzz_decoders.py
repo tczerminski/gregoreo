@@ -30,7 +30,6 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -57,7 +56,6 @@ from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DeliveryFailedEntry,
@@ -78,7 +76,7 @@ from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     Check,
-    CheckRemoved,
+    CheckClosing,
     Duration,
     MalformedState,
     Notification,
@@ -147,7 +145,6 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
-    encode_config,
     encode_delivered,
     encode_delivery_failed,
     encode_delivery_restored,
@@ -179,6 +176,7 @@ from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
 from tests import check_defined_bytes as check_bytes
+from tests import check_removed_bytes as removed_bytes
 from tests import definitions_section, gateway_serving
 from tests import port_deliveries as reports
 from tests.delivered_bytes import delivery_bytes, payload_of, text
@@ -218,8 +216,6 @@ def _encode(events: Sequence[DomainEvent]) -> bytes:
     """Encode decoded events back into the payload they must have come from."""
     if len(events) == 1 and isinstance(events[0], Delivered):
         return encode_delivered(events[0])
-    if len(events) == 1 and isinstance(events[0], ConfigApplied):
-        return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
         return encode_retention_forced(events[0])
     if len(events) == 1 and isinstance(events[0], SegmentCompacted):
@@ -249,7 +245,12 @@ def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
         return
     # Decoding is exact: what came out encodes back to the same bytes, and
     # every event's LSN points inside the record it came from.
-    assert _encode([r.event for r in recorded]) == payload
+    if rtype == removed_bytes.CHECK_REMOVED:  # its cause is no part of the event
+        told = removed_bytes.told_by(payload)
+        assert told is not None
+        assert [r.context for r in recorded] == [(_LSN - told.back,)]
+    else:
+        assert _encode([r.event for r in recorded]) == payload
     assert all(_LSN <= r.lsn < _LSN + HEADER_SIZE + max(len(payload), 1) for r in recorded)
 
 
@@ -653,29 +654,11 @@ def test_a_delivered_in_the_audit_decodes_exactly_or_is_corruption(
     assert encode_write(entries) == stream
 
 
-@st.composite
-def _config_payload(draw: st.DrawFn) -> bytes:
-    """Bytes shaped like a CONFIG_APPLIED payload: SHA, AT|COUNT, identities.
-
-    Strings as raw bytes (not always UTF-8), identities not always sorted
-    or unique, the count not always matching, and sometimes cut short.
-    """
-
-    def string() -> bytes:
-        raw = draw(st.binary(max_size=6) | st.sampled_from([b"a@1", b"b@1", b"c@2"]))
-        return struct.pack("<H", len(raw)) + raw
-
-    identities = [string() for _ in range(draw(st.integers(0, 4)))]
-    count = draw(st.integers(0, 5) | st.just(len(identities)))
-    at = draw(st.integers(-(2**63), 2**63 - 1))
-    data = string() + struct.pack("<qI", at, count) + b"".join(identities)
-    cut = draw(st.integers(0, len(data)))
-    return data[:cut] if draw(st.booleans()) else data
-
-
-@given(_config_payload())
-def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload: bytes) -> None:
-    _decodes_exactly_or_refuses(payload, RecordType.CONFIG_APPLIED)
+@given(st.binary(max_size=80))
+def test_a_record_of_type_10_is_refused_whatever_it_holds(payload: bytes) -> None:
+    # The type had a meaning once, so it is never given another: its records are no log's.
+    with pytest.raises(WALCorrupted, match="unknown record type 10"):
+        list(decode_record(_LSN, 10, payload))
 
 
 @st.composite
@@ -1522,7 +1505,6 @@ def test_any_check_snapshot_restores_exactly_or_is_refused(data: bytes) -> None:
 _TEXT = st.text(max_size=6)
 _ALERT_STATES = st.sampled_from([Alert.State.OK, Alert.State.FIRING])
 _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
-_IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
 _ALERTS = _ALERT_STATES.flatmap(
     lambda to: (
@@ -1538,7 +1520,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _U64.map(SeriesId),
             _LABELS,
             st.just(None),
-            st.just(Cause.CONFIG),
+            st.just(Cause.CHECK_DEFINED),
         )
         | st.builds(
             AlertTransition,
@@ -1570,7 +1552,7 @@ _ALERTS = _ALERT_STATES.flatmap(
         )
     )
 )
-_REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
+_CHECK_CLOSINGS = st.builds(CheckClosing, _TEXT, _TEXT, _I64)
 
 
 @st.composite
@@ -1722,7 +1704,7 @@ def _owed(draw: st.DrawFn, below: int) -> tuple[Notification, ...]:
     if below < 1:
         return ()
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
-    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, lsns), max_size=4))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, lsns), max_size=4))
     owed = [dataclasses.replace(one, lsn=lsn) for one, lsn in drawn]
     by_order = {NotificationName.of(one).order: one for one in owed}
     return tuple(by_order[order] for order in sorted(by_order))
@@ -1730,12 +1712,12 @@ def _owed(draw: st.DrawFn, below: int) -> tuple[Notification, ...]:
 
 @st.composite
 def _definitions_in_force(draw: st.DrawFn, below: int) -> dict[str, Recorded[CheckDefined]]:
-    """The definitions a snapshot at LSN `below` holds: each written before it."""
+    """The definitions a snapshot at LSN `below` holds, by name: each written before it."""
     count = draw(st.sampled_from([0, 1, 1, 2, 3])) if below >= 1 else 0
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
     # A record each, so no two at one LSN.
     drawn = {
-        fact.identity: Recorded(lsn, fact)
+        fact.check: Recorded(lsn, fact)
         for lsn in draw(st.sets(lsns, max_size=count))
         for fact in [CheckDefined.of(draw(_STORED), draw(_I64))]
     }
@@ -1745,7 +1727,6 @@ def _definitions_in_force(draw: st.DrawFn, below: int) -> dict[str, Recorded[Che
 
 @st.composite
 def _snapshots(draw: st.DrawFn) -> Snapshot:
-    identities = draw(_IDENTITIES)
     decided_keys = draw(
         st.lists(st.tuples(_TEXT, _LABELS), max_size=4, unique_by=lambda k: (k[0], k[1].pairs)).map(
             lambda keys: sorted(keys, key=lambda k: (k[0], k[1].pairs))
@@ -1753,17 +1734,11 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
     )
     decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
     closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
-    config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
     lsn = draw(_I64)
     definitions = draw(_definitions_in_force(lsn))
-    if definitions:
-        # All of them are listed, some identities without a definition beside them.
-        listed = {*definitions, *(() if config is None else config.identities)}
-        config = ConfigApplied(draw(_TEXT), tuple(sorted(listed)), draw(_I64))
-    # A check with a section that the config lists has a definition: of the others only one the
-    # config does not list has a section (a check added to a running store).
-    undefined = set(() if config is None else config.identities) - definitions.keys()
-    sections = {*identities, *draw(st.sets(st.sampled_from([*definitions, ""])))} - undefined
+    # A section is of a check in force. One in force may have none: a quarantined check.
+    in_force = [definition.event.identity for definition in definitions.values()]
+    sections = draw(st.sets(st.sampled_from(in_force))) if in_force else set()
     last_timestamps = {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))}
     return Snapshot(
         lsn,
@@ -1771,7 +1746,6 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         draw(_owed(lsn)),
         OpenAlertsState(decided, tuple(sorted(closed))),
         last_timestamps,
-        config,
         draw(st.none() | _SCRAPERS_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
         draw(_problems(lsn)),
@@ -1824,7 +1798,6 @@ _BOTH_FORMS = (
         (),
         OpenAlertsState((), ()),
         {SeriesId(3): 100},
-        None,
         newest_samples={SeriesId(3): (_HELD_NAN, 40)},
         manifest=_BOTH_FORMS,
     )
@@ -1938,7 +1911,7 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(
 
 
 def _empty_but(*owed: Notification) -> Snapshot:
-    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {}, None)
+    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {})
 
 
 @st.composite
@@ -1947,7 +1920,7 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
     notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
     then maybe a byte flipped or the section cut."""
     lsn = draw(st.integers(1, 6))
-    drawn = draw(st.lists(st.tuples(_ALERTS | _REMOVALS, st.integers(0, lsn)), max_size=3))
+    drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, st.integers(0, lsn)), max_size=3))
     owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
     if owed and draw(st.integers(0, 4)) == 0:
         owed.append(draw(st.sampled_from(owed)))
@@ -1955,7 +1928,7 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
         owed.sort(key=lambda one: NotificationName.of(one).order)
     # One notification's bytes: what an otherwise empty snapshot has between its count of
     # owed ones and the five sections after them.
-    head, tail = _HEAD.size + 8 + 1 + 4 * 5, 1 + 4 * 4
+    head, tail = _HEAD.size + 8 + 4 * 5, 1 + 4 * 4
     encoded = [b"".join(snapshot_codec.encode(_empty_but(one)))[head:-tail] for one in owed]
     count = draw(st.just(len(owed)) | st.sampled_from([len(owed) + 1, 2**32 - 1]))
     data = bytearray(struct.pack("<I", count) + b"".join(encoded))
@@ -1964,7 +1937,7 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
             data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
         case 1:
             del data[draw(st.integers(0, len(data) - 1)) :]
-        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckRemoved):  # its LSN is its last field
+        case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckClosing):  # its LSN is its last field
             data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
         case _:
             pass  # left whole
@@ -1974,10 +1947,10 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
 @given(_owed_section())
 def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
     lsn, owed = section
-    # No config, checks, times, decided or closed alerts before it; no scrapers' config,
+    # No checks, times, decided or closed alerts before it; no scrapers' config,
     # leaders, problems, manifest or definitions after it.
-    body = struct.pack("<qB", lsn, 0) + bytes(4 * 4) + owed + bytes(1 + 4 * 4)
-    raw = _HEAD.pack(8, len(body), zlib.crc32(body)) + body
+    body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 4)
+    raw = _HEAD.pack(definitions_section.VERSION, len(body), zlib.crc32(body)) + body
     try:
         snapshot = snapshot_codec.decode([raw])
     except WALCorrupted:
@@ -1997,7 +1970,7 @@ _FAULTS_OF_A_SECTION = [
     "order",
     "one twice",
     "two at one LSN",
-    "not listed",
+    "another version",
     "too late",
     "a payload's own",
     "flip",
@@ -2006,10 +1979,14 @@ _FAULTS_OF_A_SECTION = [
 ]
 
 
+def _name_in(definition: bytes) -> str:
+    name: str = json.loads(definition)["name"]
+    return name
+
+
 @st.composite
-def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], int]:
-    """What was done, a definitions section after it, what the config lists, and the
-    snapshot's LSN."""
+def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
+    """What was done, a definitions section after it, and the snapshot's LSN."""
     how = draw(st.sampled_from(_FAULTS_OF_A_SECTION))
     lsn = draw(st.sampled_from([4, 256, 4096, 2**63 - 1]))
     least = (
@@ -2019,9 +1996,8 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], 
         if how in ("none", "count")
         else 1
     )
-    stored = draw(st.lists(_STORED, min_size=least, max_size=3, unique=True))
-    stored.sort(key=definitions_section.identity_of)
-    listed = {definitions_section.identity_of(one) for one in stored}
+    stored = draw(st.lists(_STORED, min_size=least, max_size=3, unique_by=_name_in))
+    stored.sort(key=_name_in)
     lsns = draw(
         st.lists(st.integers(0, lsn - 1), min_size=len(stored), max_size=len(stored), unique=True)
     )
@@ -2034,8 +2010,11 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], 
             entries = draw(st.permutations(entries))
         case "one twice":
             entries.insert(at, entries[at])
-        case "not listed":
-            listed.discard(definitions_section.identity_of(stored[at]))
+        case "another version":
+            # Of the name before it, a record of its own: only one can be in force.
+            other = json.dumps(json.loads(stored[at]) | {"semantics": 7}, separators=(",", ":"))
+            free = next(one for one in itertools.count() if one not in lsns)
+            entries.insert(at + 1, (free, check_bytes.payload_of(other.encode(), 0)))
         case "two at one LSN":
             entries[at] = (entries[at - 1][0], entries[at][1])
         case "too late":
@@ -2056,17 +2035,17 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, frozenset[str], 
         del data[draw(st.integers(0, len(data) - 1)) :]
     elif how == "bytes after":
         data += draw(st.binary(min_size=1, max_size=20))
-    return how, bytes(data), frozenset(listed), lsn
+    return how, bytes(data), lsn
 
 
 @settings(max_examples=examples(500))
 @given(_definitions_sections())
 def test_any_definitions_section_decodes_exactly_or_is_corruption(
-    drawn: tuple[str, bytes, frozenset[str], int],
+    drawn: tuple[str, bytes, int],
 ) -> None:
-    how, data, listed, lsn = drawn
-    payloads = definitions_section.sealed(definitions_section.body(listed, data, lsn))
-    told = definitions_section.told_by(data, listed, lsn)
+    how, data, lsn = drawn
+    payloads = definitions_section.sealed(definitions_section.body(data, lsn))
+    told = definitions_section.told_by(data, lsn)
     size = "refused" if told is None else f"read, {len(told) if len(told) < 2 else 'several'}"
     event(f"a definitions section, {how}: {size}")
     if told is None:
@@ -2076,8 +2055,8 @@ def test_any_definitions_section_decodes_exactly_or_is_corruption(
     snapshot = snapshot_codec.decode(payloads)
     assert snapshot_codec.encode(snapshot) == payloads
     assert {
-        identity: (entry.lsn, entry.event.at, entry.event.definition)
-        for identity, entry in snapshot.definitions.items()
+        name: (entry.lsn, entry.event.at, entry.event.definition)
+        for name, entry in snapshot.definitions.items()
     } == told
 
 
@@ -2196,7 +2175,7 @@ _AUDIT_ENTRIES = st.one_of(
                 else (Alert.State.FIRING, Alert.State.OK)
             ),
             t[5],
-            Cause.CONFIG,
+            Cause.CHECK_DEFINED,
             None,
             None,
         )
@@ -2215,8 +2194,7 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
         | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
     ),
-    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT),
-    st.builds(ConfigEntry, _U64, st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64)),
+    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT, _I64),
     st.builds(
         OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
     ),
@@ -2951,7 +2929,7 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     segments: list[list[Any]] = [
         [
             [defined(0), defined(1), sample_events(0, 2, float("nan"))],
-            ConfigApplied("", ("a@1",), 1),
+            DeliveryRestored(1),
         ],
         [[sample_events(0, t, t / 10) for t in range(1, 12)]],
         [[[ScrapingLeaderChanged("c", None, "r1", 3), *sample_events(5, 3, -0.0)]]],
@@ -3334,7 +3312,7 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
     the record, so a selective read must too."""
     segment = [
         [defined(0), defined(1), sample_events(0, 2, float("nan"))],
-        ConfigApplied("", ("a@1",), 1),
+        DeliveryRestored(1),
     ]
     parts = build(bytes(range(16)), 0, closed_segment(segment)).records[:-1]
     at = next(i for i, (rtype, _) in enumerate(parts) if rtype == RecordType.COL_BLOCK)
@@ -4243,3 +4221,116 @@ def test_any_bytes_as_a_check_defined_decode_exactly_or_are_corruption(
     assert encode_check_defined(fact) == payload
     assert [r.event for r in decode_record(_LSN, RecordType.CHECK_DEFINED, payload)] == [fact]
     assert decode_write(check_bytes.entry_of(_LSN, payload)) == [CheckDefinedEntry(_LSN, fact)]
+
+
+# --- a check's removal, and the cause it names -----------------------------------------
+
+_BACKS = st.sampled_from([1, 2, 255, 256, 2**32, 2**63, 2**64 - 1]) | st.integers(1, 2**64 - 1)
+
+
+@given(_TEXT, _TEXT, _I64, _BACKS)
+def test_a_check_removed_decodes_to_what_was_encoded(
+    check: str, version: str, at: int, back: int
+) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_removed,
+        encode_check_removed,
+    )
+
+    fact = CheckRemoved(check, version, at)
+    payload = encode_check_removed(fact, back)
+    assert payload == removed_bytes.payload_of(back, check, version, at)
+    assert decode_check_removed(payload) == (fact, back)
+
+
+@st.composite
+def _check_removed_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
+    """What was done, the LSN of the record, and a CHECK_REMOVED payload after it."""
+    how = draw(
+        st.sampled_from(
+            [
+                "none",
+                "a distance of 0",
+                "a distance past the log's start",
+                "signature",
+                "a role too few",
+                "a role too many",
+                "length",
+                "no UTF-8",
+                "cut",
+                "bytes after",
+                "flip",
+                "random",
+            ]
+        )
+    )
+    lsn = draw(st.sampled_from([0, 1, _LSN, 2**63]) | st.integers(0, 2**63))
+    if how == "random":
+        return how, lsn, draw(st.binary(max_size=80))
+    check, version = draw(_TEXT), draw(_TEXT)
+    at = draw(_I64)
+    back = 0 if how == "a distance of 0" else draw(st.integers(1, max(1, lsn)))
+    if how == "a distance past the log's start":
+        back = lsn + draw(st.integers(1, 2**32))
+    data = bytearray(removed_bytes.payload_of(back, check, version, at))
+    match how:
+        case "signature":
+            data[0] = draw(st.integers(1, 255))
+        case "a role too few":
+            del data[1:9]
+        case "a role too many":
+            data[1:1] = struct.pack("<Q", draw(_BACKS))
+        case "length":
+            data[17:19] = struct.pack(
+                "<H", draw(st.sampled_from([0, 1, 0xFFFF]) | st.integers(0, 0xFFFF))
+            )
+        case "no UTF-8":
+            bad = draw(st.sampled_from([b"\xff", b"\xed\xa0\x80", b"\xc0\x80", b"\xc3"]))
+            if draw(st.booleans()):
+                data = bytearray(removed_bytes.payload_of(back, bad, version, at))
+            else:
+                data = bytearray(removed_bytes.payload_of(back, check, bad, at))
+        case "cut":
+            del data[draw(st.integers(0, len(data) - 1)) :]
+        case "bytes after":
+            data += draw(st.binary(min_size=1, max_size=9))
+        case "flip":
+            data[draw(st.integers(0, len(data) - 1))] ^= 1 << draw(st.integers(0, 7))
+        case _:
+            pass
+    return how, lsn, bytes(data)
+
+
+@settings(max_examples=examples(500))
+@given(_check_removed_payloads())
+def test_any_bytes_as_a_check_removed_decode_exactly_or_are_corruption(
+    drawn: tuple[str, int, bytes],
+) -> None:
+    from gregoreo.facts.domain.checks.definition import CheckRemoved
+    from gregoreo.facts.infrastructure.check_fact_codec import (
+        decode_check_removed,
+        encode_check_removed,
+    )
+
+    how, lsn, payload = drawn
+    told = removed_bytes.told_by(payload)
+    event(f"a CHECK_REMOVED payload, {how}: {'refused' if told is None else 'read'}")
+    if told is None:
+        with pytest.raises(WALCorrupted):
+            decode_check_removed(payload)
+        with pytest.raises(WALCorrupted):
+            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
+        return
+    fact = CheckRemoved(told.check, told.version, told.at)
+    assert decode_check_removed(payload) == (fact, told.back)
+    assert encode_check_removed(fact, told.back) == payload
+    if told.back > lsn:
+        event("a definition before the log begins: refused")
+        with pytest.raises(WALCorrupted):
+            list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload))
+        return
+    event("a definition in the log: cited")
+    assert list(decode_record(lsn, removed_bytes.CHECK_REMOVED, payload)) == [
+        Recorded(lsn, fact, context=(lsn - told.back,))
+    ]

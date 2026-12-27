@@ -13,7 +13,8 @@ so `check_of` takes one spelling of a definition and refuses every other, and ra
 `InvalidDefinition` and nothing else, whatever it is given.
 
 `CheckDefined` is the fact that holds a definition. It may be of semantics that are not
-implemented here, so it asks less of one than `check_of` does (`_name_in`).
+implemented here, so it asks less of one than `check_of` does (`_name_in`). `CheckRemoved`
+is the fact that ends one.
 """
 
 import hashlib
@@ -88,7 +89,7 @@ def check_of(definition: bytes) -> Check:
 
 @dataclass(frozen=True, slots=True)
 class CheckDefined:
-    """A check was defined (docs/adr/0085): what `ConfigApplied` lists by identity, whole.
+    """A check was defined (docs/adr/0085): its definition, whole.
 
     `at` is the writer's clock, as evidence: nothing is decided from it. `check` and
     `version` are what `definition` says, or the fact is refused with a ValueError: a name
@@ -109,12 +110,63 @@ class CheckDefined:
     def of(cls, definition: bytes, at: int) -> Self:
         """The fact that holds these bytes, named by them; `InvalidDefinition` if they are
         no definition. They are parsed here for the name and once more where the fact
-        checks itself: definitions are few, and no way in goes past that check."""
+        checks itself, as it does however it is made. Options were a way past that check for
+        this one caller, or the second parse (this). Cost: about a third of a start with the
+        checks in force (8,000 of them: 1.8 to 2.1 s, and 1.2 to 1.4 s parsed once)."""
         return cls(_name_in(definition), version_of(definition), definition, at)
 
     @property
     def identity(self) -> str:
         return f"{self.check}@{self.version}"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRemoved:
+    """A check was removed (docs/adr/0086): from here on its name has no definition.
+
+    By the whole identity, never the name alone: a removal sent twice would otherwise end
+    a check that somebody defined in between. Which definition it ends is its cause, the
+    role `defined`: that fact's LSN, in `Recorded.context`, since one identity may be
+    defined, removed and defined again. `at` is the writer's clock, as evidence.
+    """
+
+    check: str
+    version: str
+    at: int
+
+    @property
+    def identity(self) -> str:
+        return f"{self.check}@{self.version}"
+
+
+@dataclass(frozen=True, slots=True)
+class Role[F]:
+    """One position of a cause: the name answers give it, and the kind of fact it must cite."""
+
+    name: str
+    kind: type[F]
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    """One cause a kind of fact may have (docs/adr/0067): its tag, and its roles in the order
+    their LSNs have in `Recorded.context`."""
+
+    tag: str
+    roles: tuple[Role[object], ...] = ()
+
+    @property
+    def role_names(self) -> tuple[str, ...]:
+        return tuple(role.name for role in self.roles)
+
+
+# The signatures of the two facts, declared here once. The transition table takes them
+# whole, the log's check of a cited LSN the role and the kind it requires, and the record's
+# codec the role's name and how many roles there are. What the codec writes itself, the
+# tag's code (as a drop reason's) and one distance per role, follows this by hand.
+CHECK_DEFINED_SIGNATURE = Signature("reported")
+DEFINED = Role("defined", CheckDefined)
+CHECK_REMOVED_SIGNATURE = Signature("reported", (DEFINED,))
 
 
 def _name_in(definition: bytes) -> str:

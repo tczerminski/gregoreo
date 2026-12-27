@@ -112,6 +112,14 @@ def closing_on_its_way(at: Path) -> Path:
     return at / "after"
 
 
+def closed_by_a_definition_on_its_way(at: Path) -> Path:
+    """The opening was delivered. `hot` is then defined above the last sample."""
+    data = delivered(at)
+    with open_disk_store(data, [hot(0.97)], Copying(data, at / "after"), lambda: WALL):
+        pass
+    return at / "after"
+
+
 def closing_delivered(at: Path) -> Path:
     before = on_its_way(at)
     remove(before, Receipts())

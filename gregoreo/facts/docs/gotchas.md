@@ -105,11 +105,11 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `TimeSeriesStore.subscribe`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("The replay crosses every start").
 
-### A check removed from config and added back is a new check
+### A check removed and added back is a new check
 
 - **You might expect:** re-adding a check with the same identity resumes where
   it left off.
-- **What happens:** removing it closes the identity (`CheckRemoved`). Added back,
+- **What happens:** removing it closes the identity (`CheckClosing`). Added back,
   it starts fresh and warms up from the hot tail, even if the newest snapshot
   still holds the memory of the old one.
 - **Why:** that memory would reach back across a period when the check didn't
@@ -119,17 +119,6 @@ root [gotchas](../../../docs/gotchas.md).
   memory starts fresh.
 - **Where:** ADR [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md),
   ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail").
-
-### Subscribing the same identity twice may restore the older memory
-
-- **What happens:** `store.subscribe` (a tool for tests and embedding, not a
-  config path) can subscribe a check whose identity is already in the newest
-  snapshot. If no segment rolled since, the next restart restores the memory
-  saved for the older object, which may differ from what the newer one held
-  just before the restart.
-- **Why it's accepted:** it can't happen through config, and at-least-once
-  delivery makes the possible repeated notification harmless.
-- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"); `subscribe` in `gregoreo/ingest/application/store.py`.
 
 ### Where the hot tail starts depends on where segments rolled
 
@@ -257,18 +246,21 @@ root [gotchas](../../../docs/gotchas.md).
   `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
   fact. If only `apply` hit it, replay reproduces the record and nothing
   is written.
-- **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
+- **A new check that raised as it warmed up** has its quarantine written right after its
+  definition. If the power is cut between the two and the error does not come back, the next start
+  finds the check well: it runs, its firing alerts are announced, and nothing says that it raised.
+- **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md),
+  `tests/test_quarantine_as_a_check_comes.py`.
 
-### A check coming back is held to the record only from its config on
+### A check coming back is held to the record only from its definition on
 
 - **You might expect:** every applied identity's replayed decisions are
   compared with the recorded ones.
-- **What happens:** an identity a `ConfigApplied` left out and a later one
-  brought back (or whose quarantine a `ConfigApplied` closed) warms up over
+- **What happens:** an identity that a fact ended (its removal, or another
+  definition of its name) and a later definition brought back warms up over
   the hot tail and may decide where the record holds nothing of it. Its
-  decisions are compared only past the last `ConfigApplied` that left it
-  out. A check warming up, held until its snapshot, before the hot tail or
-  quarantined is not compared at all.
+  decisions are compared only past the last fact that ended it. A check warming up, held until its
+  snapshot, before the hot tail or quarantined is not compared at all.
 - **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
 
 ### The replay comparison sees the active segment only, and a quarantine has no re-arm
@@ -282,7 +274,7 @@ root [gotchas](../../../docs/gotchas.md).
   roll nothing can see it. A check that was quarantined stays so when the
   fixed release starts: there is no re-arm. The way back is to remove it
   from the config and restart, then add it back and restart. Its alerts
-  are closed by `CheckRemoved`, it warms up over the hot tail as a new
+  are closed by `CheckClosing`, it warms up over the hot tail as a new
   check, and its firing alerts are announced again.
 - **Why:** a start trusts the snapshot and replays the hot tail (ADR
   0042); the comparison runs where replay runs. The release test is the
@@ -296,9 +288,9 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** a release that changes no config to leave every
   check's identity as it was.
 - **What happens:** `"semantics"` is part of every check's
-  definition, so a bump gives every check a new identity. The start's
-  `ConfigApplied` removes the old ones (their alerts closed by
-  `CheckRemoved`) and adds the new: each warms up over the hot tail, and
+  definition, so a bump gives every check a new identity. The start
+  writes a `CheckDefined` for each: it ends the old one (its alerts closed by
+  `CheckClosing`) and begins the new, which warms up over the hot tail, and
   its firing alerts are announced again. Nothing is quarantined.
 - **Why:** the other way, every check would meet its own recorded
   decisions, decided by the old code, and be quarantined for a
@@ -420,8 +412,8 @@ root [gotchas](../../../docs/gotchas.md).
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
-  - an older snapshot whose scraping leaders, config, definitions or manifest disagree with
-    its log.
+  - an older snapshot whose scraping leaders, scrapers' config, definitions or manifest
+    disagree with its log.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
   (a restore, a disk error, a copy). Run it too when a start refuses a snapshot that disagrees with
   the log, before looking at the segment it names: a start takes the first snapshot it reads at
@@ -574,12 +566,28 @@ root [gotchas](../../../docs/gotchas.md).
   [0082](../../../docs/adr/0082-delivered-names-its-notifications.md)) the snapshot is
   version 7 and the audit format 2. Since a check's definition is a fact (ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md)) the snapshot is
-  version 8, as it holds the definitions in force, and the audit format is 3. Where the
+  version 8, as it holds the definitions in force, and the audit format is 3. Since a removed check's entry has a
+  time (ADR [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md))
+  the audit format is 4. Since a config's list of checks is no fact any more (ADR
+  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
+  version 9 and the audit format 5. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](../../../docs/adr/0042-local-recovery.md)
   ("Older logs are refused").
+
+### A start accepts a removal whose definition it did not read
+
+- **You might expect:** a `CheckRemoved` that cites a wrong LSN refused by every reader.
+- **What happens:** a start refuses it only if the LSN lies in a segment it read, the hot tail.
+  Below that it accepts any. `gregoreo verify` reads every retained segment and refuses it there;
+  below the oldest it prints `<identity> removed at LSN <n>: its definition at LSN <m> is beyond
+  retention` and exits 0.
+- **Why:** a check may be defined months before it is removed, and retention deletes segments.
+  Refused, such a removal would make the log unreadable once its definition had gone.
+- **Where:** `CitedDefinitions` in `gregoreo/facts/infrastructure/log_checks.py`, ADR
+  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md).
 
 ### A decision entry read alone trusts its `BACK`
 

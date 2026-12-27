@@ -8,11 +8,10 @@ scanner's ordering rule or the test that builds it fails at once.
 """
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypeGuard, override
+from typing import TypeGuard, override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
-    ConfigApplied,
     Delivered,
     Delivery,
     DropReason,
@@ -24,9 +23,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    ConfigEntry,
     DecidingSample,
     DeliveredEntry,
     DropCause,
@@ -34,7 +33,9 @@ from gregoreo.facts.domain.audit import (
     ScrapingLeaderEntry,
     TransitionEntry,
 )
+from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import AuditedNotification
@@ -43,9 +44,6 @@ from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.domain.shard_view import Episode, ShardView
 from tests.check_facts import AT, UP
-
-if TYPE_CHECKING:
-    from gregoreo.facts.domain.audit import CheckDefinedEntry
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
@@ -56,21 +54,34 @@ DOWN = ErrorValue("RuntimeError", "receiver is down")
 # Builders: one per entry kind, with the values a test doesn't care about fixed.
 
 
-def config(lsn: int, *identities: str) -> ConfigEntry:
-    return ConfigEntry(lsn, ConfigApplied("", tuple(sorted(identities)), 1_000 + lsn))
+def rule(check: str = "cpu", threshold: float = 0.9) -> bytes:
+    """The definition of `check` with this threshold."""
+    return canonical(Check(check, {"__name__": check}, threshold))
+
+
+def version_of(check: str = "cpu", threshold: float = 0.9) -> str:
+    """The version `rule` has: a hash of its bytes, so no test can choose it."""
+    return CheckDefined.of(rule(check, threshold), 0).version
+
+
+# The versions of `cpu` in the order the tests define them.
+V1, V2, V3 = version_of(), version_of(threshold=0.8), version_of(threshold=0.7)
+CPU_V1, CPU_V2 = f"cpu@{V1}", f"cpu@{V2}"
+
+
+def running(lsn: int, check: str = "cpu", threshold: float = 0.9) -> CheckDefinedEntry:
+    """`check` runs with this threshold from here on."""
+    return defined(lsn, rule(check, threshold), 1_000 + lsn)
 
 
 def defined(lsn: int, definition: bytes = UP, at: int = AT) -> CheckDefinedEntry:
-    from gregoreo.facts.domain.audit import CheckDefinedEntry
-    from gregoreo.facts.domain.checks.definition import CheckDefined
-
     return CheckDefinedEntry(lsn, CheckDefined.of(definition, at))
 
 
 def firing(
     lsn: int,
     check: str = "cpu",
-    version: str = "v1",
+    version: str | None = None,
     group: Labels = WEB,
     cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
@@ -78,7 +89,7 @@ def firing(
     return TransitionEntry(
         lsn,
         check,
-        version,
+        version or version_of(check),
         group,
         Alert.State.OK,
         Alert.State.FIRING,
@@ -92,7 +103,7 @@ def firing(
 def resolved(
     lsn: int,
     check: str = "cpu",
-    version: str = "v1",
+    version: str | None = None,
     group: Labels = WEB,
     cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
@@ -101,7 +112,7 @@ def resolved(
     return TransitionEntry(
         lsn,
         check,
-        version,
+        version or version_of(check),
         group,
         Alert.State.FIRING,
         Alert.State.OK,
@@ -115,7 +126,7 @@ def resolved(
 def phase(
     lsn: int,
     check: str = "cpu",
-    version: str = "v1",
+    version: str | None = None,
     series: Labels = WEB,
     dropped: DropReason | None = None,
     note: str = "gone",
@@ -130,7 +141,7 @@ def phase(
         return PhaseEntry(
             lsn,
             check,
-            version,
+            version or version_of(check),
             series,
             ok,
             fired,
@@ -142,25 +153,37 @@ def phase(
         )
     drop = DropCause(dropped, "" if dropped is DropReason.TTL else note, series)
     return PhaseEntry(
-        lsn, check, version, series, fired, ok, 1_000 + lsn, None, Cause.SERIES_DROPPED, None, drop
+        lsn,
+        check,
+        version or version_of(check),
+        series,
+        fired,
+        ok,
+        1_000 + lsn,
+        None,
+        Cause.SERIES_DROPPED,
+        None,
+        drop,
     )
 
 
-def removed(lsn: int, check: str = "cpu", version: str = "v1") -> CheckRemovedEntry:
-    return CheckRemovedEntry(lsn, check, version)
+def removed(lsn: int, check: str = "cpu", version: str | None = None) -> CheckRemovedEntry:
+    # At the time of a definition at its LSN (`running`, above).
+    return CheckRemovedEntry(lsn, check, version or version_of(check), 1_000 + lsn)
 
 
 def delivery(
     lsn: int,
     check: str = "cpu",
-    version: str = "v1",
+    version: str | None = None,
     group: Labels | None = WEB,
     to: tuple[str, ...] = ("alice",),
     state: Alert.State = Alert.State.FIRING,
     reference: str = "",
 ) -> Delivery:
     receipts = tuple(Receipt(one, "slack", "#ops", reference) for one in to)
-    return Delivery(NotificationName(check, version, group, lsn), state, 5_000 + lsn, receipts)
+    name = NotificationName(check, version or version_of(check), group, lsn)
+    return Delivery(name, state, 5_000 + lsn, receipts)
 
 
 def delivered(lsn: int, *deliveries: Delivery) -> DeliveredEntry:
@@ -168,10 +191,10 @@ def delivered(lsn: int, *deliveries: Delivery) -> DeliveredEntry:
 
 
 def quarantined(
-    lsn: int, identity: str = "cpu@v1", failed_lsn: int | None = None, *, sampled: bool = True
+    lsn: int, identity: str = CPU_V1, failed_lsn: int | None = None, *, sampled: bool = True
 ) -> CheckQuarantinedEntry:
     """A quarantine; `sampled=False` for a check that raised on no sample (on a
-    config's announcement), whose fact carries no failing sample."""
+    definition's announcement), whose fact carries no failing sample."""
     failed = lsn - 1 if failed_lsn is None else failed_lsn
     cause = QuarantineCause(WEB, 70, 0.5, failed) if sampled else None
     return CheckQuarantinedEntry(lsn, CheckQuarantined(identity, failed, cause, BOOM, 2_000 + lsn))

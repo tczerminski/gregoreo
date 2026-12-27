@@ -26,8 +26,9 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
+    CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DropReason,
     ErrorValue,
@@ -64,7 +65,6 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent
@@ -385,7 +385,7 @@ def test_nothing_recorded_for_an_identity_warming_up() -> None:
     # A log written while only "old" was configured, then a start that adds
     # "new": "new" warms up over samples it would have decided on, with
     # nothing recorded for it there, and the start does not hold that
-    # against it. From its ConfigApplied on, it records.
+    # against it. From its CheckDefined on, it records.
     old = Check("old", CPU, 50.0)
     m = MemoryMedium()
     with _open(m, [old]) as s:
@@ -399,7 +399,7 @@ def test_nothing_recorded_for_an_identity_warming_up() -> None:
     [applied] = [
         e.lsn
         for e in events
-        if isinstance(e.event, ConfigApplied) and new.identity in e.event.identities
+        if isinstance(e.event, CheckDefined) and e.event.identity == new.identity
     ]
     assert {e.event.check for e in events if _is_decision(e) and e.lsn < applied} == {"old"}
     assert {e.event.check for e in events if _is_decision(e) and e.lsn > applied} == {
@@ -586,8 +586,10 @@ def _fold_agrees(m: MemoryMedium, checks: Iterable[Check]) -> None:
         applied = False
         for entry in events:
             match entry.event:
-                case ConfigApplied(_, identities):
-                    applied = check.identity in identities
+                case CheckDefined() as defined if defined.check == check.name:
+                    applied = defined.identity == check.identity
+                case CheckRemoved(name) if name == check.name:
+                    applied = False
                 case SeriesPhaseChanged() | AlertChanged():
                     continue
                 case _:
@@ -855,7 +857,7 @@ def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -
         assert s.quarantined == ()
         assert two.snapshot() == before
         assert s.owed == ()
-    assert [type(e.event) for e in _log(m)] == [CheckDefined, ConfigApplied]
+    assert [type(e.event) for e in _log(m)] == [CheckDefined]
 
 
 class _Plain:
@@ -1718,8 +1720,10 @@ def test_recorded_decisions_equal_a_fresh_fold(
                 recorded.setdefault(entry.cause, []).append(entry.event)
         for entry in events:
             match entry.event:
-                case ConfigApplied(_, identities):
-                    applied = check.identity in identities
+                case CheckDefined() as defined if defined.check == check.name:
+                    applied = defined.identity == check.identity
+                case CheckRemoved(name) if name == check.name:
+                    applied = False
                 case SeriesPhaseChanged() | AlertChanged():
                     continue
                 case _:

@@ -9,15 +9,16 @@ tables:
 - alert and episode: an alert is `Alert.State` ok or firing (ADR 0028: never
   pending); an open episode shows its alert's state, a closed one `closed`
   and its cause;
-- check: the `ShardView` sections (live, quarantined, dead) and a removed
-  version (`CheckRemoved`).
+- check: the `ShardView` sections (live, quarantined, removed).
 
-A closed episode's cause is the word of the decision that closed it, the
-`Cause` value the fact sentences already show in brackets ("firing → ok
-(series_dropped)"), so a cause reads the same on a badge and in a fact:
-`closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
-`removed` reads `removed` (the glossary's `CheckRemoved`). Not "recovered",
-which the glossary already uses for a store's recovery.
+A closed episode's cause is what the fact sentences show in brackets ("firing → ok
+(dropped series)"), so a cause reads the same on a badge and in a fact: `closed_by`
+`sample` reads `sample`, `drop` reads `dropped series`, `defined` reads `defined check`
+(the check goes on under another version) and `removed` reads `removed check`. Not
+"recovered", which the glossary already uses for a store's recovery.
+
+No page says "config": which checks run is told by facts, their definitions and
+removals. "dead" was a word for a check that no config ran; a check is removed.
 
 "frozen" and "resolved" were the pages' own words, in no enum and no
 glossary entry: an alert of a quarantined check is `firing` with a
@@ -35,7 +36,7 @@ place a code is shown.
 The pages are served by `query`'s own handler from two real stores: the
 status board's (tests/board_store.py: a quarantine, debounces, closings by
 samples) and `closings` here (an episode closed by each `closed_by` value,
-and a dead check).
+and a removed check).
 """
 
 import ast
@@ -48,7 +49,7 @@ from typing import Any, get_args
 import pytest
 
 from gregoreo.facts.domain.checks import SeriesPhase
-from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.base import Alert, Notification
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application.live_shard import LiveShard
@@ -73,15 +74,14 @@ ALERT_STATES = frozenset(s.value for s in Alert.State)
 EPISODE_CLOSED = "closed"
 CHECK_STATES = frozenset(get_args(Check.State.__value__))
 """The check's own states: the marker beside a check's name says one."""
-CHECK_AXIS = CHECK_STATES | {"removed"}
-"""The check's sections in the view, and a removed version (`CheckRemoved`)."""
-ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_AXIS
+ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_STATES
 """Every value a badge, a state class or a strip segment may carry."""
 
 CAUSE_WORDS = {
-    "sample": Cause.SAMPLE.value,
-    "drop": Cause.SERIES_DROPPED.value,
-    "removed": "removed",
+    "sample": "sample",
+    "drop": "dropped series",
+    "defined": "defined check",
+    "removed": "removed check",
 }
 """A closed episode's cause word, by its `closed_by` (module docstring)."""
 
@@ -90,6 +90,20 @@ UPPER = re.compile(r"\b(OK|FIRING|PENDING|RESOLVING)\b")
 PAGE_ONLY = re.compile(r"\b(frozen|resolved)\b", re.IGNORECASE)
 """The two words the pages made up, in any case and in any place: text,
 titles, classes, `data-*` names and values."""
+OF_A_CONFIG = re.compile(
+    r"\b[Dd]ead\b(?![- ]code)|\b(?:config_applied|series_dropped|ConfigApplied)\b"
+    r"|\b[Cc]onfig (?:applied|change|changed|dropped)|\b[Nn]o config\b"
+)
+"""What a page said of its checks when a config was what it knew them by."""
+QUERY = ROOT / "gregoreo" / "query"
+DOCS = (
+    GLOSSARY,
+    ROOT / "docs" / "features.md",
+    ROOT / "docs" / "event-storming.md",
+    QUERY / "README.md",
+    *sorted((QUERY / "docs").glob("*.md")),
+)
+"""The documents whose words are those of the pages."""
 SAID_ATTRIBUTES = ("title", "aria-label", "alt", "data-decision")
 """Attributes a reader reads: tooltips, accessible names, and a chart
 marker's decision, which the chart's readout shows (static/chart.js)."""
@@ -118,18 +132,24 @@ def _caught_up(live: LiveShard) -> None:
 
 class Closings:
     """A shard with an episode closed by each `closed_by` value, an open one,
-    and a dead check: its pages by path, and each episode's `closed_by`."""
+    and a removed check: its pages and its JSON answers by path, and each
+    episode's `closed_by`."""
 
     def __init__(self, live: LiveShard) -> None:
         self.by_path: dict[str, str] = {"/": _get(live, "/")}
+        self.answers: dict[str, str] = {
+            path: _get(live, path) for path in ("/api/shard", "/api/timeline")
+        }
         self.closed_by: dict[str, str | None] = {}
         """Each episode's alert page path: its `closed_by` (None while open)."""
         for name in ("hot", "warm"):
             self.by_path[check_href(name)] = _get(live, check_href(name))
+            self.answers[check_href(name)] = _get(live, f"/api{check_href(name)}")
             episodes, _, _ = live.snapshot(lambda view: list(view.episodes(name)))  # noqa: B023 (called at once)
             for e in episodes:
                 href = alert_href(name, e.group_key, e.opening_lsn)
                 self.by_path[href] = _get(live, href)
+                self.answers[href] = _get(live, f"/api{href}")
                 self.closed_by[href] = e.closed_by
         for html in list(self.by_path.values()):
             for a in tree(html).tagged("a"):
@@ -141,8 +161,8 @@ class Closings:
 @pytest.fixture(scope="module")
 def closings(tmp_path_factory: pytest.TempPathFactory) -> Closings:
     """hot and warm on hosts a, b and c: a's episodes closed by a drop, b's by
-    a sample, c's open; then a config without hot closes hot's c episode by
-    its removal (hot is dead from there on), while warm's stays open."""
+    a sample, c's open. Then hot is defined with a threshold over c's last value,
+    which closes c's, and fires on b, which its removal closes; warm's stays open."""
     data = tmp_path_factory.mktemp("closings") / "data"
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -150,12 +170,15 @@ def closings(tmp_path_factory: pytest.TempPathFactory) -> Closings:
         store.append(B, 2_000, 0.95)
         store.append(B, 3_000, 0.1)
         store.append(C, 4_000, 0.95)
+    with open_disk_store(data, [hot(0.99), warm()], Receipts(), lambda: WALL) as store:
+        store.append(B, 5_000, 0.995)
+        store.append(B, 6_000, 0.995)
     with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
         pass
-    with open_live_shard(data, shard_config(hot(), warm())) as live:
+    with open_live_shard(data, shard_config(hot(), hot(0.99), warm())) as live:
         _caught_up(live)
         found = Closings(live)
-    assert set(found.closed_by.values()) == {"sample", "drop", "removed", None}, found.closed_by
+    assert set(found.closed_by.values()) == {*CAUSE_WORDS, None}, found.closed_by
     return found
 
 
@@ -317,6 +340,33 @@ def test_frozen_and_resolved_appear_nowhere_on_any_page(board: Board, closings: 
     assert [s for s in selectors if PAGE_ONLY.search(s)] == []
 
 
+def test_no_page_and_no_answer_tells_of_a_check_by_a_config(
+    board: Board,  # noqa: F811
+    closings: Closings,
+) -> None:
+    """A check is defined and removed. Neither the word "dead" nor a config is in any page, in
+    any place of it, nor in a JSON answer, nor in a selector of the stylesheet, nor in the
+    documents that explain the pages."""
+    told = every_page(board, closings)
+    told |= {f"answer of {path}": answer for path, answer in closings.answers.items()}
+    told |= {
+        f"answer of the board's {name}": json.dumps(answer)
+        for name, (answer, _) in board.checks.items()
+    }
+    told |= {
+        f"evidence {number}": json.dumps(alert["evidence"])
+        for number, alert in enumerate(board.alerts)
+    }
+    told |= {str(path.relative_to(ROOT)): path.read_text() for path in DOCS}
+    told["shard.css"] = "\n".join(head[-1] for head, _ in css_blocks(CSS.read_text()))
+    found = [
+        (path, text[max(0, m.start() - 60) : m.end() + 20])
+        for path, text in told.items()
+        for m in OF_A_CONFIG.finditer(text)
+    ]
+    assert found == [], (len(found), found[:10])
+
+
 def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board: Board) -> None:  # noqa: F811
     """The evidence answer's derived claim is `quarantined_since` (it was
     `frozen_since`), and the glossary, which defines every word an answer
@@ -400,6 +450,16 @@ def test_no_name_in_the_code_says_frozen() -> None:
                 if "frozen" in identifier_words(name)
             )
     assert found == [], found
+
+
+def test_no_notification_is_named_check_removed() -> None:
+    """The notification that closes a check's alerts is a check closing
+    (`CheckClosing`): a redefined check raises one for its old version, and
+    nothing is removed there. `CheckRemoved` would say a check was taken
+    away, which is a fact's name (past tense), not a notification's."""
+    names = {kind.__name__ for kind in get_args(Notification.__value__)}
+    assert "CheckRemoved" not in names, names
+    assert "CheckClosing" in names, names
 
 
 QUARANTINE_ICON = "circle-pause"
@@ -573,9 +633,11 @@ def test_a_closed_episode_shows_closed_and_its_cause(closings: Closings, closed_
 
 
 def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings: Closings) -> None:
-    [href] = [h for h, c in closings.closed_by.items() if c is None]
-    h1 = one(tree(closings.by_path[href]).tagged("h1"), "h1")
-    assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing"]
+    hrefs = [h for h, c in closings.closed_by.items() if c is None]
+    assert len(hrefs) == 2  # warm's, on b and on c
+    for href in hrefs:
+        h1 = one(tree(closings.by_path[href]).tagged("h1"), "h1")
+        assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing"]
 
 
 # 3. A closed map.
@@ -606,7 +668,7 @@ def test_every_state_on_every_page_is_a_value_of_one_axis(board: Board, closings
             if value not in ALLOWED:
                 stray.append((path, seam, value))
     assert stray == [], sorted(set((s, v) for _, s, v in stray))
-    assert {"ok", "firing", "closed", "quarantined", "dead"} <= seen, seen
+    assert {"ok", "firing", "closed", "quarantined", "removed"} <= seen, seen
 
 
 def test_each_seam_says_a_state_of_its_own_axis(board: Board, closings: Closings) -> None:  # noqa: F811
@@ -713,7 +775,6 @@ quarantine yellow (the palette's quarantine-only colour)."""
 HATCHED = {"pending": "red", "resolving": "green"}
 """A transitional phase: hatched in its destination's hue (pending on its way
 to firing, resolving on its way to ok)."""
-MUTED = ("removed", "dead")
 SEMANTIC = ("green", "red", "yellow", "problem")
 
 
@@ -742,11 +803,10 @@ def test_a_closed_episodes_badge_is_a_muted_outline() -> None:
     assert var_names(declared(".badge.st-closed", "color")) == ["muted"]
 
 
-def test_a_removed_or_dead_badge_is_muted() -> None:
-    for state in MUTED:
-        assert var_names(declared(f".badge.st-{state}", "color")) == ["muted"], state
-        background = declared(f".badge.st-{state}", "background")
-        assert not set(var_names(background)) & set(SEMANTIC), (state, background)
+def test_a_removed_badge_is_muted() -> None:
+    assert var_names(declared(".badge.st-removed", "color")) == ["muted"]
+    background = declared(".badge.st-removed", "background")
+    assert not set(var_names(background)) & set(SEMANTIC), background
 
 
 def test_yellow_means_a_quarantine_only() -> None:
@@ -787,7 +847,7 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
 ) -> None:
     """A segment of a settled state is filled with its palette colour (the
     stylesheet's token), a transitional one with its hatch, whose stripes
-    are its destination's hue; removed and dead segments in a neutral."""
+    are its destination's hue; removed segments in a neutral."""
     palette = tokens()
     want = {state: palette[colour] for state, colour in SOLID.items()}
     want |= {state: f"url(#hatch-{state})" for state in HATCHED}
@@ -800,7 +860,7 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
             if state in want:
                 assert fill == want[state], (path, state, fill)
             else:
-                assert state in MUTED, (path, state)
+                assert state == "removed", (path, state)
                 assert fill not in semantic, (path, state, fill)
                 assert not fill.startswith("url("), (path, state, fill)
         for pattern in page.tagged("pattern"):
@@ -811,4 +871,34 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
                 assert hue in stripes, (name, stripes)
                 assert not (stripes - {hue}) & semantic, (name, stripes)
                 seen.add(name)
-    assert {"ok", "firing", "quarantined", "dead", "hatch-pending", "hatch-resolving"} <= seen, seen
+    assert {"ok", "firing", "quarantined", "removed", "hatch-pending", "hatch-resolving"} <= seen, (
+        seen
+    )
+
+
+def test_the_fact_that_listed_every_check_is_named_in_history_alone() -> None:
+    """A check is defined and removed by a fact of its own (docs/adr/0086). The name of the
+    fact that listed them all is history, which the ADRs and the measurements of the time
+    tell: nothing else says it, in any spelling the code, the log or an answer had for it.
+    The scrapers' config is another fact."""
+    ended = re.compile(r"\b(?:ConfigApplied|ConfigEntry|CONFIG_APPLIED|config_applied)\b")
+    files = [
+        path
+        for top in ("gregoreo", "tests", "bench", "docs")
+        for path in (ROOT / top).rglob("*")
+        if path.suffix in {".py", ".md", ".js", ".css", ".html", ".json", ".toml"}
+        # What was decided, and what was measured, when there was such a fact.
+        and not path.is_relative_to(ROOT / "docs" / "adr")
+        and not path.is_relative_to(ROOT / "docs" / "bench")
+        and not path.is_relative_to(ROOT / "bench" / "results")
+        and not {".tools", "node_modules"} & set(path.parts)
+        and path != Path(__file__)
+    ]
+    files += [ROOT / name for name in ("README.md", "AGENTS.md", "vulture_whitelist.py")]
+    assert len(files) > 500  # the whole of it was read
+    found = [
+        f"{path.relative_to(ROOT)}: {found[0]}"
+        for path in files
+        for found in ended.finditer(path.read_text(errors="replace"))
+    ]
+    assert found == []

@@ -13,7 +13,9 @@
   amended 2026-12-25: `/status` says what is owed, and is 503 once the
   oldest has waited 60 seconds;
   amended 2026-12-25 by [0084](0084-query-judges-what-is-owed-by-its-own-watch.md):
-  `query` keeps a second watch, by the same rule
+  `query` keeps a second watch, by the same rule;
+  amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
+  what closes a quarantine, and when a start writes a missing one
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -60,14 +62,14 @@ Each is a record of its own, synced, never split across records.
   whose `apply` raised), the cause, the error and the wall time.
 - `DeliveryFailing` names the notification that failed by its full identity
   (check, version, group, LSN) and has the error and the wall time.
-  `group` is None when the failing notification is a `CheckRemoved`
+  `group` is None when the failing notification is a `CheckClosing`
   closing, which has no group.
 - `DeliveryRestored` has the wall time.
 - **Only transitions are facts.** Failing starts, failing ends. A round that
   fails while delivery is already failing writes nothing; every failed
   attempt still goes to the log line. This is what stops a flood.
 - A quarantine is closed by the `ConfigApplied` that no longer lists its
-  identity. That fact exists already, and the same step's `CheckRemoved`
+  identity. That fact exists already, and the same step's `CheckClosing`
   closes the frozen alerts, now honestly, because the check is gone.
   A quarantined check's open alerts stay open and frozen until then: closing
   them would tell the on-call that something resolved when nothing did.
@@ -114,7 +116,7 @@ never appends**.
   delivery problem is open writes `DeliveryFailing` after the round's
   `Delivered`. A round that ends without a failure while one is open writes
   `DeliveryRestored`, also a round with nothing pending: after a restart,
-  owed decisions may have been superseded by a later `CheckRemoved`, so
+  owed decisions may have been superseded by a later `CheckClosing`, so
   pending can empty without anything being sent. The problem must still
   close.
 - **A fact reaches `Problems` at once, the other projections in LSN
@@ -514,3 +516,19 @@ not ask each other (ADR [0032](0032-serve-and-query-are-separate-processes.md)),
 [0045](0045-query-process-and-explain.md), "What the status page says of what is owed".
 
 The exception stays one: overdue is no row of `problems`, on the page's side either (`/api/shard`).
+
+## Amended 2026-12-26: what closes a quarantine
+
+There is no `ConfigApplied` (ADR
+[0026](0026-config-from-the-repo-identity-and-config-applied.md)). Where the text above names it:
+
+- **A quarantine is closed by the fact that ends its identity:** the `CheckRemoved` of the check, or
+  a `CheckDefined` that gives its name another version. The `CheckClosing` at that LSN closes the
+  alerts. "In force" means that no later fact of these two ended the identity.
+- **A quarantine of an identity that is not configured** is still a no-op at the replay. The same
+  start then writes the fact that ends the identity.
+- **A missing `CheckQuarantined` is written after the start's removals and definitions,** not before
+  them. But that of a check which is new in this config, or whose definition the audit lacks, is
+  written right after that definition and audited with it (ADR
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "A quarantine comes right
+  after the definition it is about").

@@ -19,7 +19,7 @@ from typing import ClassVar
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -258,15 +258,13 @@ class LogWriter:
         return encoded
 
     @staticmethod
-    def check_fits(event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    def check_fits(event: Delivered | DeliveryFailed) -> None:
         """TooLargeForTheLog if no record can hold `event`, however it is cut."""
-        match event:  # by type, as `pack_fact` takes one of them and never a union
-            case Delivered():
-                pack_fact(event)
-            case DeliveryFailed():
-                pack_fact(event)
-            case _:
-                pack_fact(event)
+        # By type, as `pack_fact` takes one of them and never a union.
+        if isinstance(event, Delivered):
+            pack_fact(event)
+        else:
+            pack_fact(event)
 
     @property
     def _active(self) -> RecordFile:
@@ -341,7 +339,6 @@ class LogWriter:
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
@@ -350,67 +347,36 @@ class LogWriter:
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]:
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
 
         `pack_fact` splits and encodes everything first, so a fact that
         can't be written is a ValueError before anything is. So is a
         SegmentCompacted that doesn't commit the open, sealed compaction
-        exactly (_check_compacted), and a RetentionForced that doesn't name
+        exactly (Compaction.commit_refusal), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
         either changes the manifest (advance): a recovery derives it from
-        the same facts the same way.
+        the same facts the same way. `context`: the LSNs of the facts it cites;
+        each is written as a distance back from the record's own (`pack_fact`).
         """
-
-        def _check_compacted(event: SegmentCompacted) -> None:
-            """ValueError unless `event` commits the open compaction: its segment, sealed,
-            with the sealed `.col`'s hash and size and the segment's end, a closed
-            segment in the manifest not compacted before.
-
-            Checked before it is written: recovery refuses a log whose fact names a
-            segment twice, has another end, or names a `.col` that is missing,
-            unfinished or of another hash, so writing one would turn a caller's bug
-            into a log that never starts again. Options were checking only the
-            segment (start, end, not named: what this did, leaving the hash to the
-            store, which recovery then trusted to have got it right) or everything
-            recovery will check (this).
-            """
-            # The manifest's rules first, the ones recovery applies to the fact
-            # too (manifest_refusal): a closed segment, listed, of that end,
-            # not compacted already (a retention fact may have removed it).
-            if (refusal := manifest_refusal(self._manifest, event)) is not None:
-                raise ValueError(refusal)
-            c = self._compaction
-            if c is None or c.start != event.start or c.sealed is None:
-                raise ValueError(
-                    f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
-                )
-            if event.physical_hash != c.sealed:
-                raise ValueError(
-                    f"SegmentCompacted of segment {event.start}: not its sealed .col's hash"
-                )
-            if event.size != c.size:
-                raise ValueError(
-                    f"SegmentCompacted of segment {event.start}: {event.size} bytes, "
-                    f"not its sealed .col's size ({c.size})"
-                )
-
         self._ready()
-        match event:
-            case SegmentCompacted():
-                # Passed: only a parameter carries the narrowed type into a closure.
-                _check_compacted(event)
-            # Checked before it is written, as a SegmentCompacted is: recovery
-            # refuses a log whose RetentionForced doesn't name the oldest entry,
-            # so writing one would make a log that never starts again.
-            case RetentionForced():
-                if (refusal := manifest_refusal(self._manifest, event)) is not None:
-                    raise ValueError(refusal)
-            case _:
-                pass  # no other fact changes the manifest before it is written
+        if isinstance(event, SegmentCompacted | RetentionForced):
+            # Checked before it is written, by the rules recovery holds the log to
+            # (manifest_refusal, Compaction.commit_refusal): writing a fact it
+            # refuses would make a log that never starts again.
+            refusal = manifest_refusal(self._manifest, event)
+            if refusal is None and isinstance(event, SegmentCompacted):
+                refusal = (
+                    f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
+                    if self._compaction is None
+                    else self._compaction.commit_refusal(event)
+                )
+            if refusal is not None:
+                raise ValueError(refusal)
         out = []
-        for rtype, payload, part in pack_fact(event):
+        for rtype, payload, part in pack_fact(event, self._active.end, context):
             lsn = self._write(rtype, payload)
             if isinstance(part, SegmentCompacted):
                 self._facts[part.start] = part
@@ -425,7 +391,7 @@ class LogWriter:
                 # between the records of a split drop then leaves each
                 # durable record cataloged or repairable, and nothing else.
                 self._catalog.add_drop(lsn, part.series_ids)
-            out.append(Recorded(lsn, part))
+            out.append(Recorded(lsn, part, context=context))
         return out
 
     def next_series_id(self) -> int:

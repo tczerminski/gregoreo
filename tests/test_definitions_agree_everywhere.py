@@ -1,4 +1,5 @@
-"""After every start of a random walk, all who say what is in force say the same (docs/adr/0085).
+"""After every start of a random walk, all who say what is in force say the same (docs/adr/0085,
+docs/adr/0086).
 
 `ingest` writes a definition once. After that it is a record of the log, a part of each
 snapshot, and an entry of the audit, each read by other code. A start edits checks, removes
@@ -85,8 +86,8 @@ def _definition(name: str, threshold: float) -> bytes:
 def _told(
     live: LiveShard, name: str, defined: dict[str, bytes], rule: float, *, runs: bool
 ) -> None:
-    """The answer and the page of `name`: every definition it had, the one that runs if a
-    config lists it, and the rule it last ran under, with the threshold `rule`."""
+    """The answer and the page of `name`: every definition it had, the one that runs if one
+    does, and the rule it last ran under, with the threshold `rule`."""
     path = f"checks/{quote(name, safe='')}"
     answer = answer_of(live, f"/api/{path}")
     assert answer["live_identity"] == (identity_of(_definition(name, rule)) if runs else None)
@@ -126,10 +127,9 @@ def _walk(data: Path, starts: Sequence[Start]) -> set[str]:
     def read(wanted: dict[str, bytes]) -> None:
         """The log's reading and `verify`."""
         with DiskMedium(data, base_of, read_only=True) as medium:
-            config, held = state_of(medium)
-            assert state_of(medium, full_read=True) == (config, held)
-            assert config is None or config.identities == tuple(sorted(wanted))
-            assert {i: entry.event.definition for i, entry in held.items()} == wanted
+            held = state_of(medium)
+            assert state_of(medium, full_read=True) == held
+            assert {e.event.identity: e.event.definition for e in held.values()} == wanted
             verify_log(medium, None)
             heads = sorted(base_of(name) for name in medium.names() if name.startswith("wal/"))
         if len(heads) > 1:

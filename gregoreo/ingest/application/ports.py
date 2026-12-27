@@ -11,7 +11,7 @@ from typing import Protocol, runtime_checkable
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
-    ConfigApplied,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -112,7 +112,6 @@ class Log(ReadableLog, Protocol):
     def append[
         E: (
             Delivered,
-            ConfigApplied,
             RetentionForced,
             SeriesDropped,
             ScrapersConfigApplied,
@@ -121,19 +120,21 @@ class Log(ReadableLog, Protocol):
             DeliveryRestored,
             SegmentCompacted,
             CheckDefined,
+            CheckRemoved,
         )
-    ](self, event: E) -> list[Recorded[E]]: ...
-    def check_fits(self, event: Delivered | DeliveryFailed | ConfigApplied) -> None:
+    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+        """Write a fact the store records on its own (`EventLog`). `context`: the LSNs of
+        the facts it cites, a role each (docs/adr/0067), which only a CheckRemoved has."""
+        ...
+
+    def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         """TooLargeForTheLog if `append` could not write `event`, whatever else is written.
 
         Asked for each reported delivery that is owed, and for a failure that is owed while no
         delivery problem is open, so that one no record can hold is refused by itself. Options
         were to let `append` refuse: it refuses the whole `Delivered`, and does not say which
         delivery is to blame. Or the bound in the domain: it is the log's layout. Cost: a fact
-        is encoded twice, with no I/O.
-
-        And for a start's config, before the log is read: `append` would refuse it after the
-        definitions of its checks were written (docs/adr/0085)."""
+        is encoded twice, with no I/O."""
         ...
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -244,8 +245,7 @@ class EventLog[Encoded](Log, Protocol):
     or several if it doesn't fit one record, each naming some of the
     notifications (a delivery too big for a record is cut by its receipts,
     Delivery.last), and one no cut makes fit is ValueError before anything is
-    written; a ConfigApplied as one, or
-    ValueError before anything is written if it doesn't fit; a
+    written; a CheckDefined or a CheckRemoved as one; a
     RetentionForced as one, or ValueError before anything is written unless
     it names exactly the oldest closed segment in `manifest()` (which it
     then leaves); a SeriesDropped as one, or several if its
@@ -256,7 +256,10 @@ class EventLog[Encoded](Log, Protocol):
     CheckQuarantined, DeliveryFailed or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     CheckDefined as one, or ValueError before anything is written if its
-    time is past an i64; a
+    time is past an i64; a CheckRemoved as one, or ValueError before anything
+    is written unless its context is one LSN before its own, that of the
+    definition it ends (that it is one is not asked: the caller took it from
+    the definitions in force); a
     SegmentCompacted as one, or ValueError before anything is written if it
     names no closed segment of the manifest, or one compacted already, or
     not the sealed `.col`'s hash and size.

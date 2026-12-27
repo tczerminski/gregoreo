@@ -1,14 +1,15 @@
 """One segment's compaction (docs/adr/0040): its `.col` being written, `Compaction`.
 
-Its file and what was written to it, no more. What needs the whole log stays with
-the log (`LogWriter`): which segment is compactable, the SegmentCompacted that
-commits the job, and when the log may be written at all.
+Its file and what was written to it, and whether a SegmentCompacted commits exactly
+that (`Compaction.commit_refusal`). What needs the whole log stays with the log (`LogWriter`):
+which segment is compactable, whether the manifest allows the fact, and when the log
+may be written at all.
 """
 
 import hashlib
 from collections.abc import Sequence
 
-from gregoreo.facts.domain import CompactionFailed
+from gregoreo.facts.domain import CompactionFailed, SegmentCompacted
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
@@ -126,7 +127,7 @@ class Compaction:
         # would otherwise be committed as this segment and its `.seg`
         # deleted, the damage then found only by `verify`. Refused, the job
         # is aborted and the `.seg` stays, for `verify` to name. Options
-        # were checking at the fact's append (LogWriter.append, _check_compacted:
+        # were checking at the fact's append (LogWriter.append, commit_refusal:
         # a caller's bug there, a ValueError, where this is the data's), leaving
         # it to `verify` (what this did) or this, with both hashes at hand.
         try:
@@ -145,6 +146,27 @@ class Compaction:
             )
         self.sealed = stored
         return stored, self.size
+
+    def commit_refusal(self, event: SegmentCompacted) -> str | None:
+        """Why `event` does not commit this job, or None if it does: its segment, sealed,
+        with the sealed `.col`'s hash and size.
+
+        Checked before it is written, after the manifest's own rules (`manifest_refusal`):
+        recovery refuses a log whose fact names a `.col` that is missing, unfinished or of
+        another hash, so writing one would turn a caller's bug into a log that never starts
+        again. Options were checking only the segment (leaving the hash to the store, which
+        recovery then trusted to have got it right) or everything recovery will check (this).
+        """
+        if self.start != event.start or self.sealed is None:
+            return f"SegmentCompacted names segment {event.start}, which has no sealed compaction"
+        if event.physical_hash != self.sealed:
+            return f"SegmentCompacted of segment {event.start}: not its sealed .col's hash"
+        if event.size != self.size:
+            return (
+                f"SegmentCompacted of segment {event.start}: {event.size} bytes, "
+                f"not its sealed .col's size ({self.size})"
+            )
+        return None
 
     def retire(self, segments: RetainedSegments) -> None:
         """The segment is held by its `.col` from now on, and its `.seg` deleted. Only

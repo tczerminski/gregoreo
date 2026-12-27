@@ -60,6 +60,7 @@ from testcontainers.core.container import DockerContainer
 from gregoreo.facts.domain import (
     CheckDefined,
     CheckQuarantined,
+    CheckRemoved,
     DeliveryFailed,
     DeliveryRestored,
     SampleAppended,
@@ -70,7 +71,6 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import (
     CheckDefinedEntry,
     CheckQuarantinedEntry,
-    ConfigEntry,
     DeliveredEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
@@ -81,7 +81,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import Delivered, Receipt
-from gregoreo.facts.domain.events import ConfigApplied, Recorded
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
@@ -304,7 +304,7 @@ class Recorder:
 
 
 # A check in every scenario, so the write path always runs one and every log
-# starts with its CheckDefined and a ConfigApplied. It never fires: up_test is always 1.
+# starts with its CheckDefined. It never fires: up_test is always 1.
 NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"}, "threshold": 2}
 
 
@@ -522,8 +522,9 @@ class Gregoreo:
         with DiskMedium(self.data, base_of) as medium:
             # A full read: a local start replays only the hot tail (the newest
             # closed segment and the active one, ADR 0042), so the events of
-            # older segments, the config and scrapers' config facts written at
-            # the first start among them, would be missing from what the test counts.
+            # older segments, the definitions of the checks and the scrapers'
+            # config fact written at the first start among them, would be
+            # missing from what the test counts.
             log = LogWriter(
                 medium, self.config.segment_size, new_reader=locked_reader(full_read=True)
             )
@@ -825,9 +826,9 @@ def assert_one_definition_per_series(contents: WALContents) -> None:
     assert set(defined) >= set(contents.samples), "a sample of a series never defined"
 
 
-def assert_each_check_is_defined_before_its_config(contents: WALContents) -> None:
-    """The log defines each check of the test's config, once and as its file has it, before
-    the one `ConfigApplied`, which lists exactly these (docs/adr/0085).
+def assert_each_check_is_defined_once(contents: WALContents) -> None:
+    """The log defines each check of the test's config, once and as its file has it, in
+    the order of the names, and removes none (docs/adr/0085, 0086).
 
     A log that was started twice with one config has no second definition. What is expected
     is told from the file: the canonical JSON, its hash and the identity are worked out here,
@@ -845,26 +846,22 @@ def assert_each_check_is_defined_before_its_config(contents: WALContents) -> Non
         f"{check['name']}@{hashlib.sha256(canonical(check)).hexdigest()[:16]}": canonical(check)
         for check in contents.checks
     }
-    [(applied_at, config)] = [
-        (r.lsn, e) for r in contents.events if isinstance(e := r.event, ConfigApplied)
-    ]
-    assert config.identities == tuple(sorted(expected))
-    defined = [(r.lsn, e) for r in contents.events if isinstance(e := r.event, CheckDefined)]
-    assert [(e.identity, e.definition) for _, e in defined] == sorted(expected.items())
-    assert all(lsn < applied_at for lsn, _ in defined), "a check defined after its config"
+    defined = [e for r in contents.events if isinstance(e := r.event, CheckDefined)]
+    in_order = sorted(expected.items(), key=lambda told: told[0].rpartition("@")[0])
+    assert [(e.identity, e.definition) for e in defined] == in_order
+    assert not [r for r in contents.events if isinstance(r.event, CheckRemoved)]
 
 
 def assert_events(contents: WALContents, expected: dict[str, int]) -> None:
     """The non-sample events are exactly `expected`; the definitions of series and those of
     checks are looked into as well."""
     assert_one_definition_per_series(contents)
-    assert_each_check_is_defined_before_its_config(contents)
+    assert_each_check_is_defined_once(contents)
     assert contents.kinds() == Counter(expected), contents.kinds()
 
 
 _FACTS = {
     CheckDefined: (CheckDefinedEntry, "defined"),
-    ConfigApplied: (ConfigEntry, "config"),
     Delivered: (DeliveredEntry, "delivered"),
     ScrapingLeaderChanged: (ScrapingLeaderEntry, "change"),
     ScrapersConfigApplied: (ScrapersConfigEntry, "applied"),
@@ -932,7 +929,7 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
     ]
     both: list[PhaseEntry | TransitionEntry] = [*phases, *decisions]
     for decision in both:
-        assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
+        assert decision.cause is Cause.SAMPLE  # no definition announced, nothing dropped
         series, timestamp, value = contents.sample_at[decision.lsn]
         assert decision.sample is not None
         assert decision.sample.labels.pairs == series

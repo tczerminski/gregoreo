@@ -101,7 +101,7 @@ class Check:
     # A check's state as the pages and the HTTP answers name it. One alias
     # nested here, not a module-level alias in the read model: the state
     # is the check's, and facts is where both processes may import it from.
-    type State = Literal["live", "quarantined", "dead"]
+    type State = Literal["live", "quarantined", "removed"]
 
     # The definition as JSON (`definition`), one TypedDict each part: what
     # `query`'s answers and pages read, checked by the type checker rather

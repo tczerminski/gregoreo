@@ -87,7 +87,7 @@
   // does not say it. `10:42:45 UTC data` beside an alert that has fired for
   // 400 days read as today; a moment off the page's day says its day. One
   // day for both clocks: a live log's data time is the wall's, and a wall
-  // moment off it (a config applied before a backfill) is as far from
+  // moment off it (a check defined before a backfill) is as far from
   // today as a sample would be.
   function today() {
     const newest = document.body.getAttribute("data-newest");

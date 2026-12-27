@@ -46,7 +46,17 @@ from gregoreo.query.application.board_watch import BoardWatch
 from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments, overdue_fragments
 from gregoreo.query.application.timeline_html import timeline_page
 from gregoreo.query.domain.episodes import group_key
-from tests.audit_entries import DB, DOWN, WEB, config, firing, fold, removed
+from tests.audit_entries import (
+    DB,
+    DOWN,
+    V1,
+    WEB,
+    firing,
+    fold,
+    leader,
+    removed,
+    running,
+)
 from tests.board_tools import Node, as_json, tree
 from tests.explain_store import WALL, Switch, hot, shard_config
 from tests.page_tools import arrive_older
@@ -395,7 +405,7 @@ def raw_text(node: Node) -> str:
     return "".join(c if isinstance(c, str) else raw_text(c) for c in node.children)
 
 
-FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", "v1", WEB, 2, DOWN, 30))
+FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 
 
 def a_delta(tmp: Path) -> tuple[str, list[dict[str, Any]], set[str]]:
@@ -467,7 +477,7 @@ def test_under_reduced_motion_a_delta_marks_nothing(tmp_path: Path) -> None:
 
 def _a_crossing() -> tuple[str, list[dict[str, Any]]]:
     """A page of two alerts that wait, loaded before the crossing, and what `overdue` swaps."""
-    entries = (config(1, "cpu@v1"), firing(2), firing(3, group=DB))
+    entries = (running(1), firing(2), firing(3, group=DB))
     late = overdue_fragments(fold(*entries), BoardWatch.Overdue(2, WALL))
     return page_of(fold(*entries)), oob_sections(late)
 
@@ -578,15 +588,13 @@ OTHER = Labels.of({"host": "zz-another-host"})
 
 def _delta_of(check: str, group: Labels = WEB) -> str:
     """A delta carrying one decision of `check` for `group`, as the stream sends it."""
-    view, rows = folded(config(1, f"{check}@v1"), firing(2, check=check, group=group))
+    view, rows = folded(running(1, check), firing(2, check=check, group=group))
     return delta_fragments(view, rows)
 
 
 def _removal_of(check: str) -> str:
     """A delta carrying `check`'s removal: a fact of every episode of it."""
-    view, rows = folded(
-        config(1, f"{check}@v1"), firing(2, check=check), config(3), removed(3, check=check)
-    )
+    view, rows = folded(running(1, check), firing(2, check=check), removed(3, check=check))
     return delta_fragments(view, rows)
 
 
@@ -667,12 +675,12 @@ def _deltas() -> dict[str, str]:
     sections (a failed delivery), new timeline rows prepended, rows pushed
     out of the shard timeline deleted by id (with the older pages' list and
     the button), the whole list sent again (a run cut), and a reset."""
-    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILED)
+    view, rows = folded(running(1), firing(2), FAILED)
     shown = delta_fragments(view, rows)
     assert oob_sections(shown), shown
-    configs = [config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 3)]
-    prepend = delta_fragments(*folded(*configs[:-1]))
-    trim = delta_fragments(*folded(*configs))
+    facts = [leader(lsn) for lsn in range(1, PAGE_ROWS + 2)]
+    prepend = delta_fragments(*folded(*facts[:-1]))
+    trim = delta_fragments(*folded(*facts))
     assert "afterbegin:#timeline-rows" in prepend, prepend
     assert 'hx-swap-oob="delete"' in trim, trim
     return {"board": shown, "prepend": prepend, "trim": trim}

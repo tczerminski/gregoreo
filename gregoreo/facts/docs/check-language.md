@@ -240,7 +240,7 @@ events an operator of this version reads:
 | a delivery (`Delivered`), an acknowledgement (planned) | `delivery` |
 
 Problems (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`),
-`ConfigApplied` and the phase facts (`SeriesPhaseChanged`) have a defined
+`CheckDefined`, `CheckRemoved` and the phase facts (`SeriesPhaseChanged`) have a defined
 time (Section 5.2) and are valid inputs of a later operator; this version
 registers no operator over them (Appendix A.11).
 
@@ -331,7 +331,7 @@ Each event has one time and one clock, taken from its content:
 | delivery (`Delivered`) | each delivery's `at` | `wall` |
 | acknowledgement (planned) | its `at` | `wall` |
 | problem (`CheckQuarantined`, `DeliveryFailed`, `DeliveryRestored`) | its `at` | `wall` |
-| `ConfigApplied`, `SeriesDropped` | its `at` | `wall` |
+| `CheckDefined`, `CheckRemoved`, `SeriesDropped` | its `at` | `wall` |
 
 The time of a fact with an `at` is wall time. It is never the time of
 anything on the `data` clock (Sections 5.4 and 5.6).
@@ -373,11 +373,11 @@ where the time of the cause is:
 |---|---|
 | an update of an input, or a fact a leaf reads (a sample, a decision, a delivery fact) | that update's or that fact's time |
 | a time advance | the `T` that shard time rose to |
-| a fact that is not on the stream (a series dropped, a config applied, the check removed) | the shard time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
+| a fact that is not on the stream (a series dropped, the check defined or removed) | the shard time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
 
 The third row is the principle of Section 5.1: the wall clock decided
 that the fact was written, and nothing more. The `at` of a
-`SeriesDropped` or a `ConfigApplied` is wall time and MUST NOT become the
+`SeriesDropped` or a `CheckDefined` is wall time and MUST NOT become the
 time of an update on the `data` clock: every later update of that key
 would be stuck at a wall-clock reading, and a debounce would be measured
 across two clocks.
@@ -442,7 +442,7 @@ stream runs on one clock. The decision's time is on that clock:
   decision or a delivery it reads, a contribution that left with a
   dropped series): the time of that update, which Section 5.4 stamped.
 - **Caused by a fact that is not on its stream and that updates
-  nothing** (the end of a key, a config applied, the check removed): the
+  nothing** (the end of a key, the check defined or removed): the
   time Section 5.4 gives such a fact, the greater of the time of the
   key's previous update and the shard time on the stream's clock, where
   that is defined. A decision about no single key (the closing of a
@@ -3437,8 +3437,8 @@ Every decision names the kind of event that caused it:
 | `decision` | a decision of another check |
 | `delivery` | a delivery fact or an acknowledgement |
 | `series_dropped` | a series dropped: the end of a key, or an update of an aggregate or a join that lost it |
-| `config` | a config applied: an announcement or a closing |
-| `removed` | the check left the config |
+| `check_defined` | the check defined: an announcement |
+| `removed` | the check removed, or its name given another version: a closing |
 
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
 of Section 10.4. `series_dropped` takes DROPPED when the key ended, and
@@ -3573,8 +3573,8 @@ Python's), so no parser decides what is too deep: without it, a matcher
 value nested 200 levels deep would be a wrong type in one
 implementation (GRG0103) and not JSON in another (GRG0100).
 
-One limit is not this document's: the identities of a config are written
-to the log in one record of 64 KiB, which holds about 2000 of them. A
+One limit is not this document's: a shard has at most 100,000 checks,
+since each segment of its log begins with the definitions in force. A
 larger config is refused by the store when it starts, not by a
 diagnostic of Section 13.
 
@@ -6688,14 +6688,14 @@ much of the language changes if the answer is different.
 
 ### A.10. Decisions not caused by a sample
 
-- **Now.** A decision's cause is `sample`, `config`, `series_dropped` or
-  `removed`, and only a sample's decisions are recorded with their
+- **Now.** A decision's cause is `sample`, `check_defined`,
+  `series_dropped` or `removed`, and only a sample's decisions are recorded with their
   event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
 - **The time of a decision** is not open (Sections 5.4 and 5.6), nor is
   the time of any update a wall-clock fact causes: a decision caused
-  by a wall-clock fact (a drop, a config) carries time on its check's
+  by a wall-clock fact (a drop, a definition) carries time on its check's
   clock, never the fact's `at`. Today a drop's closing is stamped with
   the wall-clock `at`; that changes with the language. One detail of the
   rule is this draft's: where a shard has no watermark yet, its data
@@ -6710,7 +6710,7 @@ much of the language changes if the answer is different.
 - **Open.** The schema of the acknowledgement fact; whether `delivery`
   should yield the age of the unacknowledged notification (as written)
   or raw delivery events for further operators; operators over problems
-  and `ConfigApplied`; and when a key of an event input ends.
+  and the facts of a check; and when a key of an event input ends.
 - **Recommendation.** Keep `decision` and `delivery` as written until a
   second use needs more; decide the acknowledgement fact with the
   `deliver` process.

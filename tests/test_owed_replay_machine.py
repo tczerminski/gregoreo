@@ -24,7 +24,8 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, run_state_machine_as_test
 
 from gregoreo.facts.domain import (
-    ConfigApplied,
+    CheckDefined,
+    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -260,7 +261,12 @@ class LiveAndRestarted(RuleBasedStateMachine):
         self._turn(takes)
 
     def _apply_config(self, before: tuple[str, ...], config: tuple[str, ...], hot: int) -> None:
-        [*_, at] = [r.lsn for r in self._log() if isinstance(r.event, ConfigApplied)]
+        # The fact that ended a check, or defined it, is the newest of its name.
+        at = {
+            r.event.check: r.lsn
+            for r in self._log()
+            if isinstance(r.event, CheckDefined | CheckRemoved)
+        }
         for key in set(before) - set(config):
             check = _check(key)
             of_it = [n for n in self.owed if (n.check, n.version) == (check.name, check.version)]
@@ -268,12 +274,12 @@ class LiveAndRestarted(RuleBasedStateMachine):
                 self._reach("start: a closing supersedes what failed")
             self.owed = [name for name in self.owed if name not in of_it]
             self.gone += of_it
-            self.owed.append(NotificationName(check.name, check.version, None, at))
+            self.owed.append(NotificationName(check.name, check.version, None, at[check.name]))
             self.open = {(k, host) for k, host in self.open if k != key}
         for key in set(config) - set(before):
             for host, (_, lsn) in self.values.items():
                 if lsn >= hot:
-                    self._decide(key, host, at)
+                    self._decide(key, host, at[CHECKS[key][0]])
 
     # --- what holds after each -----------------------------------------------------------
 

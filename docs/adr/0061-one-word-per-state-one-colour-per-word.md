@@ -11,6 +11,9 @@
 - Amended 2026-12-20 by [0069](0069-dead-code-is-a-gate.md): the
   stylesheet holds the whole palette; `svg_parts.py` keeps only the tokens
   Python draws with (below)
+- Amended 2026-12-26 by [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md): a
+  check's state "dead" is `removed`, and the causes are `sample`, `defined check`,
+  `dropped series` and `removed check`; the text below is amended in place
 
 ## Context
 
@@ -71,7 +74,7 @@ values), on one of three axes:
 |---|---|---|
 | series phase | `ok`, `pending`, `firing`, `resolving` | `ThresholdPhase` |
 | alert and episode | `ok`, `firing` (an alert is never pending); a closed episode `closed` with its cause | `CheckState`, `closed_by` |
-| check | `live`, `quarantined`, `dead`, and `removed` for a version | `Section`, `CheckRemoved` |
+| check | `live`, `quarantined`, `removed` | `Section` |
 
 - An alert of a quarantined check is `firing`, and its `quarantined`
   badge stands beside the check's name, never beside the alert's state:
@@ -84,7 +87,8 @@ values), on one of three axes:
   `quarantined_since`; `gregoreo explain` says `quarantined since LSN …`.
   Nothing is deployed, so the renamed field keeps no old reader (ADR 0042).
 - A closed episode reads `closed · <cause>`, the cause in the words a
-  transition's cause already uses (`sample`, `series_dropped`, `removed`),
+  transition's cause already uses (`sample`, `defined check`, `dropped series`,
+  `removed check`),
   so a cause reads the same on a badge and in a fact sentence. Not
   "recovered", which the glossary already uses for a store's recovery.
 - A chart's decision word is its edge in the past tense, lowercase:
@@ -103,8 +107,8 @@ values), on one of three axes:
 - **hatched** where it is on its way: `pending` in red stripes (on its way
   to firing), `resolving` in green (on its way to ok), the word on a dark
   chip, as a hatched strip segment's;
-- **a muted outline** where it is past: a closed episode. `removed` and
-  `dead` are muted too.
+- **a muted outline** where it is past: a closed episode. `removed` is
+  muted too.
 
 Colour is never alone: every state also has its word and an icon or glyph.
 

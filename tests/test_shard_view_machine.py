@@ -13,10 +13,10 @@ count of reads that succeed).
 After every step:
 
 - **Model**: a fresh fold of audit.log (a `query` started now) says what the
-  store's own state says: every check named, live, quarantined or dead as
+  store's own state says: every check named, live, quarantined or removed as
   the config and the store's open problems make it; the open alerts are the
   FIRING alerts of the checks the store runs; a subscribed check, whose
-  deliveries the audit holds and whose decisions it does not, is dead.
+  deliveries the audit holds and whose decisions it does not, is removed.
 - **Owed**: the view counts what `Owed` makes of the same audit, and that is what the
   store owes, a subscribed check's alerts apart; each episode with a decision owed is
   among the check's episodes with a decision owed, and no other. The oldest one owed is the
@@ -61,6 +61,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard
@@ -72,7 +73,6 @@ from tests.drawn_types import initialize, rule
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.port_serving import gateway_status
-from tests.readers import open_explorer
 from tests.restart_tools import snapshot_now
 from tests.stores import open_disk_store
 from tests.test_shard_view import everything
@@ -205,7 +205,7 @@ class ShardMachine(RuleBasedStateMachine):
             scrapers=ScrapersConfig(failover_timeout_ms=10),
         )
         self.subscribed = False
-        self._track("removed")
+        self._track("start")
 
     def _open_live(self) -> None:
         """A `query` started now: its own read-only media, the audit's reads failable."""
@@ -250,12 +250,17 @@ class ShardMachine(RuleBasedStateMachine):
 
     def _track(self, cause: str | None = None) -> None:
         """Count the alerts that opened and closed since the last look, a closing
-        by what the step did (`cause`: "sample", "drop", "removed"; None for
+        by what the step did (`cause`: "sample", "drop", "start"; None for
         a step that closes nothing). Called after every store call, so an
         alert opened and closed within one rule is counted."""
         firing = self._firing()
         self.opened.update(firing - self.was_open)
-        self.closed.update((*alert, cause) for alert in self.was_open - firing)
+        running = {check.name for check in self.checks}
+        for name, group in self.was_open - firing:
+            # A start closes the alerts of the identities it leaves out: a name that
+            # still runs got another definition, one that does not was removed.
+            by = ("defined" if name in running else "removed") if cause == "start" else cause
+            self.closed[name, group, by] += 1
         self.was_open = firing
 
     # The store's steps; each followed by the live reader.
@@ -290,8 +295,8 @@ class ShardMachine(RuleBasedStateMachine):
 
     @rule(config=st.sampled_from(CONFIG_DRAWS))
     def restart_ingest(self, config: str) -> None:
-        # `ingest` restarted with a config: a ConfigApplied when its checks
-        # differ, removals of the identities it leaves out.
+        # `ingest` restarted with a config: a definition of each check that differs, a
+        # removal of each name it leaves out.
         self.store.close()
         self.config = config
         self._open()
@@ -391,7 +396,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     @invariant()
     def the_explorer_equals_the_store(self) -> None:
-        with open_explorer(self.data, None) as restart:
+        with open_explorer(self.data) as restart:
             restart.refresh()
             view = restart.view
             self._model(view)
@@ -415,10 +420,10 @@ class ShardMachine(RuleBasedStateMachine):
             elif name in live_names:
                 expected = "live"
             else:
-                expected = "dead"
+                expected = "removed"
             assert summary.section == expected, (name, summary)
         if PROBE in checks:
-            event("subscribed check shown, dead")
+            event("subscribed check shown, removed")
             assert view.episodes(PROBE) == []
         firing = self._firing()
         shown = {(episode.check, episode.group) for episode in view.open_alerts()}
