@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from gregoreo.facts.domain import (
-    CheckRemoved,
     DomainEvent,
     Recorded,
     RetentionForced,
@@ -24,6 +23,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.bundle import ReportedEvent
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -199,9 +199,9 @@ class LogReader:
         # medium no longer holds; by start, the name it expected and whether
         # what it read was a `.col`. See `gone`.
         self._gone: dict[int, tuple[str, bool]] = {}
-        # The removals whose definition lies below the first segment read. See
+        # The facts whose cited definition lies below the first segment read. See
         # `beyond_retention`.
-        self._beyond: list[Recorded[CheckRemoved]] = []
+        self._beyond: list[Recorded[ReportedEvent]] = []
         # What there is to take: set by the end of the read, or by a refusal of
         # a log not created yet; None before, and once taken. `_whole` is also
         # what this reader knows of the log (`_known`).
@@ -238,8 +238,8 @@ class LogReader:
         lists last (_predecessor). The scraping leader changes are held to the
         leaders replayed from the first snapshot (Succession), and every later
         replayed segment's snapshot is decoded in full and its scraping section,
-        definitions in force and manifest compared with that replay. Each removal of a check
-        is held to the definition it cites (CitedDefinitions). A compacted segment is read
+        definitions in force and manifest compared with that replay. Each fact that ends a
+        definition is held to the one it cites (CitedDefinitions). A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
         replayed and has no `.seg`; once every segment was read, the
         SegmentCompacted facts, and the manifest for the segments not read,
@@ -657,8 +657,8 @@ class LogReader:
         self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
 
-    def beyond_retention(self) -> tuple[Recorded[CheckRemoved], ...]:
-        """Once a full read was read whole: the removals whose definition's segment
+    def beyond_retention(self) -> tuple[Recorded[ReportedEvent], ...]:
+        """Once a full read was read whole: the facts whose cited definition's segment
         retention deleted, in LSN order. No damage, and nothing is left to check the LSN
         against. In a local start they are those of every segment it left unread."""
         self.replayed_to()  # refused until the read is whole, as in `gone`

@@ -1,0 +1,113 @@
+# 87. A bundle of reported facts is one record
+
+- Status: Accepted
+- Date: 2026-12-27
+- Amends: [0085](0085-a-checks-definition-is-a-fact.md) (the record of a definition, and a second
+  signature), [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (the record of a
+  removal, and what a definition cites), [0067](0067-facts-form-a-causal-dag.md) (a fact with two
+  signatures)
+- Builds on: [0003](0003-sync-every-record-and-torn-tail-recovery.md) (a torn tail is cut),
+  [0013](0013-group-commit-one-record-per-batch.md) (a batch is one record)
+
+## Context
+
+A check's definition and its removal had a record each, types 29 and 30. Two things did not fit:
+
+- **Decisions that belong together had nothing that holds them together.** Planned: a client
+  reports several facts at once through the ingest port, such as the 40 checks of one service, and
+  they are accepted or refused as a whole. Written as 40 records, a power cut after the 17th leaves
+  17 of them in force. "As a whole" would then be untrue exactly when it matters.
+- **A definition that took the place of another did not say so.** A removal cites the definition
+  it ends, by its LSN. A redefinition ends one too, and cited nothing. So a log whose redefinition
+  was decided against another definition than the one in force could not be told from a sound one.
+
+## Decision
+
+Decided: facts reported together, a **bundle**, are one record of the log, `BUNDLE` (31), and a
+definition that replaces another cites it.
+
+### One record
+
+| Option | For | Against |
+|---|---|---|
+| a record for each fact, and one that closes the bundle | no limit on a bundle's size | every reader of the log (a start, `query`, `compact`, `verify`) has to know what an unfinished bundle is and leave it out; and with one sync for several records a crash can leave a sound record behind a torn one, which a start calls corruption |
+| one record (chosen) | one CRC: a torn record is cut as any torn tail, and no reader ever sees half a bundle; one write and one sync | at most 65,536 bytes |
+
+What fits: n first definitions of d bytes take 12 + n × (d + 4) bytes. So 257 definitions of
+250 bytes, or 3 of the greatest, 16,384 bytes. A bundle over that is refused by the number of
+the first fact that has no room (`TooLargeForTheLog`), and nothing is written. It is never
+divided in silence, as that would give up "as a whole".
+
+The payload:
+
+| Field | Type | |
+|---|---|---|
+| AT | `i64` | `ingest`'s wall clock, one for the bundle, evidence only |
+| COUNT | `u32` | how many facts, at least 1 |
+| facts | COUNT times | KIND `u8`, SIGNATURE `u8`, one distance `u64` for each role, then the content |
+
+| KIND | Fact | Content |
+|---|---|---|
+| 1 | `CheckDefined` | LENGTH `u16`, the canonical definition |
+| 2 | `CheckRemoved` | CHECK `str`, VERSION `str` |
+
+- **One type for all such facts, not one for each kind.** A bundle may mix them. The kinds are
+  rows of one table (`FACT_ROWS`), so the next ones, on-call schedules and policies, bring a row
+  and no record.
+- **The types 29 and 30 are retired.** They are refused as unknown, and no other record gets the
+  numbers. No reader of them is kept, as nothing is deployed (ADR
+  [0042](0042-local-recovery.md)).
+
+### A fact's LSN is that of its first byte
+
+As for an entry of an `EVENTS` record. In a record at LSN 1000 the first fact is at 1029: 17 bytes
+of header, 12 of AT and COUNT.
+
+- **The record's LSN for every fact.** Two facts would share an identity, and a removal could not
+  say which definition it ends.
+- **The record's LSN and an index.** A second number that everything citing a fact has to carry.
+- **The first byte (chosen).** Unique and ascending, with nothing added. Cost: a reader that looks
+  up a cited LSN needs the record that it lies in.
+
+The distance to a cited fact counts back from the citing fact, not from its record. It is never 0
+and never reaches past LSN 0, so a fact that causes itself has no encoding.
+
+### A definition cites the one it replaces
+
+| Fact | The name is | Signature | Code | Roles |
+|---|---|---|---|---|
+| `CheckDefined` | `UNDEFINED` | `reported` | 0 | none |
+| `CheckDefined` | `DEFINED` | `replacing` | 1 | `replaced`: the `CheckDefined` in force |
+| `CheckRemoved` | `DEFINED` | `reported` | 0 | `defined`: the `CheckDefined` it ends |
+
+The options were one signature whose role may be missing, or two signatures. Decided: two. ADR
+0067 fixes the roles by the signature, so a role left out by mistake is a refusal, not another
+meaning.
+
+| When | What is checked of a cited LSN | If not |
+|---|---|---|
+| the record is written, and decoded | it is earlier than the fact and not below 0, one for each role of a known signature | `ValueError`, nothing written; `WALCorrupted` |
+| the log is read | a `CheckDefined` of that name begins there; for a removal, of that version too | `WALCorrupted`, naming the identity and the LSN |
+| the log is read, the LSN is below the first segment read | nothing: accepted, and `verify` prints a line | |
+| the fact is applied | it is the definition in force; a first definition cites none | `IllegalFact`; a start and `verify` say `WALCorrupted` |
+
+Example: `hot` is defined at 500 with threshold 60 and at 900 with 65. A definition with 70 that
+cites 500 is refused by the start, though a definition of `hot` does begin there: whoever decided
+it had not seen 65.
+
+The definition in force is held without what it cited. A snapshot and the audit store a definition
+in the form it had before, which has no place for it, and what is in force must not depend on
+whether it was replayed or restored. Cost: beyond retention the log no longer says what a
+definition replaced.
+
+## Consequences
+
+- A definition alone in its record takes 5 bytes more than before (12 and 4 in place of 11), and
+  8 more when it replaces another. A removal takes 5 more. In a bundle each fact after the first
+  saves the 17 bytes of a header, the 12 of AT and COUNT, and a sync.
+- A start still writes each fact as a bundle of one, so its counts of writes and syncs (ADR 0086)
+  stand.
+- The audit and the snapshot keep their formats. An older data directory whose log holds a type 29
+  or 30 is refused by that type, untouched.
+- `append` takes no context any more: only a fact in a bundle cites others.
+- A fact may cite an earlier one of its own record, as far as the log's reader is concerned.

@@ -2,9 +2,7 @@ from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from typing import override
 
 from gregoreo.facts.domain import (
-    CheckDefined,
     CheckQuarantined,
-    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -16,6 +14,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.bundle import ReportedEvent
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.ingest.application.ports import EventLog, Segment
 
@@ -50,11 +49,15 @@ class MemoryEventLog(EventLog[int]):
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
-            CheckDefined,
-            CheckRemoved,
         )
-    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
-        return [Recorded(self._next(), event, context=context)]
+    ](self, event: E) -> list[Recorded[E]]:
+        return [Recorded(self._next(), event)]
+
+    @override
+    def append_bundle(
+        self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int
+    ) -> list[Recorded[ReportedEvent]]:
+        return [Recorded(self._next(), event, context=cited) for event, cited in facts]
 
     @override
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:

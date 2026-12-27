@@ -128,7 +128,7 @@ _TRANSITION = struct.Struct("<BBBQ")
 _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
 # SERIES_DROPPED_OPERATOR: AT, NOTE, COUNT u32, then COUNT labels.
-# CHECK_REMOVED: AT, CHECK, VERSION. Not the WAL's payload, as a definition's is: the
+# CHECK_REMOVED: AT, CHECK, VERSION. Not what the WAL holds of it: the
 # closing of a version by the next one's definition has this entry too and cites nothing. Nor
 # has a CheckRemoved its cause here: the definitions before it are entries of their own.
 _AT = struct.Struct("<q")
@@ -138,8 +138,9 @@ _TTL = struct.Struct("<qIQQ")
 # SCRAPING_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). SCRAPERS_CONFIG_APPLIED: the WAL's payload.
 # SERIES_PHASE_CHANGED: phase_entry_codec.py.
-# CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED, CHECK_DEFINED: the WAL's
-# payloads, as the facts' own records hold them (event_log.py, check_fact_codec.py).
+# CHECK_DEFINED: the stored definition, as in a snapshot (check_fact_codec.py).
+# CHECK_QUARANTINED, DELIVERY_FAILED, DELIVERY_RESTORED: the WAL's payloads, as the
+# facts' own records hold them (event_log.py).
 # Why the WAL's payload and not an audit-only layout: each fact already names everything by labels
 # and strings, never IDs, so it reads on its own; a second format would be a
 # second codec to fuzz and to keep in step. Options were an audit layout

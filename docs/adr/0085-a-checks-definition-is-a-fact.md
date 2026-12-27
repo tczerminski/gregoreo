@@ -2,7 +2,9 @@
 
 - Status: Accepted; amended 2026-12-26 by
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages;
-  amended 2026-12-26: a definition is in force from its own LSN, with no list beside it
+  amended 2026-12-26: a definition is in force from its own LSN, with no list beside it;
+  amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a
+  bundle's, and a definition that replaces another cites it
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -168,6 +170,10 @@ options for a stricter rule were:
 
 ### The fact and its record
 
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): type 29 is
+> retired. A definition is written in a `BUNDLE` record (31). The payload below is still its form
+> in the audit and in a snapshot.
+
 `CheckDefined(check, version, definition, at)`. `at` is `ingest`'s wall clock when it wrote the
 fact. It is evidence only: nothing is decided from it.
 
@@ -187,6 +193,9 @@ definition, so there is no second copy that could disagree. The payload of the c
 156 bytes, its record 173.
 
 ### What caused it
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a definition that
+> replaces another has a second signature, `replacing`, and cites the one it replaces.
 
 A fact kind declares the signatures its cause may have (ADR 0067). `CheckDefined` has one:
 

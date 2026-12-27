@@ -161,10 +161,16 @@ class Signature:
 
 
 # The signatures of the two facts, declared here once. The transition table takes them
-# whole, the log's check of a cited LSN the role and the kind it requires, and the record's
-# codec the role's name and how many roles there are. What the codec writes itself, the
-# tag's code (as a drop reason's) and one distance per role, follows this by hand.
+# whole, the log's check of a cited LSN the kind their roles require, and the record's
+# codec each role's name and how many roles there are. What the codec writes itself, the
+# tag's code (as a drop reason's), follows this by hand.
+#
+# A definition that takes the place of another has a signature of its own (docs/adr/0087).
+# Options were one signature with a role that may be missing (ADR 0067 fixes the roles by the
+# signature, so that none can be left out without a word) or this.
 CHECK_DEFINED_SIGNATURE = Signature("reported")
+REPLACED = Role("replaced", CheckDefined)
+CHECK_DEFINED_REPLACING = Signature("replacing", (REPLACED,))
 DEFINED = Role("defined", CheckDefined)
 CHECK_REMOVED_SIGNATURE = Signature("reported", (DEFINED,))
 

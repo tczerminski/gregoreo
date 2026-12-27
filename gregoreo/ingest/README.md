@@ -74,13 +74,16 @@ stateDiagram-v2
 ```
 
 A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
-`define` writes nothing for them. A `CheckRemoved` cites the LSN of the definition it ends.
+`define` writes nothing for them. It cites the LSN of the definition it replaces (signature
+`replacing`), one from `UNDEFINED` cites nothing (`reported`), and a `CheckRemoved` cites the
+LSN of the definition it ends. A fact that cites anything else is refused (ADR
+[0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
 A name past the 100,000th is refused by `define` alone, so a log written under a higher
 limit is still read.
 
 At a start the store asks it what the config changes (`changes`), after the replay and before the
 first write, so a config with too many checks is refused with the log as it was. Then it writes
-each fact as a record of its own, with its own audit entry: the removals by name, then the
+each fact as a bundle of one, with an audit entry of its own: the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
 the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
 fire. A start with the checks that are in force writes nothing.

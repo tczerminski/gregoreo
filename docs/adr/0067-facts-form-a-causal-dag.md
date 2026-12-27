@@ -6,7 +6,8 @@
   "reported" is the one word for what comes through it; amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md): the delivery facts carry no cause yet;
   amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
-  the first fact with a role, and no `ConfigApplied`
+  the first fact with a role, and no `ConfigApplied`; amended 2026-12-27 by
+  [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a fact with two signatures
 - Date: 2026-12-18
 - Amends: [0045](0045-query-process-and-explain.md) (the answers' `"role"`
   field becomes `"relation"`, its values `"about"` and `"during"`; a
@@ -445,3 +446,10 @@ holds for the two facts in its place. The value `config` of `Cause` is `check_de
 of an announcement, once it is an entry, is the `CheckDefined`, and that of a closing the
 `CheckDefined` or the `CheckRemoved`. Neither is an entry yet: they stay derived at the LSN of that
 fact, so a role that requires a decision would find a definition or a removal there.
+
+## Amended 2026-12-27: a second signature of one fact
+
+`CheckDefined` is the first kind with two signatures: `reported`, with no role, for a name that has
+no definition, and `replacing`, with the role `replaced`, the `CheckDefined` in force (ADR
+[0087](0087-a-bundle-of-reported-facts-is-one-record.md)). Its distance, as a removal's, counts back
+from the fact's own first byte.

@@ -6,9 +6,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 
 from gregoreo.facts.domain import (
-    CheckDefined,
     CheckQuarantined,
-    CheckRemoved,
     Delivered,
     Delivery,
     DeliveryFailed,
@@ -39,12 +37,7 @@ from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, Serie
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure import decision_codec
-from gregoreo.facts.infrastructure.check_fact_codec import (
-    decode_check_defined,
-    decode_check_removed_at,
-    encode_check_defined,
-    encode_check_removed_at,
-)
+from gregoreo.facts.infrastructure.bundle_codec import decode_bundle
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
@@ -107,7 +100,7 @@ class RecordType(IntEnum):
     # (facts/infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
     # The scrapers' config changed: label names and failover timeout, or none
-    # (docs/adr/0034). A record of its own, like CHECK_DEFINED, not an
+    # (docs/adr/0034). A record of its own, like RETENTION_FORCED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
     SCRAPERS_CONFIG_APPLIED = 17
     # Problems as facts: a check was quarantined, delivery started failing,
@@ -158,12 +151,11 @@ class RecordType(IntEnum):
     # own (we had a cursor file first): one durability mechanism, and delivery
     # in the same trace as the decisions it delivers.
     DELIVERED = 28
-    # A check was defined: its canonical definition, a record each
-    # (docs/adr/0085, check_fact_codec.py).
-    CHECK_DEFINED = 29
-    # A check was removed, and which definition that ended (docs/adr/0086,
-    # check_fact_codec.py).
-    CHECK_REMOVED = 30
+    # 29 and 30 were a check's definition and its removal, a record each, before
+    # facts reported together became one record. Never given to another record.
+    #
+    # The facts of a bundle, whole or not there (docs/adr/0087, bundle_codec.py).
+    BUNDLE = 31
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -229,7 +221,7 @@ _SCRAPING_LEADER_CHANGE = struct.Struct("<QB")
 # A scrapers' config, in SCRAPERS_CONFIG_APPLIED records and snapshots alike: ON u8, then
 # for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
 # for 0 (no scrapers' config) nothing. SCRAPERS_CONFIG_APPLIED payload: AT i64 (wall clock,
-# like CHECK_DEFINED's), then the config.
+# like BUNDLE's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 # An error (ErrorValue), in every problem fact: TYPE, then MESSAGE, strings
@@ -668,23 +660,11 @@ def pack_fact[
         DeliveryFailed,
         DeliveryRestored,
         SegmentCompacted,
-        CheckDefined,
-        CheckRemoved,
     )
-](event: E, lsn: int = 0, context: tuple[int, ...] = ()) -> list[tuple[int, bytes, E]]:
-    """A fact the store appends on its own, as (record type, payload, event) per record.
-
-    `context`: the LSNs of the facts it cites, a role each, and `lsn`: where its record
-    goes, which each of them is a distance back from. Only a CheckRemoved cites any; for
-    another fact a context is a ValueError, as its record could not say it."""
-    if isinstance(event, CheckRemoved):
-        return [(RecordType.CHECK_REMOVED, encode_check_removed_at(lsn, event, context), event)]
-    if context:
-        raise ValueError(f"a {type(event).__name__} cites no fact, so no context: {context}")
+](event: E) -> list[tuple[int, bytes, E]]:
+    """A fact the store appends on its own, as (record type, payload, event) per record."""
     if isinstance(event, SegmentCompacted):
         return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
-    if isinstance(event, CheckDefined):
-        return [(RecordType.CHECK_DEFINED, encode_check_defined(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
     if isinstance(event, DeliveryFailed):
@@ -983,10 +963,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_scrapers_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
             yield Recorded(lsn, decode_quarantine_at(lsn, payload))
-        case RecordType.CHECK_DEFINED:
-            yield Recorded(lsn, decode_check_defined(payload))
-        case RecordType.CHECK_REMOVED:
-            yield decode_check_removed_at(lsn, payload)
+        case RecordType.BUNDLE:
+            yield from decode_bundle(lsn, payload)
         case RecordType.DELIVERY_FAILED:
             yield Recorded(lsn, decode_delivery_failed(payload))
         case RecordType.DELIVERY_RESTORED:

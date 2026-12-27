@@ -1,7 +1,9 @@
 # 86. A check's removal is a fact that cites the definition it ends
 
 - Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and
-  `ConfigApplied` is gone
+  `ConfigApplied` is gone; amended 2026-12-27 by
+  [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, and a definition
+  cites the one it replaces
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
@@ -75,6 +77,11 @@ at a replay. Three rules of theirs are decisions:
   hands facts over in that order.
 
 ### The removal cites the definition
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): type 30 is
+> retired. A removal is written in a `BUNDLE` record (31), DEFINED counts back from the fact and not
+> from its record, and AT is the record's. A definition that replaces another cites it by the same
+> rules.
 
 `CheckRemoved(check, version, at)`. `at` is `ingest`'s wall clock, evidence only. Its one signature,
 declared once beside the fact (`CHECK_REMOVED_SIGNATURE`), where the codec, the log's reader and the
@@ -152,6 +159,9 @@ A definition that is both invalid and over the limit is refused as invalid. That
 sender can mend, and it stays when there is room again.
 
 ### What a start with many checks costs
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): in the log a first
+> definition and a removal each take 5 bytes more than below, a definition that replaces another 13.
 
 Counted on a disk medium, with definitions of 166 bytes, for 1, 100 and 1,000 checks. The counts
 stay in proportion. Fsyncs are those of files; a start syncs its directories 3 times more, or 6

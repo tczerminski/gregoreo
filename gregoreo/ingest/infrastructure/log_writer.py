@@ -17,9 +17,7 @@ from enum import Enum, auto
 from typing import ClassVar
 
 from gregoreo.facts.domain import (
-    CheckDefined,
     CheckQuarantined,
-    CheckRemoved,
     Delivered,
     DeliveryFailed,
     DeliveryRestored,
@@ -33,10 +31,12 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.bundle import ReportedEvent
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.bundle_codec import encode_bundle, fact_lsns
 from gregoreo.facts.infrastructure.catalog import check_entries_fit
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
@@ -346,10 +346,8 @@ class LogWriter:
             DeliveryFailed,
             DeliveryRestored,
             SegmentCompacted,
-            CheckDefined,
-            CheckRemoved,
         )
-    ](self, event: E, context: tuple[int, ...] = ()) -> list[Recorded[E]]:
+    ](self, event: E) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
 
         `pack_fact` splits and encodes everything first, so a fact that
@@ -358,8 +356,7 @@ class LogWriter:
         exactly (Compaction.commit_refusal), and a RetentionForced that doesn't name
         exactly the oldest closed segment in the manifest. Once written,
         either changes the manifest (advance): a recovery derives it from
-        the same facts the same way. `context`: the LSNs of the facts it cites;
-        each is written as a distance back from the record's own (`pack_fact`).
+        the same facts the same way.
         """
         self._ready()
         if isinstance(event, SegmentCompacted | RetentionForced):
@@ -376,7 +373,7 @@ class LogWriter:
             if refusal is not None:
                 raise ValueError(refusal)
         out = []
-        for rtype, payload, part in pack_fact(event, self._active.end, context):
+        for rtype, payload, part in pack_fact(event):
             lsn = self._write(rtype, payload)
             if isinstance(part, SegmentCompacted):
                 self._facts[part.start] = part
@@ -391,8 +388,22 @@ class LogWriter:
                 # between the records of a split drop then leaves each
                 # durable record cataloged or repairable, and nothing else.
                 self._catalog.add_drop(lsn, part.series_ids)
-            out.append(Recorded(lsn, part, context=context))
+            out.append(Recorded(lsn, part))
         return out
+
+    def append_bundle(
+        self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int
+    ) -> list[Recorded[ReportedEvent]]:
+        """Write these facts, each with the LSNs it cites, as one record: one write and one
+        sync, so a crash leaves all of them or none (docs/adr/0087). ValueError, before
+        anything is written, for what no record can say (`encode_bundle`)."""
+        self._ready()
+        lsn = self._active.end  # the distances count back from where the record will be
+        self._write(RecordType.BUNDLE, encode_bundle(lsn, at, facts))
+        return [
+            Recorded(own, event, context=cited)
+            for own, (event, cited) in zip(fact_lsns(lsn, facts), facts, strict=False)
+        ]
 
     def next_series_id(self) -> int:
         """No new series may get an ID below this (docs/adr/0030).

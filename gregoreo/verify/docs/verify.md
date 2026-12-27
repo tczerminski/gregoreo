@@ -12,8 +12,9 @@ So it accepts exactly what a full-read start accepts.
 - the series catalog against the segments;
 - every snapshot's scraping section, definitions in force and manifest against the
   replay up to it, but the oldest retained, which has nothing before it;
-- each removal of a check (`CheckRemoved`) against the definition it cites: one of that name
-  and version must begin at that LSN, if its segment is retained;
+- each removal of a check (`CheckRemoved`), and each definition that replaces another
+  (`CheckDefined`), against the definition it cites: one of that name, and for a removal of that
+  version, must begin at that LSN, if its segment is retained;
 - the audit not leading the log;
 - with `--config`, each check's section of the newest snapshot, restored
   as a start restores it. Older snapshots' sections are framed by the codec
@@ -32,12 +33,13 @@ catalog (ADR [0075](../../../docs/adr/0075-a-log-reader-and-a-log-writer.md),
 `VerifyReport`: the number of retained segments, the LSN range
 `[start, end)` where the valid records end (a torn tail, which the next
 start cuts, is accepted and not counted), whether the sections were
-restored, one line per removal whose definition is beyond retention
+restored, one line per fact whose cited definition is beyond retention
 (`beyond_retention`), and one per check the read-only replay quarantined. A check
 that does not reproduce its record (`DecisionMismatch`, ADR 0049) is a
 check's problem, not damage: it is reported, not refused.
 
 A line of `beyond_retention` is `<identity> removed at LSN <n>: its definition at LSN <m> is
+beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is
 beyond retention`, in the order of the log. It is no damage: retention deleted the segment, so
 nothing is left to hold the reference to. It is said because it was not checked (ADR
 [0067](../../../docs/adr/0067-facts-form-a-causal-dag.md)). The command prints these with and

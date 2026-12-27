@@ -2,7 +2,7 @@
 
 As a log is read: its series' lives (`Lineage`), the succession of its
 scraping leaders and its definitions in force (`Succession`), and the definitions
-its removals cite (`CitedDefinitions`), hold what it has said so far and refuse
+its facts cite (`CitedDefinitions`), hold what it has said so far and refuse
 the event, or the snapshot, that contradicts it; `check_leader_changes` asks each
 record alone for the sample behind a leader change. As it is read and as it is
 written: `manifest_refusal` says which fact may change the manifest, and `advance`
@@ -27,8 +27,8 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.facts.domain.bundle import ReportedEvent
 from gregoreo.facts.domain.checks.definition import DEFINED
-from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -241,15 +241,15 @@ def check_leader_changes(events: Sequence[Recorded[DomainEvent]]) -> None:
 
 
 class CitedDefinitions:
-    """Each CheckRemoved must cite the definition it ends: a fact of the kind its role
-    `defined` requires (`DEFINED`, a CheckDefined), of that name and version, by the LSN its
-    record starts at (docs/adr/0067, docs/adr/0086).
+    """A fact that ends a definition must cite it, by the LSN of that fact's first byte
+    (docs/adr/0067): a CheckRemoved one of its name and version (`defined`, docs/adr/0086), a
+    CheckDefined one of its name (`replaced`, docs/adr/0087). Both roles require a CheckDefined.
 
     Fed every event the replay reads, from the one at `start` on. A log we wrote never fails
     it. Whether the definition cited was still in force is not asked here: that is the
     aggregate's rule (`DefinedChecks.apply`, `ingest`), and this holds the reference alone.
 
-    Below `start` nothing was read, so a removal that cites a definition there is kept in
+    Below `start` nothing was read, so a fact that cites a definition there is kept in
     `unread` and not refused. For a reader of the whole log that is what retention deleted.
     For a start it is any older segment, which `verify` reads. Options were refusing it (a
     check that outlives its definition's segment could never be removed), or looking the LSN
@@ -262,22 +262,25 @@ class CitedDefinitions:
     def __init__(self, start: int) -> None:
         self._start = start
         self._defined: dict[int, tuple[str, str]] = {}
-        self.unread: list[Recorded[CheckRemoved]] = []
+        self.unread: list[Recorded[ReportedEvent]] = []
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
-        """Take the next event in; WALCorrupted for a removal that cites anything else."""
-        if isinstance(entry.event, DEFINED.kind):
-            self._defined[entry.lsn] = (entry.event.check, entry.event.version)
-        if not holds(entry, CheckRemoved):
+        """Take the next event in; WALCorrupted for a fact that cites anything else."""
+        event = entry.event
+        if not isinstance(event, CheckDefined | CheckRemoved):
             return
-        [cited] = entry.context
-        if cited < self._start:
-            self.unread.append(entry)
-        elif self._defined.get(cited) != (entry.event.check, entry.event.version):
-            raise WALCorrupted(
-                f"{entry.event.identity} removed at LSN {entry.lsn}, citing LSN {cited}, "
-                "where no definition of it begins"
-            )
+        removal = isinstance(event, CheckRemoved)
+        for cited in entry.context:  # a first definition cites nothing
+            check, version = self._defined.get(cited, (None, None))
+            if cited < self._start:
+                self.unread.append(Recorded(entry.lsn, event, context=entry.context))
+            elif check != event.check or (removal and version != event.version):
+                raise WALCorrupted(
+                    f"{event.identity} {'removed' if removal else 'defined'} at LSN {entry.lsn}, "
+                    f"citing LSN {cited}, where no definition it can end begins"
+                )
+        if isinstance(event, DEFINED.kind):
+            self._defined[entry.lsn] = (event.check, event.version)
 
 
 def manifest_refusal(

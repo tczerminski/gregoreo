@@ -1,8 +1,11 @@
 import copy
 from dataclasses import dataclass
 
+from gregoreo.facts.domain.bundle import ReportedEvent
 from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.checks.base import DecidingProjection
+from gregoreo.facts.domain.checks.definition import CheckRemoved
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.log_reader import LogReader
@@ -53,10 +56,11 @@ class VerifyReport:
     (DecisionMismatch, docs/adr/0049) is a check's problem, not damage, so
     it is reported, not refused.
 
-    `beyond_retention`: one line per removal whose definition's segment retention
-    deleted, in LSN order: `<identity> removed at LSN <n>: its definition at LSN
-    <m> is beyond retention`. No damage, but said: what the removal cites could
-    not be checked (docs/adr/0067).
+    `beyond_retention`: one line per fact that cites a definition whose segment
+    retention deleted, in LSN order: `<identity> removed at LSN <n>: its definition
+    at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the
+    definition it replaced at LSN <m> is beyond retention`. No damage, but said:
+    what the fact cites could not be checked (docs/adr/0067).
     """
 
     segments: int
@@ -76,7 +80,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's scraping
     section, definitions in force and manifest against the replay up
-    to it, each removal of a check against the definition it cites, the audit
+    to it, each fact that ends a definition against the one it cites, the audit
     not leading the log, and, with `config`, each check's section of the newest
     snapshot (the store restores them; an older snapshot's are framed by
     the codec and held by the chain hash). With None no check decodes its
@@ -137,6 +141,18 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         as well."""
         return {start: read_col for start, (_, read_col) in gone.items()}
 
+    def _beyond(fact: Recorded[ReportedEvent]) -> str:
+        """The line of a fact whose cited definition retention deleted."""
+        said, cited = (
+            ("removed", "its definition")
+            if isinstance(fact.event, CheckRemoved)
+            else ("defined", "the definition it replaced")
+        )
+        return (
+            f"{fact.event.identity} {said} at LSN {fact.lsn}: "
+            f"{cited} at LSN {fact.context[0]} is beyond retention"
+        )
+
     def _layout() -> Layout | object | None:
         """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
         if a file went while it read; None if it refuses the log.
@@ -189,11 +205,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
                 log.replayed_to(),
                 sections_restored=config is not None,
                 quarantined=quarantined,
-                beyond_retention=tuple(
-                    f"{removal.event.identity} removed at LSN {removal.lsn}: "
-                    f"its definition at LSN {removal.context[0]} is beyond retention"
-                    for removal in log.beyond_retention()
-                ),
+                beyond_retention=tuple(map(_beyond, log.beyond_retention())),
             )
             return report, log.gone()
         except MalformedState as error:

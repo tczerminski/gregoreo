@@ -158,8 +158,8 @@ _MANIFEST_ENTRY = struct.Struct("<QQ32sB32sBQQ")
 _SEG_FORM, _COL_FORM = 0, 1
 _NO_HASH = bytes(32)
 # DEFINITIONS, the last section: COUNT, then per definition in force, ascending by
-# check name: LSN u64 (of its record) | LENGTH u32, then the payload its CHECK_DEFINED
-# record holds, as a problem's fact is held. The name is read from the definition.
+# check name: LSN u64 (of the fact) | LENGTH u32, then the stored definition
+# (check_fact_codec.py). The name is read from the definition.
 _DEFINITION = struct.Struct("<QI")
 _ALERT_KIND, _CLOSING_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)

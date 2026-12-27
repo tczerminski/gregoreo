@@ -954,12 +954,7 @@ class TimeSeriesStore:
         # A check added with subscribe is in no fact, so nothing here closes what it
         # told receivers. It is a test tool; a check that must be closed is defined.
         for fact, context in changes:
-            # `append` takes one kind of fact at a time. A definition cites nothing.
-            [written] = (
-                writer.append(fact)
-                if isinstance(fact, CheckDefined)
-                else writer.append(fact, context)
-            )
+            [written] = writer.append_bundle([(fact, context)], fact.at)
             made = _change(written)
             if isinstance(fact, CheckDefined):
                 _write_missing([fact.identity])
