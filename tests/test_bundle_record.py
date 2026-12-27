@@ -403,16 +403,21 @@ the newest end, which a redefinition does not. The rest the replay refused, but 
 two is no better than the other: a record is one decision about each of its checks."""
 
 
+# The kind of entity and its name, and no version: the two facts may be of two.
+_NOT_ENCODED = "^a bundle can't be encoded: two facts about check up$"
+_TWICE_READ = r"bundle record with two facts about check up(?!\S)"
+
+
 @pytest.mark.parametrize("case", TWICE)
 def test_two_facts_about_one_check_are_not_written(case: str) -> None:
     m, at = _log()
     log = recovered(m)
     before = files(m)
     facts = TWICE[case](at.up)
-    with pytest.raises(ValueError, match=r"can't be encoded.*\bup\b") as raised:
+    with pytest.raises(ValueError, match=_NOT_ENCODED) as raised:
         encoded(*facts, lsn=at.end)
     assert not isinstance(raised.value, TooLargeForTheLog)
-    with pytest.raises(ValueError, match=r"can't be encoded.*\bup\b"):
+    with pytest.raises(ValueError, match=_NOT_ENCODED):
         log.append_bundle(facts, AT)
     assert files(m) == before
     # Refused, not broken: one of the two is written where they would have been.
@@ -430,17 +435,38 @@ def test_two_facts_about_one_check_in_a_record_are_damage(case: str) -> None:
         lambda: decoded(payload, at.end),
         lambda: list(decode_record(at.end, 31, payload)),
     ):
-        with pytest.raises(WALCorrupted, match=r"\bup\b"):
+        with pytest.raises(WALCorrupted, match=_TWICE_READ):
             read()
     assert append_record(m, segment_file(0), BUNDLE, payload) == at.end
-    refused_as_found(m, r"\bup\b")
-    refused_as_found(m, r"\bup\b", full_read=True)
-    verify_refuses(m, r"\bup\b")
+    refused_as_found(m, _TWICE_READ)
+    refused_as_found(m, _TWICE_READ, full_read=True)
+    verify_refuses(m, _TWICE_READ)
     before = files(m)
     for checks in ([], [Check("up", {"__name__": "up"}, 0.7)]):
-        with pytest.raises(WALCorrupted, match=r"\bup\b"):
+        with pytest.raises(WALCorrupted, match=_TWICE_READ):
             open_test_store(m, checks)
         assert files(m) == before
+
+
+def test_of_two_flaws_the_encoder_names_what_is_wrong_with_the_fact_alone() -> None:
+    # A caller answers TooLargeForTheLog with a smaller bundle, so it comes before all else.
+    up = (removed(), (500,))
+    with pytest.raises(TooLargeForTheLog, match="fact 6 of a bundle"):
+        encoded(up, up, *_many(4, 16_384))
+    # A second fact about `up` that cites what it can't: what it cites is said, not its name.
+    with pytest.raises(ValueError, match=r"^up@.* can't be encoded at LSN .* citing \(1000,\)$"):
+        encoded(up, (defined(UP_07), (LSN,)))
+    with pytest.raises(ValueError, match=rf"in a record of {AT}: written at {AT + 1}, citing"):
+        encoded(up, (removed(at=AT + 1), (500,)))
+
+
+def test_of_two_damages_the_decoder_names_the_first() -> None:
+    twice = [removal_of(300), removal_of(300)]
+    for payload in (payload_of(*twice, removal_of(0, check="hot")), payload_of(*twice) + b"\0"):
+        with pytest.raises(WALCorrupted, match=_TWICE_READ):
+            decoded(payload)
+    with pytest.raises(WALCorrupted, match="has a distance of 0"):
+        decoded(payload_of(removal_of(0, check="hot"), *twice))
 
 
 def test_facts_about_checks_of_other_names_share_a_record() -> None:
