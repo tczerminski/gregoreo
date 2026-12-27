@@ -14,11 +14,12 @@ import pytest
 from gregoreo.facts.domain.bundle import BUNDLE_FACTS, ReportedFact
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.ingest.domain import entities
-from tests.check_facts import AT, HOT_60, NEW, UP
+from tests.check_facts import AT, HOT_60, HOT_70, NEW, UP
 from tests.reported_kinds import (
     END,
     ENDED_ELSEWHERE,
     KINDS,
+    OF_OTHER_SEMANTICS,
     Kind,
     Shard,
     define,
@@ -262,6 +263,18 @@ def test_a_fact_s_own_fault_is_named_before_that_it_is_the_second(kind: Kind) ->
     assert refused(shard.judge(nothing, nothing)) == twice
     assert refused(shard.judge(define(HOT_60), nothing)) == [(2, INVALID_CONTENT, 0)]
     assert refused(shard.judge(nothing, define(HOT_60))) == [
+        (1, INVALID_CONTENT, 0),
+        (2, ENTITY_TWICE, 0),
+    ]
+
+
+def test_content_that_is_refused_is_about_the_entity_it_names_if_it_names_one() -> None:
+    """Of semantics not implemented a definition has a name all the same. Of those that are,
+    one that is not valid names nothing, however well its name can be seen."""
+    shard, sound = Shard(defined(HOT_60, 500)), define(HOT_70, 500)
+    unnamed = define(HOT_70.replace(b'"type":"threshold"', b'"type":"another"'), 500)
+    assert refused(shard.judge(unnamed, sound)) == [(1, INVALID_CONTENT, 0)]
+    assert refused(shard.judge(define(OF_OTHER_SEMANTICS, 500), sound)) == [
         (1, INVALID_CONTENT, 0),
         (2, ENTITY_TWICE, 0),
     ]

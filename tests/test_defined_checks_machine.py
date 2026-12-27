@@ -15,7 +15,7 @@ its cause).
 
 import hashlib
 from collections import Counter
-from typing import ClassVar
+from typing import ClassVar, override
 
 import pytest
 from hypothesis import event, settings
@@ -37,11 +37,11 @@ from tests.check_facts import AT
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
-from tests.reported_kinds import Shard, Verdict, define, remove
+from tests.reported_kinds import Shard, Verdict, define, holds_bytes, remove
 
 UNDEFINED, DEFINED = DefinedChecks.State.UNDEFINED, DefinedChecks.State.DEFINED
 NAMES = ("cpu_high", "up", "up@e1b2d5cd41b197ca")  # a name may look like an identity
-THRESHOLDS = (b"0.5", b"1.5", b"2.5", b"3.5")
+THRESHOLDS = (b"0.5", b"1.5", b"22.5", b"333.5")  # of three sizes
 DEFINITIONS = {
     name: [up_with(name=b'"%s"' % name.encode(), threshold=t) for t in THRESHOLDS] for name in NAMES
 }
@@ -266,8 +266,21 @@ class DefinedChecksMachine(RuleBasedStateMachine):
     def restore(self) -> None:
         self._reach("restored with checks defined" if self.model else "restored with none")
         fresh = DefinedChecks()
+        fresh.apply(Recorded(1, CheckDefined.of(up_with(name=b'"of before"'), AT)))
         fresh.restore(self.checks.snapshot())
+        self._counts_its_bytes()
         self.checks = fresh
+
+    @override
+    def teardown(self) -> None:
+        self._counts_its_bytes()
+
+    def _counts_its_bytes(self) -> None:
+        """They are those of a fresh sum. A wrong count stays wrong until a restore, and one
+        from a restore until the next, so it is asked before each and at the end, not at every
+        step."""
+        size = {VERSIONS[n][i]: len(d) for n in NAMES for i, d in enumerate(DEFINITIONS[n])}
+        assert holds_bytes(self.checks, sum(size[version] for version, _ in self.model.values()))
 
     @invariant()
     def equals_the_model(self) -> None:

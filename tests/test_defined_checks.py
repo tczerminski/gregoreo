@@ -24,7 +24,7 @@ from gregoreo.facts.domain.bundle import ReportedFact
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, InvalidDefinition
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
-from gregoreo.ingest.domain import entities
+from gregoreo.ingest.domain import defined_checks, entities
 from gregoreo.ingest.domain.defined_checks import MAX_CHECKS, DefinedChecks, TooManyChecks
 from gregoreo.ingest.domain.entities import IllegalFact
 from tests.check_facts import (
@@ -36,6 +36,7 @@ from tests.check_facts import (
     ESCAPED,
     ESCAPED_IDENTITY,
     HOT_60,
+    NEW,
     OTHER_SEMANTICS,
     OTHER_SEMANTICS_IDENTITY,
     UP,
@@ -56,7 +57,7 @@ OTHER_CPU = up_with(name=b'"cpu_high"')
 END = 1_000_000  # of the log: past every fact here
 INVALID_CONTENT, NO_ROOM = RefusalCode.INVALID_CONTENT, RefusalCode.NO_ROOM
 
-type Fact = Recorded[CheckDefined] | Recorded[CheckRemoved]
+type Fact = Recorded[CheckDefined | CheckRemoved]
 
 
 def defined(definition: bytes, lsn: int, *cited: int) -> Recorded[CheckDefined]:
@@ -102,7 +103,7 @@ def news(checks: DefinedChecks, fact: ReportedFact, at: int = AT) -> Fact | None
     if not verdict.written:
         return None
     [(_, event, cited)] = verdict.written
-    return Recorded(END, event, context=cited)  # type: ignore[return-value]
+    return Recorded(END, event, context=cited)
 
 
 def refused(checks: DefinedChecks, kind: type[ValueError], act: Callable[[], object]) -> None:
@@ -393,6 +394,20 @@ def test_a_config_s_changes_cite_what_each_ends() -> None:
         (CheckRemoved("cpu_high", CPU_90_VERSION, AT), (600,)),
         (CheckDefined.of(UP_07, AT), (500,)),
     ]
+    # By name, whatever the order they are wanted in.
+    wanted = {"up": UP, "new": NEW, "hot": HOT_60, "cpu_high": CPU_90}
+    assert checks.changes(wanted, AT) == [
+        (CheckDefined.of(HOT_60, AT), ()),
+        (CheckDefined.of(NEW, AT), ()),
+    ]
+
+
+def test_a_config_is_not_asked_for_the_room_of_its_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """That limit is of what a client reports, and the count of checks is of both."""
+    monkeypatch.setattr(defined_checks, "MAX_DEFINITIONS_BYTES", len(UP))
+    checks = after(defined(UP, 100))
+    assert refusals(judged(checks, define(CPU_90))) == [(1, NO_ROOM, 0)]
+    assert checks.changes({"up": UP, "cpu_high": CPU_90}, AT) == [(CheckDefined.of(CPU_90, AT), ())]
 
 
 def test_a_fact_refused_leaves_the_next_one_as_it_would_have_been() -> None:
@@ -575,6 +590,12 @@ def test_a_history_past_the_limit_is_applied_and_restored(full: DefinedChecks) -
     again = restored(full.snapshot())
     assert len(again.snapshot()) == 100_002
     assert again.in_force("cpu_high") == defined(CPU_90, 200_001)
+    # A start with the checks it has, or with one of them changed, is not refused for them.
+    wanted = {name: held.event.definition for name, held in again.snapshot().items()}
+    assert again.changes(wanted, AT) == []
+    assert again.changes(wanted | {"cpu_high": CPU_80}, AT) == [
+        (CheckDefined.of(CPU_80, AT), (200_001,))
+    ]
     # Over it a name that is defined may still be redefined, and one removal is not enough.
     assert news(again, define(CPU_80, 200_001)) == defined(CPU_80, END, 200_001)
     # A longer one too: there is room for its bytes, and that is another limit.

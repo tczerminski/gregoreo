@@ -11,6 +11,8 @@ and after, so each case of each test also says that judging changes nothing.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+import pytest
+
 from gregoreo.facts.domain.bundle import (
     Bundle,
     BundleFact,
@@ -20,7 +22,7 @@ from gregoreo.facts.domain.bundle import (
 )
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain import entities
+from gregoreo.ingest.domain import defined_checks, entities
 from gregoreo.ingest.domain.defined_checks import DefinedChecks
 from gregoreo.ingest.domain.entities import Entities
 from tests.check_facts import (
@@ -33,14 +35,14 @@ from tests.check_facts import (
     NEW,
     NEW_IDENTITY,
 )
-from tests.drawn_definitions import up_of_size
+from tests.drawn_definitions import up_of_size, up_with
 
 DEFINED, REMOVED = BundleFactKind.CHECK_DEFINED, BundleFactKind.CHECK_REMOVED
 LOG_ID = bytes(range(16))
 END = 2000
 """The end of the log in these tests: past every fact that they apply."""
 
-type Entry = Recorded[CheckDefined] | Recorded[CheckRemoved]
+type Entry = Recorded[BundleFact]
 type Verdict = entities.Judged | tuple[BundleRefusal, ...]
 
 
@@ -102,9 +104,23 @@ def refused(verdict: Verdict) -> list[tuple[int, int, int]]:
     return [(refusal.place, refusal.code, refusal.lsn) for refusal in verdict]
 
 
+def holds_bytes(checks: DefinedChecks, total: int) -> bool:
+    """Whether `checks` takes its definitions for `total` bytes together. Two limits tell:
+    with just the room for one more it is accepted, and with a byte less it is refused."""
+    more = up_with(name=b'"one more"')
+    accepted = []
+    with pytest.MonkeyPatch.context() as patched:
+        for limit in (total + len(more), total + len(more) - 1):
+            patched.setattr(defined_checks, "MAX_DEFINITIONS_BYTES", limit)
+            verdict = Shard(checks=checks).judge(define(more))
+            accepted.append(isinstance(verdict, entities.Judged))
+    return accepted == [True, False]
+
+
 BEFORE = defined(HOT_60, 500)
 REPLACED = defined(HOT_70, 1200, 500)
 ENDED = removed(HOT_60_IDENTITY, 1200, 500)
+OF_OTHER_SEMANTICS = HOT_65.replace(b'"semantics":1', b'"semantics":2')
 
 
 @dataclass(frozen=True)
@@ -143,8 +159,21 @@ KINDS: Mapping[str, Kind] = {
         event=CheckDefined("hot", HOT_65_IDENTITY.removeprefix("hot@"), HOT_65, AT),
         same=defined(HOT_65, 900, 500),
         another=HOT_70,
-        no_entity=(b"{", b"", b"\xff", b"{}", HOT_65 + b" "),
-        not_valid=HOT_65.replace(b'"semantics":1', b'"semantics":2'),
+        # A name can be seen in most of them. Of the semantics implemented a definition has one
+        # only if all of it is valid, of any other if its spelling, limits and name are.
+        no_entity=(
+            b"{",
+            b"",
+            b"\xff",
+            b"{}",
+            HOT_65 + b" ",
+            HOT_65.replace(b'"type":"threshold"', b'"type":"another"'),
+            HOT_65.replace(b'"semantics":1', b'"semantics":0'),
+            OF_OTHER_SEMANTICS + b" ",
+            b'{"a":' + b"[" * 32 + b"]" * 32 + b',"name":"hot","semantics":2}',
+            b'{"name":"","semantics":2}',
+        ),
+        not_valid=OF_OTHER_SEMANTICS,
         greatest=(16_384, up_of_size(16_384)),
     ),
     "a removal of a check": Kind(

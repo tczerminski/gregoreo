@@ -9,15 +9,20 @@ over random histories are in tests/test_two_clients_machine.py.
 """
 
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain.bundle import BundleFact, ReportedFact
+from gregoreo.facts.domain.bundle import BUNDLE_FACTS, Bundle, BundleFact, ReportedFact
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.ingest.domain import defined_checks, entities
+from gregoreo.ingest.domain.defined_checks import DefinedChecks
+from gregoreo.ingest.domain.entities import Entities
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.check_facts import (
     AT,
@@ -40,10 +45,13 @@ from tests.reported_kinds import (
     END,
     ENDED_ELSEWHERE,
     LOG_ID,
+    REMOVED,
+    Entry,
     Shard,
     Verdict,
     define,
     defined,
+    holds_bytes,
     refused,
     remove,
     removed,
@@ -78,6 +86,9 @@ def test_a_repeat_of_a_redefinition_undoes_nobody_s_change() -> None:
 
     changed = Shard(defined(HOT_60, 500), defined(HOT_65, 900, 500), defined(HOT_70, 1200, 900))
     assert refused(changed.judge(sent, read_up_to=500)) == [(1, ANOTHER_IN_FORCE, 1200)]
+    # Changed and changed back, what it asks for is so again, by somebody else's fact.
+    changed.apply(defined(HOT_65, 1300, 1200))
+    assert changed.judge(sent, read_up_to=500) == entities.Judged((), {1: 1300})
     # Somebody took the first one back: its bytes are those the client knew, its LSN is not.
     back = Shard(defined(HOT_60, 500), defined(HOT_65, 900, 500), defined(HOT_60, 1200, 900))
     assert refused(back.judge(sent, read_up_to=500)) == [(1, ANOTHER_IN_FORCE, 1200)]
@@ -156,8 +167,10 @@ def test_a_fact_accepted_once_never_matches_one_written_later() -> None:
         (2, INVALID_CONTENT, 0),
     ]
     assert shard.judge(define(HOT_65, 2000), end=2000) == entities.Judged((), {1: 900})
+    # So its client was never told that it is accepted, and has no reason to repeat it now,
+    # when nothing could tell it from a change of the 70 by somebody who has seen it.
     shard.apply(defined(HOT_70, 2500, 900))
-    assert refused(shard.judge(sent, end=2499)) == [(1, ANOTHER_IN_FORCE, 2500)]
+    assert shard.judge(sent, end=3000) == entities.Judged(((1, fact(HOT_65), (2500,)),), {})
 
 
 def test_a_removal_of_the_empty_name_is_answered_as_any() -> None:
@@ -251,7 +264,7 @@ def test_names_that_differ_by_a_byte_are_two_entities() -> None:
 
 
 # Facts about four entities of `_shard`, some for each verdict that a fact alone may get.
-_SHARD = (
+_SHARD: tuple[Entry, ...] = (
     defined(HOT_60, 500),
     defined(CPU_90, 600),
     defined(UP, 650),
@@ -398,6 +411,41 @@ def test_over_the_limit_of_bytes_a_bundle_may_not_leave_more(nearly_full: Shard)
     assert refused(nearly_full.judge(define(UP), grows, shorter)) == [(1, NO_ROOM, 0)]
 
 
+def test_the_bytes_in_force_are_counted_through_every_change() -> None:
+    """The count is kept and not summed anew, so each change has to move it. Random
+    histories are in tests/test_defined_checks_machine.py."""
+    checks = Shard().checks
+    assert holds_bytes(checks, 0)
+    shard = Shard(defined(UP, 100), defined(big("a", 300), 200), checks=checks)
+    assert holds_bytes(checks, 145 + 300)
+    shard.apply(defined(big("a", 400), 300, 200))
+    assert holds_bytes(checks, 145 + 400)
+    shard.apply(defined(big("a", 200), 400, 300))
+    assert holds_bytes(checks, 145 + 200)
+    shard.apply(removed(UP_IDENTITY, 500, 100))
+    assert holds_bytes(checks, 200)
+
+    another = Shard(defined(big("b", 1_000), 100)).checks
+    another.restore(checks.snapshot())
+    assert holds_bytes(another, 200)
+    another.restore({})
+    assert holds_bytes(another, 0)
+
+
+def test_of_two_limits_passed_the_earlier_place_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both are asked, whichever comes first in the code. The text says which it is."""
+    shard = Shard(defined(UP, 100), defined(HOT_60, 200))
+    # No room for a name, and for just the bytes of `NEW`.
+    monkeypatch.setattr(defined_checks, "MAX_CHECKS", 2)
+    monkeypatch.setattr(defined_checks, "MAX_DEFINITIONS_BYTES", len(UP + HOT_60 + NEW))
+    new, longer = define(NEW), define(big("hot", len(HOT_60 + NEW) + 1), 200)
+    for bundle, limit in (((longer, new), "bytes"), ((new, longer), "checks")):
+        verdict = shard.judge(*bundle)
+        assert refused(verdict) == [(1, NO_ROOM, 0)]
+        assert not isinstance(verdict, entities.Judged)
+        assert limit in verdict[0].text
+
+
 def test_a_replay_asks_no_limit_of_bytes(nearly_full: Shard) -> None:
     """A log written under a higher limit must still be read. The limit of the count is
     asked for in the same way (tests/test_defined_checks.py)."""
@@ -420,6 +468,60 @@ def test_room_is_asked_only_of_a_bundle_that_nothing_else_refuses(nearly_full: S
     wrong = define(big("big_1", 200), 99)
     assert refused(nearly_full.judge(define(UP), wrong)) == [(2, ANOTHER_IN_FORCE, 100)]
     assert refused(nearly_full.judge(define(UP), define(b"{"))) == [(2, INVALID_CONTENT, 0)]
+
+
+# --- two kinds of entity --------------------------------------------------------------------------
+
+
+class Notes:
+    """The lifecycle of a second kind of entity, called by its content. None is ever in force."""
+
+    def __init__(self, room: int) -> None:
+        self._room = room
+
+    def entity(self, fact: ReportedFact) -> str:
+        return fact.content.decode()
+
+    def in_force(self, entity: str) -> None:
+        del entity
+
+    def says(self, entity: str, fact: ReportedFact) -> bool:
+        raise AssertionError(f"{fact} is asked for, and {entity} is not in force")
+
+    def event(self, fact: ReportedFact, at: int) -> tuple[BundleFact, tuple[int, ...]]:
+        return CheckRemoved(self.entity(fact), "a note", at), ()
+
+    def room(self, facts: Sequence[BundleFact]) -> tuple[int, str] | None:
+        assert {event.version for event in facts} <= {"a note"}, "asked of another kind's"
+        return (self._room, "no room for a note") if len(facts) > self._room else None
+
+    def apply(self, entry: Recorded[BundleFact]) -> None:
+        raise AssertionError(f"nothing is applied here: {entry}")
+
+
+def test_each_kind_of_entity_has_names_and_room_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks are the only kind there is, so the removal's row stands in for a kind that is
+    first reported. The rule reads the table and names no kind."""
+    row = replace(BUNDLE_FACTS[REMOVED], entity="note", ends=False)
+    monkeypatch.setattr(entities, "BUNDLE_FACTS", {**BUNDLE_FACTS, REMOVED: row})
+    monkeypatch.setattr(defined_checks, "MAX_CHECKS", 1)
+    shard = Entities({"check": DefinedChecks(), "note": Notes(room=1)})
+
+    def _judge(*facts: ReportedFact) -> Verdict:
+        return shard.judge(Bundle(LOG_ID, END, facts), LOG_ID, END, AT)
+
+    note, other, up, new = remove("up", 0), remove("other", 0), define(UP), define(NEW)
+    # One name, and two entities.
+    for bundle in ((note, up), (up, note)):
+        verdict = _judge(*bundle)
+        assert isinstance(verdict, entities.Judged)
+        assert [place for place, _, _ in verdict.written] == [1, 2]
+    assert refused(_judge(note, up, note)) == [(3, ENTITY_TWICE, 0)]
+    # Each kind says where its own room ends, and the places rise.
+    assert refused(_judge(note, up, other)) == [(3, NO_ROOM, 0)]
+    assert refused(_judge(up, note, new)) == [(3, NO_ROOM, 0)]
+    for four in ((up, note, new, other), (note, up, other, new)):
+        assert refused(_judge(*four)) == [(3, NO_ROOM, 0), (4, NO_ROOM, 0)]
 
 
 # --- what the record has no room for ----------------------------------------------------------------

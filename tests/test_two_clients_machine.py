@@ -4,9 +4,9 @@
 Each client reads the log up to some fact, which may be an old one, and decides from what it
 read. A bundle is judged and its answer comes, or is lost, or the bundle itself is on its way
 still. Any bundle that was ever sent may arrive again, unchanged, at any later step. After a
-refusal because of another's change (15) or an end (19) a client reads again, and reports
-again by itself only if it read nothing new about the entities of its bundle, three times at
-most. Else a person decides, from what is in force.
+refusal because of another's change (15) or an end (19) that it had not read, a client reads
+again, and reports again by itself only if it read nothing new about the entities of its
+bundle, three times at most. Else a person decides, from what is in force.
 
 The model is the list of the facts written. It is asked for the same verdict. And what the
 rule is for is asserted of the list alone, with no word of the rule: whoever wrote a fact
@@ -157,6 +157,7 @@ REACHED = {
     "a report again by itself, accepted",
     "left to a person",
     "left to a person after three tries",
+    "left to a person: the log has lost history",
     "of semantics no longer implemented, no news",
     "restored",
 }
@@ -242,6 +243,14 @@ class TwoClientsMachine(RuleBasedStateMachine):
         read_up_to = data.draw(st.sampled_from([self._read(data), self.end, self.end + 1]))
         self._send(Sent(client, Bundle(log_id, read_up_to, facts)), "the answer lost")
 
+    @rule(data=st.data(), client=_CLIENTS, name=st.sampled_from(NAMES))
+    def report_what_was_read_in_a_longer_log(
+        self, data: st.DataObject, client: int, name: str
+    ) -> None:
+        """This one was put back from a copy: the same id, and less than the client had read."""
+        fact = define(data.draw(st.sampled_from(CONTENTS[name])))
+        self._send(Sent(client, Bundle(LOG_ID, self.end + 1, (fact,))), "answered")
+
     @precondition(lambda self: self.sent)
     @rule(data=st.data(), fate=_ARRIVED)
     def repeat(self, data: st.DataObject, fate: str) -> None:
@@ -302,9 +311,16 @@ class TwoClientsMachine(RuleBasedStateMachine):
             assert refused(verdict) == refusals
             for place, code, lsn in refusals:
                 self._refusal(sent, place, code, lsn)
+            # What a client can tell from the answer: it had read past the end of this log, which
+            # has lost history. Then nothing it read holds, and it does not go on by itself.
+            lost = any(code == 19 and lsn <= bundle.read_up_to for _, code, lsn in refusals)
+            assert lost == (bundle.log_id == LOG_ID and bundle.read_up_to > self.end)
             by_others = {15, 19} >= {code for _, code, _ in refusals}
-            if by_others and bundle.read_up_to <= self.end and fate == "answered":
-                self.refused.append(sent)
+            if by_others and fate == "answered":
+                if lost:
+                    self._reach("left to a person: the log has lost history")
+                else:
+                    self.refused.append(sent)
             return
 
         assert isinstance(verdict, entities.Judged)
@@ -369,7 +385,7 @@ class TwoClientsMachine(RuleBasedStateMachine):
                 assert fact == CheckRemoved(fact.check, old.version, AT)
                 content = None
                 self._reach("written: a removal")
-            self.shard.apply(Recorded(lsn, fact, context=cited))  # type: ignore[arg-type]
+            self.shard.apply(Recorded(lsn, fact, context=cited))
             self.wrote[lsn] = sent.client
             # After the assertions: two facts of a bundle are about two entities.
             self.model.facts.append(Written(lsn, fact.check, content, cited))
