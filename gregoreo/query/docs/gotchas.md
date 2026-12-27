@@ -725,8 +725,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### An episode a definition opened has no chart
 
 - **You might expect:** every alert's page to chart the series that fired.
-- **What happens:** an alert announced firing by a definition (a new check
-  meeting a series already over its threshold) names no sample: its
+- **What happens:** an alert announced firing by a definition names no sample (no store
+  announces one any more, ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): its
   `inputs` are empty, and its page has facts and no chart.
 - **Why:** the chart shows the series the facts name, never one guessed
   from labels. No fact names a series here.

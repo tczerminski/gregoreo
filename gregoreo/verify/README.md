@@ -27,8 +27,8 @@ and after a sound one a line for each finding that is no damage ([verify.md](doc
 "What it reports").
 
 The checks' definitions it compares are in the log (ADR
-[0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). `--config` is only for
-restoring the checks' saved state in the newest snapshot.
+[0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). So are the checks
+it restores the saved state of, and it takes no config.
 
 ## Ports and adapters
 
@@ -45,7 +45,7 @@ The table: [`verify`](../../docs/features.md#verify-the-full-check-a-start-skips
 ## Running and testing
 
 ```sh
-uv run python -m gregoreo verify --data data [--config config]
+uv run python -m gregoreo verify --data data
 ```
 
 Its tests (`tests/test_verify.py`) run in the gates (AGENTS.md, "Gates"):

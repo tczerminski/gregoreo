@@ -69,36 +69,34 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `_RENAMED_KEYS` and `parse_debounce` in
   [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
-### A check warms up from the hot tail only, not from all retained data
+### A check knows nothing older than its definition
 
-- **You might expect:** a check added at runtime, or one restarted without
-  saved memory, replays everything the log still holds.
-- **What happens:** it replays only the samples from the start of the newest
-  closed segment onward (the "hot tail"), on subscribe and on restart alike.
-  Older samples are still stored and readable; they just don't reach checks.
-  Series definitions and drops below the hot tail come from the catalog,
-  scraping leaders from the hot tail's snapshot, and both then from the hot tail
-  itself. A check restored from a snapshot keeps its saved memory.
-- **Consequence:** a check with a long window (say a `debounce` longer than a
-  segment's span) may start without the history that would let it fire at
-  once. It fires once enough new samples arrive.
-- **Why:** checks work on fresh data, and compacted history (`.col`) never has
-  to be decoded for alerting.
-- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"), which narrows ADR
-  [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md); [0042](../../../docs/adr/0042-local-recovery.md)
-  (a start reads only the hot tail).
+- **You might expect:** a check defined while a series is over its threshold to fire at once, and one
+  with a debounce to count the samples that are in the log already.
+- **What happens:** it is given only samples written after its definition. With no debounce it fires at
+  the series' next sample. With `debounce = "10m"` it fires after ten more minutes of data, though the
+  series may have been over the threshold for an hour. A series that gets no more samples opens
+  nothing.
+- **Consequence:** a threshold changed under an open alert closes that alert at the definition. The new
+  version opens its own at the next sample, or after its debounce: a second page.
+- **Why:** reading the hot tail back stops `ingest` for up to 17.7 s, and what it holds depends on
+  how much the other series wrote.
+- **Where:** `Lives` in `gregoreo/ingest/application/lives.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  `tests/test_a_check_judges_from_its_definition.py`.
 
-### A plain projection warms up from the hot tail too
+### A plain projection warms up from the hot tail only
 
 - **You might expect:** a projection that isn't a check (one you `subscribe`
   in a test or an embedding) sees every retained event when it starts.
-- **What happens:** like a check, it gets the hot tail: the catalog's
+- **What happens:** it gets the hot tail: the catalog's
   definitions and drops below it, then every event from the newest closed
   segment on. The same on `subscribe` and after a restart.
 - **What to do:** a projection that needs the whole retained log reads it
   through `read_series`.
 - **Why:** a restart replays only the hot tail, and live must not see more
-  than a restart would. Production subscribes only checks.
+  than a restart would. Production subscribes nothing; a check is refused
+  (`ValueError`), as only a definition begins one.
 - **Watch out (tests):** a full-read store (its log read by a
   `LogReader(full_read=True)`) replays the whole log into a plain projection,
   so it is no oracle for how one warms up.
@@ -110,7 +108,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** re-adding a check with the same identity resumes where
   it left off.
 - **What happens:** removing it closes the identity (`CheckClosing`). Added back,
-  it starts fresh and warms up from the hot tail, even if the newest snapshot
+  it starts fresh, with nothing seen, even if the newest snapshot
   still holds the memory of the old one.
 - **Why:** that memory would reach back across a period when the check didn't
   exist.
@@ -122,12 +120,13 @@ root [gotchas](../../../docs/gotchas.md).
 
 ### Where the hot tail starts depends on where segments rolled
 
-- **You might expect:** two stores fed the same samples warm a check up from the
-  same samples.
+- **You might expect:** two stores fed the same samples warm a plain projection up
+  from the same samples.
 - **What happens:** the hot tail is defined by position (the newest closed
   segment), not by time. Facts take space in the log too: a store that
   compacted wrote `SegmentCompacted` facts, so its segments can roll at other
-  samples, and its checks warm up from a slightly different first sample.
+  samples, and a plain projection warms up from a slightly different first
+  sample. A check is not concerned: it begins at its definition, wherever that is.
 - **Why:** a position rule needs no clock and is the same on subscribe and on
   restart. A time rule would need a definition of "now".
 - **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail").
@@ -246,52 +245,54 @@ root [gotchas](../../../docs/gotchas.md).
   `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
   fact. If only `apply` hit it, replay reproduces the record and nothing
   is written.
-- **A new check that raised as it warmed up** has its quarantine written right after its
+- **A new check that raised as it was given its series** has its quarantine written right after its
   definition. If the power is cut between the two and the error does not come back, the next start
-  finds the check well: it runs, its firing alerts are announced, and nothing says that it raised.
+  finds the check well: it runs, and nothing says that it raised.
 - **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md),
   `tests/test_quarantine_as_a_check_comes.py`.
 
-### A check coming back is held to the record only from its definition on
+### An alert decided at the sample where a replay differs is owed by nobody
 
-- **You might expect:** every applied identity's replayed decisions are
-  compared with the recorded ones.
-- **What happens:** an identity that a fact ended (its removal, or another
-  definition of its name) and a later definition brought back warms up over
-  the hot tail and may decide where the record holds nothing of it. Its
-  decisions are compared only past the last fact that ended it. A check warming up, held until its
-  snapshot, before the hot tail or quarantined is not compared at all.
-- **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
+- **You might expect:** a recorded alert to be owed until it is delivered, whatever becomes of its
+  check.
+- **What happens:** a check that decides otherwise on replay than its record at a sample is quarantined
+  at that sample (`DecisionMismatch`). The alert recorded there stays in the log and in the audit, but
+  neither `ingest` nor a reader of the audit owes it. If it had not gone out yet, it never will.
+- **Why:** a quarantine supersedes what its check decided from the failed LSN on, that LSN included
+  ([owed.md](owed.md), "A quarantine"). The problem itself is a fact, seen at `/status`.
+- **Where:** `Owed.quarantined` in `gregoreo/facts/domain/owed.py`,
+  `tests/test_owed_in_the_audit.py`.
 
 ### The replay comparison sees the active segment only, and a quarantine has no re-arm
 
 - **You might expect:** a start, or `gregoreo verify`'s full read, to hold
   the whole retained log's decisions to what the checks decide again.
-- **What happens:** only the decisions from the newest snapshot on are
-  compared. A check with a snapshot section sits out until it; any other
-  check is not applied before it. A changed `evaluate` that differs only
+- **What happens:** a check in force at the newest snapshot takes its
+  section there, so its decisions are compared from that snapshot on. One
+  whose life ended before is compared over the hot tail, but a mismatch in it
+  writes nothing: it is no problem of today. A changed `evaluate` that differs only
   on samples behind the newest snapshot is never seen, and after the next
   roll nothing can see it. A check that was quarantined stays so when the
   fixed release starts: there is no re-arm. The way back is to remove it
   from the config and restart, then add it back and restart. Its alerts
-  are closed by `CheckClosing`, it warms up over the hot tail as a new
-  check, and its firing alerts are announced again.
+  are closed by `CheckClosing`, and it begins as a new check, with nothing
+  seen.
 - **Why:** a start trusts the snapshot and replays the hot tail (ADR
   0042); the comparison runs where replay runs. The release test is the
   suite's own: every fixture log replayed, none quarantined.
-- **Where:** `DecisionLedger` and `compared` in
+- **Where:** `DecisionLedger` in
   `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A release that bumps `EVALUATION_SEMANTICS` announces every firing alert again
+### A release that bumps `EVALUATION_SEMANTICS` closes every alert, and each opens again at its series' next sample
 
 - **You might expect:** a release that changes no config to leave every
   check's identity as it was.
 - **What happens:** `"semantics"` is part of every check's
   definition, so a bump gives every check a new identity. The start
   writes a `CheckDefined` for each: it ends the old one (its alerts closed by
-  `CheckClosing`) and begins the new, which warms up over the hot tail, and
-  its firing alerts are announced again. Nothing is quarantined.
+  `CheckClosing`) and begins the new, which knows nothing older. An alert
+  opens again at the next sample of its series, or after its debounce. Nothing is quarantined.
 - **Why:** the other way, every check would meet its own recorded
   decisions, decided by the old code, and be quarantined for a
   `DecisionMismatch`: the whole fleet at once, with no re-arm.

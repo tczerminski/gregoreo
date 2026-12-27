@@ -45,7 +45,7 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`, at a start: that is where the checks come from. A start writes
+config from `--config`, at a start: it says which checks should be in force. A start writes
 the removal of each check that the config no longer has, then the definition of each one
 that is not in force (below), so no reader of the log needs the config to know what runs and
 by what rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). At `--socket` it makes
@@ -123,8 +123,9 @@ first write, so a config with too many checks is refused with the log as it was.
 asked of a config. Then it writes
 the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
-the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
-fire. A start with the checks that are in force writes nothing.
+the version it ends is closed (`CheckClosing`), and the one it begins judges the samples after it
+(ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+The checks themselves are built from the definitions in the log (`Lives`), never from the config. A start with the checks that are in force writes nothing.
 
 For each record, before the next: one write and one sync of the log; the quarantines of its checks
 that raised as they came; and one audit of all that, in several records if it is over 65,535 bytes.

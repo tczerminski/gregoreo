@@ -16,10 +16,9 @@ So it accepts exactly what a full-read start accepts.
   (`CheckDefined`), against the definition it cites: one of that name, and for a removal of that
   version, must begin at that LSN, if its segment is retained;
 - the audit not leading the log;
-- with `--config`, each check's section of the newest snapshot, restored
-  as a start restores it. Older snapshots' sections are framed by the codec
-  and held by the chain hash. Without `--config` the newest's are framed
-  only too, and the report says so (`sections_restored`).
+- the section of each check in force in the newest snapshot, restored as a
+  start restores it by the check that the log defines. The sections of the snapshots
+  between the oldest and the newest are framed by the codec and held by the chain hash.
 
 Known limit: a catalog that lost its last entries, those of a segment older
 than the hot tail, passes. The full read finds the definitions in the segments
@@ -32,8 +31,7 @@ catalog (ADR [0075](../../../docs/adr/0075-a-log-reader-and-a-log-writer.md),
 
 `VerifyReport`: the number of retained segments, the LSN range
 `[start, end)` where the valid records end (a torn tail, which the next
-start cuts, is accepted and not counted), whether the sections were
-restored, one line per fact whose cited definition is beyond retention
+start cuts, is accepted and not counted), one line per fact whose cited definition is beyond retention
 (`beyond_retention`), and one per check the read-only replay quarantined. A check
 that does not reproduce its record (`DecisionMismatch`, ADR 0049) is a
 check's problem, not damage: it is reported, not refused.
@@ -42,8 +40,8 @@ A line of `beyond_retention` is `<identity> removed at LSN <n>: its definition a
 beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is
 beyond retention`, in the order of the log. It is no damage: retention deleted the segment, so
 nothing is left to hold the reference to. It is said because it was not checked (ADR
-[0067](../../../docs/adr/0067-facts-form-a-causal-dag.md)). The command prints these with and
-without `--config`, after its first line and before the quarantined checks.
+[0067](../../../docs/adr/0067-facts-form-a-causal-dag.md)). The command prints these
+after its first line and before the quarantined checks.
 
 There is no log to verify (`LogNotCreated`, exit 2) when the medium holds
 none of the log's files, or a log caught mid-creation. A medium that holds

@@ -301,17 +301,14 @@ recorded. A gotcha that spans packages stays in the root
 ### A quarantine too large for a record stops every start until its check leaves the config
 
 - **You might expect:** a start that fails to leave the log as it was, or the next one to pass.
-- **What happens:** a check is new in the config, and it raises on a sample of the hot tail as it
-  warms up. The start writes its definition, then its quarantine. The quarantine holds the labels
-  of that sample's series, the check's identity and the error, and labels that just fit a record
-  of 64 KiB leave no room for the other two. The start fails with `quarantine exceeds a record`.
-  The definition stays in the log, with the others of its record; what was to follow that record is
-  not written. Each later start replays it, meets the same sample, writes
-  nothing more and fails in the same way.
+- **What happens:** a check raises on a sample in the replay that it had passed live. The start is to
+  write its quarantine, which holds the labels of that sample's series, the check's identity and the
+  error. Labels that just fit a record of 64 KiB leave no room for the other two, and the start fails
+  with `quarantine exceeds a record`. Each later start meets the same sample, writes nothing and
+  fails in the same way.
 - **What to do:** take the check out of the config. The next start writes its removal and runs.
-- **Why:** a quarantine names a check, so its definition is written first, in the record
-  before. Taking the definition back would take a removal of a check that nobody removed. A series
-  with labels of nearly 64 KiB is rare enough for the shard to stop and say so.
+- **Why:** without its fact the check would be out and nobody told. A series with labels of nearly
+  64 KiB is rare enough for the shard to stop and say so.
 - **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
   `tests/test_too_many_checks.py`.
 
@@ -339,17 +336,6 @@ recorded. A gotcha that spans packages stays in the root
   [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
 - **Where:** `DefinedChecks` in `gregoreo/ingest/domain/defined_checks.py`,
   `tests/test_definitions_recorded.py`.
-
-### A check added with `subscribe` is never closed
-
-- **You might expect:** a start whose config lacks the check to close what it told receivers.
-- **What happens:** no fact defines a subscribed check, so none can end it. The next start writes
-  nothing about it, and an alert that it told stays open at the receivers. If the config has the
-  check by then, its definition announces what is so, a resolve included. A quarantine of it is
-  obeyed then too.
-- **Why:** `subscribe` is a test tool; production checks come from the config. Closing it would need
-  a fact about a check that the log says never ran.
-- **Where:** `TimeSeriesStore.subscribe` in `gregoreo/ingest/application/store.py`.
 
 ### A delivery that is owed can be refused, and stays owed
 
@@ -381,16 +367,30 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `report_delivered` and `report_delivery_failed` in `gregoreo/ingest/application/store.py`,
   ADR [0038](../../../docs/adr/0038-problems-are-facts.md).
 
-### Decisions made during warm-up are not sent one by one
+### A check that cannot run is a problem, not a silence
 
-- **What happens:** a check warming up replays the hot tail to rebuild its
-  state, and the transitions that replay decides are discarded, not
-  delivered. A check added through config then announces where it ended up:
-  each series it ends FIRING is sent once as OK -> FIRING at its
-  `CheckDefined`. A check added with `subscribe` (tests, embedding) announces
-  nothing; only its decisions on new samples go out.
-- **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
-  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md).
+- **You might expect:** a definition in the log that this release does not know to stop the start, or
+  to be left out.
+- **What happens:** the check is quarantined at its definition (`InvalidDefinition`), and the others
+  run. The start writes one `CheckQuarantined`, later starts write none, and `/status` is not healthy
+  until the check is removed or defined anew.
+- **Why:** such bytes come from another release, which could run them, so the log is not damaged. A
+  definition in the config is judged before anything is written, and is refused there.
+- **Where:** `_begin` in `gregoreo/ingest/application/store.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  `tests/test_checks_from_the_log.py`.
+
+### A snapshot without the section of a check in force refuses the log
+
+- **You might expect:** such a check to begin anew at that snapshot.
+- **What happens:** the start is refused as for any damage, naming the check and the snapshot, unless the
+  snapshot's own problems hold the quarantine that says that the check was out. Nothing is written.
+- **Why:** the store writes a section for every check that runs. Begun anew, a check that held an alert
+  open would close it without a word.
+- **Watch out (tests):** a snapshot written by hand needs a section for each definition it holds in
+  force. For a check that follows no series it is four zero bytes.
+- **Where:** `_resume` in `gregoreo/ingest/application/store.py`,
+  `tests/test_a_snapshot_that_forgot_a_check.py`.
 
 ## Replay
 

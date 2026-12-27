@@ -62,8 +62,7 @@ roll:
 An optional disk limit (`max_disk_bytes`) deletes earlier. Every deletion,
 by the TTL or the limit, is a `RetentionForced` fact in the log (and the
 audit) before its file goes. Retention never changes a decision of a check
-that runs throughout; a check that starts (new, or warming up) sees only
-the retained window (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
+that runs, and a new one sees nothing older than its definition (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
 
 Series can be dropped, by an operator (`store.drop_series(matcher, note)`)
 or by retention once they are quiet past the TTL; an alert a dropped series
@@ -90,7 +89,7 @@ does the CPU work; it appends the `.col` in slices between frames, then
 commits it with a `SegmentCompacted` fact (synced and audited) and deletes
 the `.seg`. A crash at any point leaves one form recovery accepts. The
 newest closed segment and the active one, the hot tail, stay plain WAL:
-checks warm up from the hot tail only. A failed build is a WARNING and a
+a start replays only the hot tail. A failed build is a WARNING and a
 retry, never an outage.
 
 Reads over a time range, whatever form each segment is in:
@@ -296,7 +295,7 @@ scrapers' config is a fact in the WAL and in the audit log. Label names: ADR
 ### Projections
 
 Materialized views fed every event right after it is durable, rebuilt from
-the log on startup, and warmed up from history when added at runtime. A
+the log on startup. A
 projection with `observes(labels)` (every check has one) is routed: when a
 series is defined the store asks it once, and from then on hands it that
 series' samples only if it said yes. A sample costs the checks that track
@@ -358,10 +357,9 @@ firing series stops.
 labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
 
-**Unique check names.** Decisions identify a check by name, so a second
-check with a name already taken (including by a quarantined check) is
-refused, both at construction and in `subscribe()`. So is a quarantined
-projection that is subscribed again.
+**Unique check names.** Decisions identify a check by name, so a config with
+two checks of one name is refused, with nothing written. `subscribe()` takes
+no check, only plain projections, and refuses one that is quarantined.
 
 ### Notifications, at least once
 
@@ -391,8 +389,9 @@ A reported failure leaves the notification owed and is a fact
 `store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
-delivered nothing yet, so everything in it is owed. A check warming up from
-history sends nothing about the past.
+delivered nothing yet, so everything in it is owed. A check that is defined
+sends nothing about the past: it judges the samples after its definition (ADR
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
 
 ### Quarantine
 
@@ -621,23 +620,22 @@ A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
 `.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
 force, which it reads from the log, included), each removal or redefinition of a check
-against the definition it cites, and with `--config`
+against the definition it cites, and
 each check's saved state in the newest snapshot (older snapshots' are
-framed by the codec and covered by the chain hash; without `--config` the
-newest's are only framed too, and the output says so), and changes
+framed by the codec and covered by the chain hash), and changes
 nothing: no lock, no sync, no file created or deleted. Run it beside
 `ingest`, after a disk incident or a restore, or on a timer:
 
 ```sh
-uv run python -m gregoreo verify --data data [--config config]
+uv run python -m gregoreo verify --data data
 ```
 
 | Code | Meaning |
 |---|---|
-| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; then one line per removal or redefinition of a check whose cited definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is beyond retention`; and with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
+| 0 | `verified N segments, LSN [START, END)` on stdout; then one line per removal or redefinition of a check whose cited definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is beyond retention`; and one per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
 | 65 | any mismatch: one line on stderr naming the segment and the check. A data directory that kept its catalog but lost every segment is 65 too, as for `ingest` |
 | 75 | `EX_TEMPFAIL`: a busy `ingest` moved the log under every pass. Nothing was found damaged; run it again later |
-| 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation); a bad `--config` |
+| 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation) |
 | 70 | any other disk error |
 | 1 | anything else, with a traceback |
 

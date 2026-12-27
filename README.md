@@ -182,8 +182,8 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
 uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-`ingest` writes the log and runs the checks. It reads them from `config` at its start and
-writes each one's definition to the log. It listens on the Unix socket `run/port` only.
+`ingest` writes the log and runs the checks. At its start it writes the definition of each check in
+`config` to the log, and runs what the log defines, each check from its definition on. It listens on the Unix socket `run/port` only.
 `gateway` takes the HTTP of the senders and prints
 `gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the
 threshold and ask for the status:

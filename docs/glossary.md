@@ -61,8 +61,8 @@ See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md
 group with `independent_by`. It is `firing` while at least one series of
 its group fires, `ok` otherwise (its *alert state*). Not a series' state:
 a series can be `pending`, an alert never is. `Alert` holds one group's
-alert: its state and a series of the group that shows it, what a new
-identity announces (`DecidingProjection.alerts()`).
+alert: its state and a series of the group that shows it, as the check
+itself answers (`DecidingProjection.alerts()`).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
@@ -409,9 +409,10 @@ earlier fact makes somebody define a check. One that takes the place of another 
 `replacing` and cites it, in the *role* `replaced`. Written in a *bundle*,
 audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
-*change of a check* it made. It closes the alerts of the version before, if there was one, and
-announces those of its own that fire, with the cause `Cause.CHECK_DEFINED` (`check_defined`;
-`defined check` on the pages). Not the same as in force: see *definition in force*. `ingest`
+*change of a check* it made. It begins the *life* of a check, and closes the alerts of the version
+before, if there was one; it decides nothing else. (`Cause.CHECK_DEFINED`, stored as `check_defined`
+and `defined check` on the pages, is the cause of an alert that a definition announced: no store
+makes one any more.) Not the same as in force: see *definition in force*. `ingest`
 writes one at a start for each configured check whose definition is not in force.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 `ingest/domain/defined_checks.py`,
@@ -774,8 +775,7 @@ as an entry of that sample's EVENTS record, after the sample, so the two
 are durable together or not at all. It holds `BACK`, the series, the
 moved phases or alert states (explicit codes), the window for a phase
 change, the check's name and version, and the group for an alert change.
-A drop's closings and a definition's announcements are not entries (until
-checks are submitted as facts, ADR 0067).
+A drop's closings are not entries.
 → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
@@ -943,7 +943,8 @@ alert. At most one fact is *in force* for an entity. Not the `subject` of an ope
 the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop`, `defined` or `removed`), addressed by (check,
 `group_key`, opening LSN). A definition of another version while it is open
-continues it, if the new version announces firing at that definition's LSN.
+continues it, if the new version announces firing at that definition's LSN; no store does any more, so
+it closes it.
 `group_key` is the first 16 hex digits of the sha256 of the group's labels. It
 carries its `opening`, the firing that opened it, from the moment it is made.
 → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -1147,8 +1148,8 @@ samples plus one per series.
 → [ADR 0042](adr/0042-local-recovery.md)
 
 **Hot tail.** The active segment and the newest closed one, always plain
-`.seg` (`hot_tail_start()` is the newest closed segment's start). Checks
-and plain projections warm up from it, a local start reads only it, and
+`.seg` (`hot_tail_start()` is the newest closed segment's start). Plain
+projections warm up from it, a local start reads only it, and
 memory holds only its samples (plus each series' newest). Defined by
 position (which segments), not by time.
 → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"; [ADR 0042](adr/0042-local-recovery.md)
@@ -1290,6 +1291,14 @@ the start completes the deletion (`TimeSeriesStore.__init__`'s
 `_delete_up_to`), unread. Anything else
 on the medium that the manifest doesn't list is corruption.
 → [ADR 0042](adr/0042-local-recovery.md), "Every deletion is a fact"
+
+**Life (of a check) (`Lives`).** The time from a `CheckDefined` to the fact that ends that definition:
+a `CheckRemoved`, or the `CheckDefined` of another version. A check judges the samples written in its life
+and no other. The same bytes defined again are a second life of the same *identity*, which knows
+nothing of the first. Not the life of a check's *name*, which `query` folds (`CheckLives`): that goes
+on through the versions of the name, until a removal.
+→ [`ingest/application/lives.py`](../gregoreo/ingest/application/lives.py),
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Lineage (`Lineage`).** The rule of a series' life, held as the log is
 read: defined once, under an ID never handed out before, then its samples,
@@ -2321,7 +2330,7 @@ sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.m
 
 **Snapshot section.** One check identity's part of a snapshot: the bytes of
 its state, from its type's codec. A check with a section is restored from
-it; one without warms up from the hot tail.
+it. One in force without a section, and with no quarantine that says why, is damage.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [`snapshot.py`](../gregoreo/facts/domain/snapshot.py)
 
@@ -2555,17 +2564,15 @@ series in use was dropped. The sender sends the whole request again, which write
 twice. Not *refused*, and not *blamed*. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
-a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
+a local start skips: `python -m gregoreo verify --data DIR`
 reads every retained segment as a full read, read-only, beside `ingest`.
 Its code is the read-only tool `gregoreo/verify/`.
-`verify_log(medium, config)` returns `VerifyReport(segments, start, end,
-sections_restored)` or raises `WALCorrupted` naming the segment and the
+`verify_log(medium)` returns `VerifyReport(segments, start, end, …)` or raises `WALCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`LogReader.gone`) is
 accepted when the manifest, read again, says a fact deleted or retired
 it, without reading again; a pass the log moved under in another way is
-read again (at most 3), and `LogKeptMoving` after that. Without
-`--config` the check sections are checked at the codec level only
-(`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 75 (the
+read again (at most 3), and `LogKeptMoving` after that. The checks'
+*snapshot sections* are restored too, by the definitions in the log. Exits 0, 65 (a mismatch), 75 (the
 log kept changing under it: run it again), 2 (bad arguments, an
 unreadable segment, no log), 70 (another disk error), 1 (a bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
@@ -2575,13 +2582,10 @@ snapshots, the catalog, the audit, `.col` files) is derived from it or is
 it in another form. Today the segments in `wal/`.
 → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md)
 
-**Warm-up.** A check that starts without a snapshot section (a new
-identity, a subscribe, a restart with no section for it) replays the hot
-tail's samples to build its state. Decisions made during warm-up are
-discarded, not delivered; the check's definition then announces where it
-ended, and a check only subscribed announces nothing.
-→ [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
-[ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
+**Warm-up.** What a *plain projection* is given as it comes to a store: the events of the *hot
+tail*. Of plain projections only. A check has none: it judges from its definition on (see *life*).
+→ [ADR 0042](adr/0042-local-recovery.md),
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per

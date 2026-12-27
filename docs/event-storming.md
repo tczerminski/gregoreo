@@ -34,8 +34,7 @@ further back (an escalation's `awaited_since`); a reported fact
 trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
-a definition's announcements and a drop's closings become entries, and so
-citable, with checks submitted as facts, and the delivery, escalation and
+a drop's closings are no entries, and the delivery, escalation and
 on-call facts carry their causes from the start.
 
 The big picture, every process on one page, is in the [README](../README.md#architecture).
@@ -112,7 +111,7 @@ or not at all, with no second sync. Once the record is durable, `apply`
 decides the same again and changes the check, and the `DecisionLedger`
 holds the two to each other; replay does the same with what the log
 recorded. Only decisions a sample causes are recorded: a drop's closings
-and a definition's announcements stay derived at their own record's LSN. A
+stay derived at the drop's LSN. A
 decision whose check `apply` quarantined at an earlier sample of the batch,
 or at that sample itself, is inert: kept in the WAL, and nothing else. A
 check that decides other than its record, live or on replay, is
@@ -273,10 +272,8 @@ flowchart LR
   removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
   defined -->|another version ran| gone
   gone --> closing[CheckClosing]:::notification
-  defined --> came{{"identity begun → announce where its warm-up on the hot tail ended: the alerts that fire"}}:::policy
-  came --> announce[AlertTransition, cause = check_defined]:::notification
+  defined --> came{{"a life begins → build the check from the definition; it judges the samples from here on"}}:::policy
   closing --> owed[Owed: decided, neither delivered nor superseded]:::aggregate
-  announce --> owed
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -355,7 +352,7 @@ flowchart LR
 
 After a roll, the oldest closed segment that is still a `.seg` (never the
 newest closed one: with the active segment it is the hot tail, which
-checks warm up from) is rewritten as a `.col`. A child process builds it;
+a start replays) is rewritten as a `.col`. A child process builds it;
 only `ingest`'s one thread changes the medium. The `Compactor`, a state
 machine, takes one `step()` between two frames, and at least twice a
 second without any (ADR 0072). The order on the medium is the invariant: the
@@ -516,12 +513,11 @@ flowchart LR
   settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
   scrapersconfig --> removed[CheckRemoved, for each name in force that the config does not have]:::event
   removed --> defined[CheckDefined, for each configured check whose definition is not in force]:::event
-  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined after the record with its definition, before the next record; one audit of the record and its quarantines"}}:::policy
+  defined --> raised{{"it cannot run, or raised as it was given its series → append its CheckQuarantined after the record with its definition, before the next record; one audit of the record and its quarantines"}}:::policy
   raised --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
-  unconfigured{{"a fact for an identity not configured → no-op; the fact of this start that ends the identity closes it"}}:::policy --> replay
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
