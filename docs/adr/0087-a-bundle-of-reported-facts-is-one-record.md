@@ -52,7 +52,7 @@ The payload:
 | 2 | `CheckRemoved` | CHECK `str`, VERSION `str` |
 
 - **One type for all such facts, not one for each kind.** A bundle may mix them. The kinds are
-  rows of one table (`FACT_ROWS`), so the next ones, on-call schedules and policies, bring a row
+  rows of one table (`REPORTED_KINDS`), so the next ones, on-call schedules and policies, bring a row
   and no record.
 - **The types 29 and 30 are retired.** They are refused as unknown, and no other record gets the
   numbers. No reader of them is kept, as nothing is deployed (ADR
@@ -69,8 +69,14 @@ of header, 12 of AT and COUNT.
 - **The first byte (chosen).** Unique and ascending, with nothing added. Cost: a reader that looks
   up a cited LSN needs the record that it lies in.
 
-The distance to a cited fact counts back from the citing fact, not from its record. It is never 0
-and never reaches past LSN 0, so a fact that causes itself has no encoding.
+The distance to a cited fact counts back from the citing fact, not from its record. It reaches back
+before the record, and never past LSN 0.
+
+So no fact cites another of its own bundle, as ADR 0067 asks of every reported fact (Decision 7,
+the entry alone). A client learns a fact's LSN only from the answer to its bundle, so it cannot
+cite one of the same bundle: such a citation is damage or a mistake. The other option was to
+accept an earlier fact of the record. The rule can be loosened later and every log written still
+reads; one that accepts could not be tightened.
 
 ### A definition cites the one it replaces
 
@@ -86,7 +92,7 @@ meaning.
 
 | When | What is checked of a cited LSN | If not |
 |---|---|---|
-| the record is written, and decoded | it is earlier than the fact and not below 0, one for each role of a known signature | `ValueError`, nothing written; `WALCorrupted` |
+| the record is written, and decoded | it is before the record and not below 0, one for each role of a known signature | `ValueError`, nothing written; `WALCorrupted` |
 | the log is read | a `CheckDefined` of that name begins there; for a removal, of that version too | `WALCorrupted`, naming the identity and the LSN |
 | the log is read, the LSN is below the first segment read | nothing: accepted, and `verify` prints a line | |
 | the fact is applied | it is the definition in force; a first definition cites none | `IllegalFact`; a start and `verify` say `WALCorrupted` |
@@ -107,7 +113,10 @@ definition replaced.
   saves the 17 bytes of a header, the 12 of AT and COUNT, and a sync.
 - A start still writes each fact as a bundle of one, so its counts of writes and syncs (ADR 0086)
   stand.
-- The audit and the snapshot keep their formats. An older data directory whose log holds a type 29
-  or 30 is refused by that type, untouched.
+- The audit and the snapshot keep their formats. So neither refuses a data directory whose
+  log has records 29 or 30. Each is refused as unknown where it is read: by a start in the hot
+  tail, and in an older segment, which a start does not read, by `verify`. A start that meets
+  none goes on and writes.
 - `append` takes no context any more: only a fact in a bundle cites others.
-- A fact may cite an earlier one of its own record, as far as the log's reader is concerned.
+- Two decisions of which one ends the other, such as a definition and its removal, take two
+  bundles.

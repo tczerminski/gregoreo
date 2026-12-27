@@ -16,16 +16,18 @@ limit of size, but each reader of the log must then know what an unfinished bund
 a bundle is at most a record, MAX_PAYLOAD_SIZE bytes.
 
 A fact's LSN is that of its first byte, as an entry's in an EVENTS record. A distance counts
-back from it to the LSN cited, and is never 0: a fact that causes itself, or is caused by what
-comes after it, has no bytes (docs/adr/0067). No count of the distances is stored, the
-signature says it.
+back from it to the LSN cited, which lies before this record: whoever reports a fact learns its
+LSN from the answer to its bundle, so a fact that cites one of the same bundle is damage or a
+mistake (docs/adr/0067). Options were this, or to accept an earlier fact of the record. This may
+be loosened later and every log written still reads; the other could not be tightened. No count
+of the distances is stored, the signature says it.
 """
 
 import struct
 from collections.abc import Iterator, Mapping, Sequence
 from itertools import accumulate
 
-from gregoreo.facts.domain.bundle import FACT_ROWS, FactKind, ReportedEvent
+from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedEvent
 from gregoreo.facts.domain.checks.definition import (
     CHECK_DEFINED_REPLACING,
     CHECK_DEFINED_SIGNATURE,
@@ -60,8 +62,8 @@ def encode_bundle(
     """The payload of the record at `lsn` with these facts, each with the LSNs it cites.
 
     ValueError for what no record can say: no fact, a fact of another time than `at` (the
-    record has one), LSNs that are no signature's roles, or one that is not an earlier LSN of
-    the log. TooLargeForTheLog, naming the first fact that does not fit."""
+    record has one), LSNs that are no signature's roles, or one that is not an LSN of the log
+    before `lsn`. TooLargeForTheLog, naming the first fact that does not fit."""
 
     def _fact(own: int, event: ReportedEvent, cited: tuple[int, ...]) -> bytes:
         if isinstance(event, CheckDefined):
@@ -76,7 +78,7 @@ def encode_bundle(
             (c for (k, c), s in _SIGNATURES.items() if k is kind and len(s.roles) == len(cited)),
             None,
         )
-        if code is None or event.at != at or any(not 0 <= one < own for one in cited):
+        if code is None or event.at != at or any(not 0 <= one < lsn for one in cited):
             raise ValueError(
                 f"{event.identity} can't be encoded at LSN {own}, in a record of {at}: "
                 f"written at {event.at}, citing {cited}"
@@ -100,8 +102,9 @@ def encode_bundle(
 
 def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
     """The facts of the record at `lsn`, each at its own LSN; WALCorrupted for anything
-    `encode_bundle` does not write. That includes a distance past the log's first byte: no log
-    ever held what it cites, so it must not pass for a fact that retention deleted."""
+    `encode_bundle` does not write. That includes a distance into the record itself, and one
+    past the log's first byte: no log ever held what that cites, so it must not pass for a
+    fact that retention deleted."""
     pos = 0
 
     def _take(layout: struct.Struct) -> tuple[int, ...]:
@@ -135,7 +138,7 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
     for _ in range(count):
         own = lsn + HEADER_SIZE + pos
         kind, code = _take(_FACT)
-        if kind not in FACT_ROWS:
+        if kind not in REPORTED_KINDS:
             raise WALCorrupted(f"bundle record with an unknown kind of fact {kind}")
         if (signature := _SIGNATURES.get((FactKind(kind), code))) is None:
             raise WALCorrupted(
@@ -144,10 +147,10 @@ def decode_bundle(lsn: int, payload: bytes) -> list[Recorded[ReportedEvent]]:
         cited: list[int] = []
         for role in signature.roles:
             [back] = _take(_DISTANCE)
-            if not 0 < back <= own:
+            if not 0 <= own - back < lsn:
                 raise WALCorrupted(
                     f"bundle record whose fact at LSN {own} has a distance of {back} to "
-                    f"`{role.name}`, which is no earlier LSN of the log"
+                    f"`{role.name}`, which is no LSN of the log before this record"
                 )
             cited.append(own - back)
         facts.append(Recorded(own, _event(kind), context=tuple(cited)))

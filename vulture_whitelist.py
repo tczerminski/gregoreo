@@ -62,8 +62,8 @@ subscribe  # a check added at runtime: checks as facts in the WAL settle whether
 
 # Columns of the table of a bundle's facts (ADR 0087), which the port will ask once it takes
 # a bundle; until then the table alone says them.
-entity  # FactRow.entity: what a fact is about; a bundle has at most one fact about each
-greatest  # FactRow.greatest: the bytes of content a frame may carry for one fact
+entity  # ReportedKind.entity: what a fact is about; a bundle has at most one fact about each
+greatest  # ReportedKind.greatest: the bytes of content a frame may carry for one fact
 
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,

@@ -79,8 +79,8 @@ at a replay. Three rules of theirs are decisions:
 ### The removal cites the definition
 
 > Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): type 30 is
-> retired. A removal is written in a `BUNDLE` record (31), DEFINED counts back from the fact and not
-> from its record, and AT is the record's. A definition that replaces another cites it by the same
+> retired. A removal is written in a `BUNDLE` record (31), DEFINED counts back from the fact, to
+> before its record, and AT is the record's. A definition that replaces another cites it by the same
 > rules.
 
 `CheckRemoved(check, version, at)`. `at` is `ingest`'s wall clock, evidence only. Its one signature,

@@ -56,7 +56,7 @@ def decode_check_defined(payload: bytes) -> CheckDefined:
 
 def check_definitions(snapshot: Snapshot) -> None:
     """ValueError unless the snapshot's definitions are what it can hold: each under its
-    check's name, from a record of its own before it; and one of every check that has a
+    check's name, from a fact of its own before it; and one of every check that has a
     section, in the version that has it.
 
     That last rule is all that holds the oldest snapshot retained, which nothing in the log

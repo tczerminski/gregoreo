@@ -51,8 +51,8 @@ codec and held by the chain hash); without it the sections are checked at
 the codec level only, and the line says so. Exit codes:
 - 0, and one line on stdout, `verified N segments, LSN [START, END)`,
   followed without `--config` by `; check sections checked at the codec
-  level only (no --config)`. Then a line for each removal of a check whose
-  definition is beyond retention, and for each check quarantined.
+  level only (no --config)`. Then a line for each fact whose cited definition is
+  beyond retention, and for each check quarantined.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 75 (EX_TEMPFAIL) when the log changed under every pass (beside a busy

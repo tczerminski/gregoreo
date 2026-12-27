@@ -132,7 +132,7 @@ class Log(ReadableLog, Protocol):
 
         ValueError, with nothing written, for no fact, more than one record holds
         (TooLargeForTheLog, naming the first fact with no room), a time past an i64, and LSNs
-        that are not one per role, each earlier than the fact. Whether a definition begins at
+        that are not one per role, each before the record. Whether a definition begins at
         an LSN cited is not asked: the caller took it from the definitions in force."""
         ...
 

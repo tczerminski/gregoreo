@@ -910,7 +910,7 @@ check and every read at the drop's LSN; alerts it held open close with
 cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
-**Entity (`FactRow.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
+**Entity (`ReportedKind.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
 check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
 for an entity. Not the `subject` of an open problem.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
@@ -1892,11 +1892,16 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 *settled* it, whatever it refused. Implemented by `PortReports`, a *stream* on the *ingest port*.
 → [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
 
-**Reported fact.** A *fact* a client reports through the *ingest port*, as against
+**Reported fact (`ReportedEvent`, `FactKind`).** A *fact* a client reports through the *ingest port*, as against
 one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
-*refusal*). It has no *trigger*, only *context*. Today samples and
-deliveries; planned: check definitions, ticks, drops, acknowledgements of alerts.
-→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
+*refusal*). It has no *trigger*, only *context*, and cites nothing of its own
+record. Samples and deliveries come that way today. `ReportedEvent` is one that a
+*bundle* holds, a check's definition or its removal, and `FactKind` its number there,
+with a `ReportedKind` for each in `REPORTED_KINDS`; today a start reports them from the
+config, and a client will through the port (planned). Planned too: ticks, drops,
+acknowledgements of alerts.
+→ `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
 
 **Retained segments (`RetainedSegments`).** The segments a log holds, oldest
 first, the active one last: each one's open file, the form that holds it,

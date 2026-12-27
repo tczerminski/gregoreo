@@ -7,9 +7,11 @@ kept while nothing is deployed (ADR
 [0042](../../../docs/adr/0042-local-recovery.md)). The byte layouts are
 written out in each module's docstring and comments, next to the code that
 reads and writes them; this page says where each one is. The segment and
-the catalog carry no version in their headers. At start, an older data
-directory is refused by the audit's `AUDIT_FORMAT_VERSION`, read before any
-snapshot, and the hot tail's snapshots by their `_VERSION`. An older
+the catalog carry no version in their headers. At start, a data
+directory with an older `AUDIT_FORMAT_VERSION` in its audit is refused by that,
+read before any snapshot, and one with an older `_VERSION` in a snapshot of the
+hot tail by that. A record of a retired type is refused where it is read, so one
+below the hot tail by `gregoreo verify` alone. An older
 segment's snapshot, which comes right after its header, is refused by
 `_VERSION` when it is first read, or by `gregoreo verify`.
 
@@ -102,7 +104,7 @@ Then each fact:
 |---|---|---|
 | KIND | `u8` | 1: a check was defined; 2: a check was removed |
 | SIGNATURE | `u8` | what caused the fact, by its kind (below) |
-| a distance for each role | `u64` | how many bytes before this fact the cited one begins, from 1 |
+| a distance for each role | `u64` | how many bytes before this fact the cited one begins, which is before this record |
 | content | | KIND 1: LENGTH `u16`, at most 16,384, and the stored definition (below). KIND 2: CHECK `str`, VERSION `str` |
 
 | KIND | SIGNATURE | Tag | Roles |
@@ -114,6 +116,11 @@ Then each fact:
 **A fact's LSN** is that of its first byte, KIND: the record's LSN, 17 for the record's header, and
 where the fact begins in the payload. The first is always 29 past the record. A distance counts back from
 that LSN, not from the record's.
+
+**No fact cites one of its own record.** With the record at R and the fact at F, a distance D is
+sound only if 0 <= F - D < R. Whoever reports a fact learns its LSN from the answer to its bundle, so
+a citation within the bundle is damage or a mistake (ADR
+[0067](../../../docs/adr/0067-facts-form-a-causal-dag.md), Decision 7).
 
 A payload has at most 65,536 bytes. Three facts in the record at LSN 1000, 355 bytes: `up` defined,
 `hot` defined in the place of the definition at LSN 500, and `new@48bcbc1c83bafadc`, defined at
@@ -160,9 +167,10 @@ a6 02 00 00 00 00 00 00                   `replaced` 678 back, LSN 500
 With the 17 bytes of its header, the record is 372.
 
 What a payload is refused for: a COUNT of 0, or one that is not how many facts there are; another
-KIND, or a SIGNATURE its kind does not have; a distance of 0 or one that reaches past LSN 0; bytes
-that are no stored definition; a string that is no UTF-8; a byte too few or too many. No log ever
-held anything before LSN 0, so that is damage and never "beyond retention".
+KIND, or a SIGNATURE its kind does not have; a distance that ends in this record,
+0 included, or reaches past LSN 0; bytes that are no stored definition; a string that is no UTF-8;
+a byte too few or too many. No log ever held anything before LSN 0, so that is damage and never
+"beyond retention".
 
 What a read of the log checks of a cited LSN (`CitedDefinitions`, `log_checks.py`):
 

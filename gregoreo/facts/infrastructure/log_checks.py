@@ -148,9 +148,9 @@ class Succession:
     per start, here and in the store, a dict lookup per sample; the
     definitions too, one per definition or removal.
 
-    Of the definitions this holds which are in force, and refuses none: a removal is held
-    to the definition it cites by `CitedDefinitions`, and to the one in force by the
-    aggregate of `ingest` (`DefinedChecks`).
+    Of the definitions this holds which are in force, and refuses none: a fact that ends
+    one is held to the definition it cites by `CitedDefinitions`, and to the one in force by
+    the aggregate of `ingest` (`DefinedChecks`).
     """
 
     def __init__(self, first: Snapshot, lineage: Lineage) -> None:

@@ -28,7 +28,7 @@ class FactKind(IntEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class FactRow:
+class ReportedKind:
     """What is said of one kind of fact: the kind of `entity` it is about, whether it `ends`
     that entity, and the `greatest` content it may be reported with, in bytes."""
 
@@ -40,12 +40,14 @@ class FactRow:
 
 # A table and not a branch where each is asked: the next kinds, a schedule or a policy of the
 # on-call, are then a row each, and nothing that takes a bundle learns their names.
-FACT_ROWS: Mapping[FactKind, FactRow] = MappingProxyType(
+REPORTED_KINDS: Mapping[FactKind, ReportedKind] = MappingProxyType(
     {
         row.kind: row
         for row in (
-            FactRow(FactKind.CHECK_DEFINED, "check", ends=False, greatest=MAX_DEFINITION_BYTES),
-            FactRow(FactKind.CHECK_REMOVED, "check", ends=True, greatest=MAX_NAME_BYTES),
+            ReportedKind(
+                FactKind.CHECK_DEFINED, "check", ends=False, greatest=MAX_DEFINITION_BYTES
+            ),
+            ReportedKind(FactKind.CHECK_REMOVED, "check", ends=True, greatest=MAX_NAME_BYTES),
         )
     }
 )
