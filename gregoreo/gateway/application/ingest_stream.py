@@ -159,8 +159,10 @@ class IngestStream:
                         self._problems[heard.problem.id] = heard
                     case ProblemClosed(fact):
                         self._problems.pop(fact, None)
-                    case _:  # OWED, the one kind left
+                    case Owed.Summary():
                         self._owed = heard
+                    case _:  # an answer to a BUNDLE: the gateway sends none
+                        pass
             # Each of these is a bug on one side. A frame that did not go out whole cannot
             # be settled, and "none owed" would be made up here if OWED was never told.
             if (

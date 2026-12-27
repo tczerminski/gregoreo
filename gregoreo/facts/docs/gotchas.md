@@ -858,6 +858,38 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/facts/infrastructure/port_codec.py`, the comment in
   `Connection.read` (`gregoreo/ingest/adapters/port/port_server.py`).
 
+### A data directory made again refuses every bundle decided on the one before
+
+- **You might expect:** a check defined in an emptied data directory by a client that kept what it
+  had read, as the log is empty and nothing is in the way.
+- **What happens:** the bundle is refused with code 20. The new log has another id, and the bundle
+  carries the id of the log its client read.
+- **Why:** LSNs are places in one log, and the new one gives the same ones again: the same checks
+  defined in the same order stand at the same LSNs. An old REPLACES would then name another fact
+  by accident, and an old first definition would bring back a check that was removed since.
+- **What to do:** read the audit of the new log and decide anew. Keep no LSN over a change of the
+  data directory.
+- **Where:** [port.md](port.md#how-ingest-judges-a-bundle), ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) ("A bundle
+  names its log").
+
+### A data directory put back from a copy can take an old bundle
+
+- **You might expect:** the same protection as in a directory made again.
+- **What happens:** the copy keeps its log's id, so code 20 sees nothing. What refuses a bundle
+  decided on the log as it was before is code 19 alone, for a READ_UP_TO beyond the end of the log,
+  and only until the log has grown past it. After that the bundle is judged like any other, though
+  the LSNs above the copy's end now belong to other facts.
+- **Example:** a client read up to 5000, and the copy ends at 3000. A first definition by that
+  client is refused while the log ends below 5000. At 6000 it passes if nothing ended above 5000,
+  also when the check was removed at 4000, in the log as it is now.
+- **What to do:** after a copy was put back, have every client read the audit again before it
+  reports anything from before, a bundle that it got no answer to included.
+- **Why it is left:** nothing in the copy says that it is one.
+- **Where:** [port.md](port.md#how-ingest-judges-a-bundle), ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+  (Consequences).
+
 ## Testing
 
 ### A `.col` record is not a unit you can decode alone

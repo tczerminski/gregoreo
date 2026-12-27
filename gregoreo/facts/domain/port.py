@@ -4,7 +4,8 @@ What each one means, and every rule about it, is in gregoreo/facts/docs/port.md;
 their bytes are `gregoreo/facts/infrastructure/port_codec.py`'s. The names are the
 page's, but for the reports of deliveries: `Delivered` and `DeliveryFailed` are the facts
 that `ingest` writes, so what a client sends is `ReportedDelivered` and
-`ReportedDeliveryFailed`.
+`ReportedDeliveryFailed`. BUNDLE and its two answers are in bundle.py, beside the kinds
+of fact a bundle holds.
 
 The values hold what was sent and judge nothing: whether a series has a metric
 name or a sample is too old is `ingest`'s to say, fact by fact, with a refusal.
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
+from gregoreo.facts.domain.bundle import Accepted, Bundle, Refused
 from gregoreo.facts.domain.delivery import ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
@@ -38,7 +40,7 @@ BLAMING_CODES = (EndCode.UNKNOWN_KIND, EndCode.TOO_LONG, EndCode.BAD_BODY)
 
 
 class RefusalCode(IntEnum):
-    """Why `ingest` refuses one fact: CODE of a refusal in ACKNOWLEDGED."""
+    """Why `ingest` refuses a fact: CODE of a refusal in ACKNOWLEDGED or REFUSED."""
 
     NO_METRIC_NAME = 1
     DUPLICATE_LABEL_NAME = 2
@@ -54,6 +56,12 @@ class RefusalCode(IntEnum):
     TOO_LARGE = 12
     NOT_OWED = 13
     SERIES_DROPPED = 14
+    ANOTHER_IN_FORCE = 15
+    INVALID_CONTENT = 16
+    ENTITY_TWICE = 17
+    NO_ROOM = 18
+    ENDED_SINCE_READ = 19
+    ANOTHER_LOG = 20
 
 
 class BadFrame(ValueError):
@@ -183,7 +191,10 @@ type Frame = (
     | LabelledSamples
     | ReportedDelivered
     | ReportedDeliveryFailed
+    | Bundle
     | Acknowledged
+    | Accepted
+    | Refused
     | StreamEnded
     | ProblemOpen
     | ProblemClosed
@@ -191,4 +202,6 @@ type Frame = (
 )
 
 # What `ingest` may say. A client's own frames are none of it.
-type FromIngest = Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
+type FromIngest = (
+    Acknowledged | Accepted | Refused | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
+)

@@ -18,11 +18,13 @@ here treats it as a finding.
 once the job's `SegmentCompacted` is durable, because from then on the
 `.col` is the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Acknowledgement (`port.Acknowledged`).** `ingest`'s word on the *ingest
-port* that every fact of a *stream* up to a number is *settled*, with the
-*refusals* among the facts of one *frame*. Not a person's acknowledgement of
-an alert (*escalation policy*).
-→ [`port.md`](../gregoreo/facts/docs/port.md)
+**Acknowledgement (`port.Acknowledged`; of a *bundle* `bundle.Accepted`, `bundle.Refused`).**
+`ingest`'s answer to one *frame* on the *ingest port*: its word that every fact of the *stream* up
+to a number is *settled*, with the *refusals* among the facts of the frame. A bundle is accepted,
+with the *LSN* of each of its facts, or refused, and nothing of it is written. Not a person's
+acknowledgement of an alert (*escalation policy*).
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Active segment.** The newest segment, the only one still written to. When
 it is full, it rolls. Never deleted by retention, never compacted. Not the
@@ -294,21 +296,25 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Bundle (`BUNDLE`, `append_bundle`).** Facts reported together: decisions about *entities*, which
-pass together or not at all. In the log one record of at most 64 KiB, with one time for all, so a
-crash leaves all of them or none; each fact has an LSN of its own in it, and no two are about one
-entity. Not a batch, which is of
-samples: each is judged alone, and a batch may be cut into several records. A start writes its
-definitions and removals as bundles, as many to each as fit. Planned: a client reports bundles
-through the *ingest port*.
+**Bundle (`BUNDLE`, `bundle.Bundle`, `append_bundle`).** Facts reported together: decisions about
+*entities*, which pass together or not at all. In the log one record of at most 64 KiB, with one
+time for all, so a crash leaves all of them or none; each fact has an LSN of its own in it, and no
+two are about one entity. Not a batch, which is of samples: each is judged alone, and a batch may
+be cut into several records. A start writes its definitions and removals as bundles, as many to
+each as fit. Planned: a client reports bundles through the *ingest port*. The frame for it is
+there (`bundle.Bundle`): the *log id*, how far the client had *read up to*, and the facts, each
+with what it *replaces*.
 → `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`,
-[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Bundle fact (`BundleFact`, `BundleFactKind`).** A fact that a *bundle* holds: a check's definition
-(`CheckDefined`) or its removal (`CheckRemoved`). `BundleFactKind` is the number of its kind in the
-record, and `BUNDLE_FACTS` has a row for each kind (`BundleFactTraits`): the kind of *entity* it is
-about, and whether it ends that entity. It is a *reported fact*, and of those the only ones a bundle
-holds: samples and deliveries have records of their own. Today a start reports them from the config.
+**Bundle fact (`BundleFact`, `BundleFactKind`; `ReportedFact` as a client sends it).** A fact that
+a *bundle* holds: a check's definition (`CheckDefined`) or its removal (`CheckRemoved`).
+`BundleFactKind` is the number of its kind in the record and in the *frame*, and `BUNDLE_FACTS`
+has a row for each kind (`BundleFactTraits`): the kind of *entity* it is about, whether it ends
+that entity, and how large its content may be in a frame. It is a *reported fact*, and of those
+the only ones a bundle holds: samples and deliveries have records of their own. Today a start
+reports them from the config.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
@@ -1083,11 +1089,11 @@ The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Frame (of the port, `port.Frame`).** Consecutive facts of one kind sent
-together through the *ingest port*, or one message of `ingest` back. Not one
-atomic write: after a crash, a first part of it may be in the WAL. Not a *build
-frame*, nor `COL_FRAME`.
-→ [`port.md`](../gregoreo/facts/docs/port.md), [`port_codec.py`](../gregoreo/facts/infrastructure/port_codec.py)
+**Frame (of the port, `port.Frame`).** Consecutive facts sent together through the *ingest port*,
+of one kind or a *bundle*, or one message of `ingest` back. Not one atomic write, unless it is a
+bundle: after a crash, a first part of it may be in the WAL. Not a *build frame*, nor `COL_FRAME`.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[`port_codec.py`](../gregoreo/facts/infrastructure/port_codec.py)
 
 **Framing (of a `COL_BLOCK` record, `framed_blocks`).** Reading a block
 record as blocks head to head that fill it exactly, by their 12-byte heads,
@@ -1316,6 +1322,13 @@ beside no whole segment, even one that holds nothing: a creation writes
 generation 0 only.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`";
 [ADR 0078](adr/0078-a-log-that-lost-data-is-refused.md)
+
+**Log id (`log_id`, LOG_ID).** 16 random bytes that a log gets when it is made, in the header of
+every segment, of the catalog and of the audit. A *bundle* carries the id of the log its client
+read, as an *LSN* means nothing in another log; one with another id is refused (`ANOTHER_LOG`). A
+copy of a data directory keeps it.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Log port (`EventLog[Encoded]`, `Log`, `ReadableLog`).** What the store holds
 of its log, in `ingest/application/ports.py`. `ReadableLog` recovers and
@@ -1756,6 +1769,12 @@ it reads only the index and the blocks the index picks. Not a replay
 (`RetainedSegments.replay`, every event from a segment's start in log order).
 → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
+**Read up to (`Bundle.read_up_to`, READ_UP_TO).** The LSN of the last audit entry a client had
+read when it decided the *bundle* it reports, 0 for none. A first definition is refused if the
+*newest end* is after it (`ENDED_SINCE_READ`). Never taken from the answer to a bundle.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
 **Read-only (`DiskMedium`, `WriteAheadLog`, `read_only=True`).** The mode every
 process but `ingest` opens its files in: the
 medium takes no lock, syncs nothing, creates nothing and refuses
@@ -1814,14 +1833,22 @@ one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/facts/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest port* is told of a
-*reported fact* that `ingest` will not accept as sent: its place in the *frame*, a code and a
-text. Clients act on the code only. Permanent, except for a dropped series' id, and for a failed
-delivery too large for the log, which is accepted while a *delivery problem* is open; a client
-does not repeat it. Not a *bad frame*. Inside `ingest` a refused fact is an error with a type of
-its own, and `refusal_code` gives the code of each: what the log cannot hold is `LabelTooLong`,
-`TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery of what is not *owed* is
-`NotOwed`.
+**Refused with its bundle.** Of a *bundle fact* without a fault of its own, in a *bundle* that
+another one refuses. It is *settled* and not written, and may be reported again in another bundle.
+The *refusals* do not name it.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
+**Refusal (`port.Refusal`, `port.RefusalCode`; of a *bundle* `BundleRefusal`).** What a client of
+the *ingest port* is told of a *reported fact* that `ingest` will not accept as sent: its place in
+the *frame*, a code and a text. Clients act on the code only. Permanent for a sample or a
+delivery, except for a dropped series' id, and for a failed delivery too large for the log, which
+is accepted while a *delivery problem* is open; a client does not repeat it. One refusal in a
+*bundle* refuses the whole bundle, and may name the LSN of the fact *in force* or of the *newest
+end*; the bundle's facts without a fault are *refused with it*. Not a *bad frame*. Inside `ingest`
+a refused fact is an error with a type of its own, and `refusal_code` gives the code of each: what
+the log cannot hold is `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`,
+and a delivery of what is not *owed* is `NotOwed`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
@@ -1897,6 +1924,13 @@ the hour, the same for both databases and recorded in the report; a window
 that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
+
+**Replaces (`ReportedFact.replaces`, REPLACES).** Of a *bundle fact* as a client reports it: the
+LSN of the fact *in force* that it replaces or ends, 0 for none. If another one is in force the
+fact is refused (`ANOTHER_IN_FORCE`), so a fact reported twice undoes nothing. In the log it is
+the *role* `replaced` or `defined`.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
 store of one *notification*: that it went out, with the *receipts*, or that sending it
@@ -2062,10 +2096,10 @@ already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments
 is always `.seg`; older segments become `.col`.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
-**Settled (`Acknowledged.up_to`).** Of a reported fact: durable in the WAL, or
-needing no write, or *refused*. It never has to be sent again. What is settled of
-a *stream* is always a prefix of it. A request at the *gateway* is settled when all its
-samples are (*unsettled*).
+**Settled (`Acknowledged.up_to`, `Accepted.up_to`, `Refused.up_to`).** Of a reported fact: durable
+in the WAL, or needing no write, or *refused*, alone or *with its bundle*. It never has to be sent
+again. What is settled of a *stream* is always a prefix of it. A request at the *gateway* is
+settled when all its samples are (*unsettled*).
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Severity (of a check, planned).** What a check's alert does beyond

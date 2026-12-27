@@ -6,6 +6,7 @@ and what a client is told, and when.
 
 from collections.abc import Iterator, Sequence
 
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -61,14 +62,21 @@ class Stream:
         self._owed: Owed.Summary | None = None
 
     def take(
-        self, frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed
+        self,
+        frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle,
     ) -> list[Frame]:
         """Settle the facts of `frame`; returns what changed in the store's state since
         this client was last told, then the frame's one `Acknowledged`.
 
         BadFrame (code 4) for samples by id that no client using what it was told could
-        send. Nothing of the frame is written then, and the stream is over.
+        send. Nothing of the frame is written then, and the stream is over. BadFrame (code 2)
+        for a `Bundle`, which is not taken yet.
         """
+        # The kind is on the page and in the codec before the store can judge a bundle. So this
+        # `ingest` answers as one that does not know the kind does: the page tells a client what
+        # to do then, and nothing is half done. Once the store takes a bundle, this goes.
+        if isinstance(frame, Bundle):
+            raise BadFrame(EndCode.UNKNOWN_KIND, "a BUNDLE is not taken yet")
 
         # The phases: the closures (the samples of a frame, by id or by labels; then
         # the two parts of the answer), then settle the frame, and answer.

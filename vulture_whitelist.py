@@ -40,7 +40,6 @@ crash  # MemoryMedium.crash: what a restart sees after a crash
 tear  # MemoryMedium.tear: a torn record, as a power cut mid-write leaves
 fail_after  # MemoryMedium.fail_after: the n-th next write crashes, clean or torn
 failure_pending  # MemoryMedium.failure_pending: whether an armed failure has not fired
-content  # MemoryMedium.content: a file's records, which damage tests read and change
 followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
 parked  # LiveShard.parked: streams waiting for a change; the stream tests write only then
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound
@@ -59,6 +58,15 @@ encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 # so far, and checks arriving as facts in the WAL, settle them.
 drop_series  # an operator's drop: the ingest port will call it once it takes one
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
+
+# Codes of the ingest port that nothing in gregoreo names yet: the page has them, so a client
+# reads each by its name, and `ingest` gives them once it judges a bundle (ADR 0088).
+ANOTHER_IN_FORCE  # RefusalCode 15: another fact is in force than the client knew
+INVALID_CONTENT  # RefusalCode 16: the content of a bundle's fact is not valid
+ENTITY_TWICE  # RefusalCode 17: a second fact about one entity in a bundle
+NO_ROOM  # RefusalCode 18: too many checks, or too many bytes of definitions
+ENDED_SINCE_READ  # RefusalCode 19: something ended since the client read
+ANOTHER_LOG  # RefusalCode 20: the bundle names the log of another data directory
 
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,
