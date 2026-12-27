@@ -134,8 +134,7 @@ projection still warms up from the hot tail: it decides nothing, so nobody is to
 ### `EVALUATION_SEMANTICS` stays 1
 
 The number guards a log written under one rule and replayed under another (ADR 0056). There is no such
-log: the record of a definition, the snapshot and the audit changed their formats just before this, and older ones
-are refused by their numbers. The machine of a series decides as before; what changed is which samples
+log, as nothing is deployed (ADR 0042). The machine of a series decides as before; what changed is which samples
 a check is given. Once logs are deployed, a change of this rule is a new number.
 
 ## Consequences
@@ -145,6 +144,14 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
 - Every alert that opens names the sample that opened it, in the log and in the audit.
 - A release that raises `EVALUATION_SEMANTICS` closes every open alert. Each opens again at its series'
   next sample, or after its debounce.
+- **Too many checks opening at one sample refuse it, for as long as the series stays above.** A sample and
+  what it decides are one record of at most 65,535 bytes (ADR 0049). A phase change takes 45 + n bytes and
+  an alert change 33 + n + 4, for a check's name of n bytes. With names of 7 bytes, 682 checks that
+  open at one sample of one series fit, and 683 do not. The sample is refused
+  (`TooLargeForTheLog`) and what it decided is undone. So the next one above decides the same and is refused too, until
+  one comes below. This is older than this decision, for a series that crosses from below. Now it can
+  also follow a definition, or a release with a new number, where the series stands above already. What to do about it is open
+  ([gotchas](../../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
 - A series with no new sample opens nothing for a new check, however far over the threshold it stands.
 - A start with a new check reads the log no more than one with none.
 - The formats keep `check_defined` as a cause. Its removal is a change of formats of its own.

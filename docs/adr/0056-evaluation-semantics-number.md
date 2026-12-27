@@ -111,5 +111,5 @@ Option 3.
 
 A bump defines each check anew. That closes every open alert, and announces none (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): each
 opens again at the next sample of its series, or after its debounce. The number itself stays 1 with that
-change, though a check is given other samples than before: no log written under the older rule can be
-read, as the formats changed with it. With logs deployed, such a change is a new number.
+change, though a check is given other samples than before: no log written under the older rule
+exists, as nothing is deployed (ADR [0042](0042-local-recovery.md)). With logs deployed, such a change is a new number.

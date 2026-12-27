@@ -315,3 +315,7 @@ writes no fact, as it is no problem of today.
 
 The way back from a quarantine is the same: remove the check and add it again. It begins anew, and its
 alert opens at the next sample over the threshold.
+
+"Decided while implementing" says of a unit too big for one record that the series' next sample, deciding
+nothing, fits. That is not so: the decisions of a refused sample are undone, so the next sample over the
+threshold decides them again and is refused again. ADR 0089 has the numbers.

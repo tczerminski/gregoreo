@@ -215,7 +215,8 @@ entry that spans packages stays here.
 ### `gregoreo verify` is the full check a start skips, and runs beside `ingest`
 
 - **What happens:** `python -m gregoreo verify --data DIR`
-  reads every retained segment as a full-read start does and writes
+  reads every retained segment as a full-read start does, then the hot tail as
+  the next start will (a refusal found only there begins `as a start reads it: `), and writes
   nothing: no lock, no sync, no file created or deleted, on any medium.
 - **Exit codes:**
 
@@ -283,7 +284,14 @@ entry that spans packages stays here.
   [Entries lost from an audit log are noticed by nobody](../gregoreo/facts/docs/gotchas.md#entries-lost-from-an-audit-log-are-noticed-by-nobody).)
   A check breaks its contract at a drop: live it says that the drop closed its alert, and on replay
   it does not, or the other way round, without raising. After a restart the store owes what the
-  replay decided, and the audit holds what was decided live. That is a defect of the check.
+  replay decided, and the audit holds what was decided live. Nothing is quarantined. That is a
+  defect of the check.
+- **What is seen, by which of the two said it:**
+  - *Live only.* The audit owes the closing and `ingest` does not. `deliver` follows the audit, so it
+    sends the closing, and the receiver is right. `ingest` refuses the report, as nothing of that name
+    is owed, so the audit goes on saying "owed", and each start of `deliver` sends it again.
+  - *On replay only.* `ingest` owes a closing that the audit does not hold. `deliver` never sees it, so
+    nobody is told, and `ingest` goes on owing it.
 - **Why:** what a drop closes is derived at the drop's LSN and is not recorded in the log, so nothing
   compares the two. What a sample decides is recorded with it: a replay that differs there is seen, the
   check is quarantined (`DecisionMismatch`), and both owe the same.

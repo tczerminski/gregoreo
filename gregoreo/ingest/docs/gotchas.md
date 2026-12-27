@@ -298,6 +298,21 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `DefinedChecks.changes` in `gregoreo/ingest/domain/defined_checks.py`, asked in
   `TimeSeriesStore.__init__`.
 
+### Many checks that open at one sample can refuse every sample of its series
+
+- **You might expect:** any number of checks to follow one series, up to the limit of the config.
+- **What happens:** when too many of them open at one sample, the sample is refused with
+  `TooLargeForTheLog`. What they decided is undone, so the next sample above their thresholds is refused
+  too. The series takes no sample until one comes at which fewer of them open. Other series go on.
+- **The number:** a sample and its decisions are one record of at most 65,535 bytes. For a check's name of n
+  bytes a phase change takes 45 + n and an alert change 33 + n + 4. With names of 7 bytes, 682 checks
+  fit and 683 do not. Longer names, or labels that `independent_by` names, lower it.
+- **When:** a series crosses all their thresholds at once. Also after the checks are defined, or defined anew by a
+  release with a new `EVALUATION_SEMANTICS`, if the series stands above already.
+- **Why:** a unit never spans records, so that a crash leaves no sample without its decisions (ADR
+  [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md)).
+- **Where:** `gregoreo/facts/infrastructure/event_log.py`.
+
 ### A quarantine too large for a record stops every start until its check leaves the config
 
 - **You might expect:** a start that fails to leave the log as it was, or the next one to pass.
