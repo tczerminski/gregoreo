@@ -61,6 +61,7 @@ from tests.stores import (
     locked_reader,
     log_of,
     open_test_store,
+    store_over,
     whole_records,
     with_log,
     writer_of,
@@ -99,7 +100,7 @@ def store_on(
     try:
         return with_log(
             delivering(
-                TimeSeriesStore(
+                store_over(
                     shard_log,
                     list(checks),
                     clock=clock,
@@ -265,27 +266,6 @@ def test_one_drop_closing_two_groups_goes_out_by_group_not_by_id() -> None:
     assert closings[0].lsn == closings[1].lsn
 
 
-def test_a_drop_for_a_warming_up_check_sends_nothing() -> None:
-    # A FIRING and its drop in the history a check warms up from are
-    # decisions about the past, whether the check is subscribed or new in
-    # the config at a restart.
-    m = MemoryMedium()
-    receiver = restart_tools.Receiver()
-    with store_on(m, Clock(), [], receiver) as s:
-        s.append(host("a"), 1, 99.0)
-        s.append(host("b"), 1, 10.0)
-        s.drop_series({"host": "a"}, "")
-        hot = Check("hot", CPU, 50.0)
-        s.subscribe(hot)
-        assert list(hot.states()) == [SeriesId(2)]
-        assert s.owed == ()
-        s.append(host("b"), 2, 10.0)  # its route is there, a's is gone
-    assert receiver.sent == []
-    with store_on(m.crash(), Clock(), [Check("hot", CPU, 50.0)], receiver):
-        pass
-    assert receiver.sent == []
-
-
 def test_a_drop_split_into_records_survives_a_crash_between_them() -> None:
     # Whatever records of a split drop are durable, the recovered store
     # has dropped exactly their series; a second command drops the rest.
@@ -374,7 +354,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
     # Its record went with its segment, like a RetentionForced does: the
     # catalog keeps a's definition and drop only to keep a dropped, and to
     # check them. Nothing is made up for them: no definition, no drop, to
-    # the registry, a configured or subscribed check, a plain projection,
+    # the registry, a check, a plain projection,
     # or a reader of the log.
     m, clock, _ = _aged_out_drop()
     for log in (LogWriter, FullReplay):
@@ -382,9 +362,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
         recorder = Recorder()
         hot = Check("hot", CPU, 50.0)
         with store_on(other, clock, [hot, recorder], segment_size=32, retention=_TTL, log=log) as s:
-            sub = Check("sub", CPU, 50.0)
-            s.subscribe(sub)
-            assert list(hot.states()) == list(sub.states()) == [SeriesId(2)]
+            assert list(hot.states()) == [SeriesId(2)]
             read = [r.event for r in log_of(s).replay(0)]
             assert _hosts(s) == {"b": SeriesId(2)}
         for events in (recorder.events, read):

@@ -10,7 +10,7 @@ then its announcements) and read back what it says.
 import ast
 import dataclasses
 from pathlib import Path
-from typing import Any, override
+from typing import Any
 
 import pytest
 
@@ -20,14 +20,12 @@ from gregoreo.facts.domain import (
     Labels,
     Receipt,
     RetentionForced,
-    Sample,
     ScrapersConfigApplied,
     SegmentCompacted,
     SeriesId,
 )
 from gregoreo.facts.domain.audit import (
     AuditEntry,
-    CheckRemovedEntry,
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
     OperatorDropEntry,
@@ -36,12 +34,9 @@ from gregoreo.facts.domain.audit import (
     SegmentCompactedEntry,
     TTLDropEntry,
 )
-from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Alert, Cause
-from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.problems import Problem
-from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from tests.audit_entries import (
@@ -69,9 +64,6 @@ from tests.audit_entries import (
     writes,
 )
 from tests.check_facts import AT, CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP_IDENTITY
-from tests.definitions_kept import Kept
-from tests.owed_tools import view_of
-from tests.stores import open_test_store
 
 
 def told(episode: Episode) -> list[tuple[int, NotificationName, str]]:
@@ -277,29 +269,6 @@ def test_a_quarantine_of_an_identity_nothing_defined_makes_a_check() -> None:
     assert view.checks()["probe"] == CheckSummary(
         "probe", "quarantined", (f"probe@{version_of('probe')}",), None, ()
     )
-
-
-def test_a_definition_ends_the_quarantine_of_a_version_that_no_fact_defined() -> None:
-    # A subscribed check breaks, and the next start's config has another version of its name.
-    # That version was never in force, so nothing closes it: only the definition says that it
-    # runs no more. Without it the page would show a problem that `/status` does not.
-    class Breaks(Check):
-        @override
-        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-            raise ZeroDivisionError
-
-    medium = MemoryMedium()
-    with open_test_store(medium, [], None, lambda: 1) as store:
-        store.subscribe(Breaks("probe", {"__name__": "cpu"}, 0.9))
-        store.append({"__name__": "cpu"}, 1, 1.0)
-        [problem] = store.problems()
-    assert [p.id for p in view_of(medium).problems()] == [problem.id]
-    probe = Check("probe", {"__name__": "cpu"}, 0.5)
-    with open_test_store(medium, [probe], None, lambda: 2) as store:
-        assert store.problems() == ()
-    audit = Kept.of(medium).audit
-    assert not any(isinstance(entry, CheckRemovedEntry) for entry in audit)
-    assert view_of(medium).problems() == ()
 
 
 # Delivery problems.

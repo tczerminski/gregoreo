@@ -103,4 +103,4 @@ def test_after_another_version_or_a_removal_it_is_a_definition_like_any(between:
         held = store.snapshot(1 << 40).definitions["cpu_high"]
         assert (held.lsn, held.event.at) == (lsn, AGAIN)
     assert files(medium) == before
-    verify_log(medium, None)
+    verify_log(medium)

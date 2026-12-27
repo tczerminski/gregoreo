@@ -5,9 +5,10 @@ One start changes a check, removes one and adds one. The sender sends each reque
 it is taken, so what the gateway refused while no `ingest` listened is in the log once, as is
 what `ingest` wrote before it died with the answer unsent.
 
-Expected is by hand: the facts of each start, and what each of them has to tell. Host `a` is
-over every threshold, `c` over the lower ones, `b` over none, and their values never change: so
-no sample decides anything after the first request, and the journal is known line by line.
+Expected is by hand: the facts of each start, what each of them closes, and what the first
+request after them opens. Host `a` is over every threshold, `c` over the lower ones, `b` over
+none, and their values never change: so a check decides at the first request it is given and
+never after, and the journal is known line by line.
 
 What was there before: every call of such a start, with no alert and nobody to tell
 (tests/test_definitions_process.py); `deliver` away while checks change, with no sample on the
@@ -16,6 +17,7 @@ way (tests/test_life_of_a_shard.py); kills of all four under one config
 """
 
 import json
+import math
 import random
 import signal
 import threading
@@ -23,6 +25,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -57,29 +60,41 @@ SECOND: list[File] = [
 
 # A fact of a start: the check, its threshold, and whether it is a definition or a removal.
 type Fact = tuple[str, float, str]
-# What a fact has to tell: the check, its threshold, and the host whose alert opens. None: the
-# check in that version is closed.
+# What is told: the check, its threshold, and the host whose alert opens. None: the check in that
+# version is closed.
 type Told = tuple[str, float, str | None]
-type Start = list[tuple[Fact, list[Told]]]
 
-# Its first sample is what opens these, so no fact of the start tells them.
+
+class Start(NamedTuple):
+    facts: list[Fact]
+    # The version that each fact closes, if any: told at that fact's LSN.
+    closes: list[Told | None]
+    # What the first request opens, in the order of its samples, then of the checks.
+    opens: list[Told]
+
+    def tells(self) -> list[Told]:
+        return [one for one in self.closes if one is not None] + self.opens
+
+
 OPENED: list[Told] = [("hot", 0.9, "a"), ("kept", 0.9, "a"), ("mem", 0.9, "a")]
-AT_FIRST: Start = [((name, threshold, "defined"), []) for name, threshold, _ in OPENED]
-TO_SECOND: Start = [
-    (("mem", 0.9, "removed"), [("mem", 0.9, None)]),
-    (("hot", 0.8, "defined"), [("hot", 0.9, None), ("hot", 0.8, "a"), ("hot", 0.8, "c")]),
-    (("warm", 0.7, "defined"), [("warm", 0.7, "a"), ("warm", 0.7, "c")]),
-]
-TO_FIRST: Start = [
-    (("warm", 0.7, "removed"), [("warm", 0.7, None)]),
-    (("hot", 0.9, "defined"), [("hot", 0.8, None), ("hot", 0.9, "a")]),
-    (("mem", 0.9, "defined"), [("mem", 0.9, "a")]),
-]
+AT_FIRST = Start(
+    [(name, threshold, "defined") for name, threshold, _ in OPENED], [None] * 3, OPENED
+)
+TO_SECOND = Start(
+    [("mem", 0.9, "removed"), ("hot", 0.8, "defined"), ("warm", 0.7, "defined")],
+    [("mem", 0.9, None), ("hot", 0.9, None), None],
+    [("hot", 0.8, "a"), ("warm", 0.7, "a"), ("hot", 0.8, "c"), ("warm", 0.7, "c")],
+)
+TO_FIRST = Start(
+    [("warm", 0.7, "removed"), ("hot", 0.9, "defined"), ("mem", 0.9, "defined")],
+    [("warm", 0.7, None), ("hot", 0.8, None), None],
+    [("hot", 0.9, "a"), ("mem", 0.9, "a")],
+)
 OPEN_IN_SECOND = [("hot", "a"), ("hot", "c"), ("kept", "a"), ("warm", "a"), ("warm", "c")]
 
 
 def facts_of(*starts: Start) -> list[Fact]:
-    return [fact for start in starts for fact, _ in start]
+    return [fact for start in starts for fact in start.facts]
 
 
 def _thresholds(kept: Kept) -> dict[str, float]:
@@ -202,22 +217,31 @@ class Running:
         ]
 
     def told_each_once(self, *starts: Start) -> None:
-        """The journal has the alerts of the first request, then what each fact of `starts` tells,
-        at that fact's LSN, in the order of the log; and the log one `Delivered` for each.
-        `ingest` must not run."""
+        """The journal has the alerts of the first request, then for each of `starts` what its
+        facts close, each at its fact's LSN, and what a sample opens before the next start; and
+        the log one `Delivered` for each. `ingest` must not run."""
         facts = self.facts()
         assert [fact for _, fact in facts] == facts_of(AT_FIRST, *starts)
-        later = [told for start in starts for _, told in start]
-        expected = [
-            (lsn, one, None if one[2] is None else "check_defined")
-            for (lsn, _), told in zip(facts[len(AT_FIRST) :], later, strict=True)
-            for one in told
-        ]
         found = self.journal()
         opened, rest = found[: len(OPENED)], found[len(OPENED) :]
         assert sorted(told for _, told, _ in opened) == OPENED
         assert {cause for _, _, cause in opened} == {"sample"}
-        assert rest == expected
+        assert [told for _, told, _ in rest] == [one for start in starts for one in start.tells()]
+        assert [lsn for lsn, _, _ in found] == sorted(lsn for lsn, _, _ in found)
+        lsns = [lsn for lsn, _ in facts[len(AT_FIRST.facts) :]]
+        for start in starts:
+            its, lsns = lsns[: len(start.facts)], lsns[len(start.facts) :]
+            count = len(start.tells())
+            here, rest = rest[:count], rest[count:]
+            closed = [
+                (lsn, one, None)
+                for lsn, one in zip(its, start.closes, strict=True)
+                if one is not None
+            ]
+            assert here[: len(closed)] == closed
+            for lsn, _, cause in here[len(closed) :]:
+                assert cause == "sample"
+                assert its[-1] < lsn < (lsns[0] if lsns else math.inf)
         settled = delivered(self.shard.data)
         assert set(settled.values()) == {1}
         assert sorted(name.lsn for name in settled) == sorted(lsn for lsn, _, _ in found)
@@ -310,7 +334,7 @@ def test_a_config_changed_under_way_loses_no_sample_and_tells_each_change_once(
     shard.start("ingest")
     shard.processes["ingest"].listening()
     running.sent_more()
-    to_tell = [one for _, told in TO_SECOND for one in told]
+    to_tell = TO_SECOND.tells()
     if away:
         # Nobody was told: the journal is as it was, and `ingest` owes what a reader of the
         # audit owes.
@@ -338,7 +362,7 @@ def test_a_config_changed_under_way_loses_no_sample_and_tells_each_change_once(
     shard.stop("ingest")
 
     says_the_same(running, running.facts())
-    gregoreo("verify", "--data", shard.data, "--config", shard.config)
+    gregoreo("verify", "--data", shard.data)
     running.told_each_once(TO_SECOND)
     running.each_sample_once()
 
@@ -371,9 +395,9 @@ def test_an_ingest_killed_as_its_config_changes_is_put_back_and_so_is_the_config
         starts.append(start)
         kept = running.kept()
         left = len(kept.facts) - len(before)
-        assert left in (0, len(start))
+        assert left in (0, len(start.facts))
         none += left == 0
-        whole += left == len(start)
+        whole += left == len(start.facts)
         unaudited += len(kept.audited) < len(kept.facts)
 
         running.refused_more()
@@ -392,4 +416,4 @@ def test_an_ingest_killed_as_its_config_changes_is_put_back_and_so_is_the_config
     assert unaudited
     running.told_each_once(*starts)
     running.each_sample_once()
-    gregoreo("verify", "--data", shard.data, "--config", shard.config)
+    gregoreo("verify", "--data", shard.data)

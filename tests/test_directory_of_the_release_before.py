@@ -51,10 +51,10 @@ OWED: list[Told] = [
 ]
 
 
-def _verified(data: Path, config: Path) -> None:
+def _verified(data: Path) -> None:
     with DiskMedium(data, base_of, read_only=True) as medium:
         try:
-            assert verify_log(medium, load_config(config)).sections_restored
+            assert verify_log(medium).quarantined == ()
         except WALCorrupted as error:
             pytest.fail(f"{error}: was a format's version raised? See {FIXTURE / 'README.md'}")
 
@@ -74,7 +74,7 @@ def _told(journal: Path) -> list[Told]:
 def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: Path) -> None:
     shutil.copytree(FIXTURE, tmp_path, dirs_exist_ok=True)
     data, config, journal = tmp_path / "data", tmp_path / "config", tmp_path / "journal.jsonl"
-    _verified(data, config)
+    _verified(data)
 
     with (
         socket_directory() as directory,
@@ -128,7 +128,7 @@ def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: 
             reports.close()
             sink.close()
 
-    _verified(data, config)
+    _verified(data)
     events = disk_events(data)
     assert [one.lsn for one in events if isinstance(one.event, CheckDefined)] == [202]
     reported = [

@@ -209,7 +209,7 @@ class Life:
         with DiskMedium(self.data, base_of) as medium:
             kept = Kept.of(medium)
         with DiskMedium(self.data, base_of, read_only=True) as medium:
-            report = verify_log(medium, None)
+            report = verify_log(medium)
             names = in_audit(medium)
             assert owed == names
             assert handed_on(medium) == names

@@ -239,23 +239,6 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
 
 
-def test_a_subscribed_check_reads_as_removed_and_answers(tmp_path: Path) -> None:
-    """A check added with `subscribe` (a test tool) has no definition: its delivery
-    is on the check, of which no version runs, so it is removed. It must not break an
-    answer."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.subscribe(hot())
-        store.append(A, 1_000, 0.95)
-    with live_of(data) as live:
-        live.tick()
-        assert live.shard()["checks"] == {"live": [], "quarantined": [], "removed": ["hot"]}
-        removed = live.check("hot")
-        assert removed is not None
-        assert removed["section"] == "removed"
-        assert removed["episodes"] == []
-
-
 def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path: Path) -> None:
     """The query's own problem: what was folded stays, with the reason beside it."""
     data = tmp_path / "data"

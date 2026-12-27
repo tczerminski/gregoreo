@@ -19,16 +19,19 @@ from typing import NamedTuple, override
 import pytest
 
 from gregoreo.facts.domain import Delivered, Receipt
+from gregoreo.facts.domain.audit import DeliveredEntry
 from gregoreo.facts.domain.checks import Alert, Notification
 from gregoreo.query.adapters.cli.explain_cli import delivery_line
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import EpisodeDelivery, EvidenceAnswer, check
+from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.fact_text import words
 from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import WEB, delivered, delivery
 from tests.board_tools import one, tree
 from tests.explain_store import WALL, A, Nobody, Receipts, hot
+from tests.readers import GivenAudit
 from tests.stores import log_of, open_disk_store
 from tests.test_evidence import explain, explored, only_episode
 from tests.test_fragments import CHART
@@ -288,13 +291,14 @@ def test_the_page_names_everybody_who_knows_or_says_nobody(tmp_path: Path) -> No
 def test_the_fact_of_a_report_lists_each_receiver(
     data: Path, receiver: Receipts | Nobody, told: list[tuple[str, ...]]
 ) -> None:
-    # A check added while running has no decision in the audit, so its delivery shows as a
-    # fact of the check, whole.
-    with open_disk_store(data, [], receiver, lambda: WALL) as store:
-        store.subscribe(hot())
+    # An audit made anew from a log that has forgotten the decision holds the delivery alone:
+    # it shows as a fact of the check, whole.
+    with open_disk_store(data, [hot()], receiver, lambda: WALL) as store:
         lsn = store.append(A, 1_000, 0.95)
-    with explored(data) as explorer:
-        found = check(explorer.view, "hot", explorer.definition)
+        kept = [entry for entry in store.audit() if isinstance(entry, DeliveredEntry)]
+    explorer = Explorer(GivenAudit(*kept))
+    explorer.refresh()
+    found = check(explorer.view, "hot", explorer.definition)
     assert found is not None
     rows = []
     for fact in found["facts"]:

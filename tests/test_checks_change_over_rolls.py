@@ -124,14 +124,15 @@ class _Whole:
         old, new = _check("rule", 0.5).version, _check("rule", 0.6).version
         with _open(medium, _after(), Clock(at + 10 * TTL)) as store:
             self.owed = _names(store)
-        [*first, last] = self.owed
-        assert first == [
+        [*closings, b, a] = self.owed
+        assert closings == [
             NotificationName("mem", _check("mem", 0.5).version, None, removed),
             NotificationName("rule", old, None, redefined),
-            NotificationName("rule", new, _group("a"), redefined),
         ]
-        assert last == NotificationName("rule", new, _group("b"), last.lsn)
-        assert last.lsn > redefined
+        # Each host fires at its first sample under the later version.
+        assert b == NotificationName("rule", new, _group("b"), b.lsn)
+        assert a == NotificationName("rule", new, _group("a"), a.lsn)
+        assert redefined < b.lsn < a.lsn
 
     def check(self, medium: MemoryMedium | DiskMedium, acknowledged: list[str]) -> int:
         """What a crash left, and the start after it; how many facts of the change were there."""
@@ -148,12 +149,12 @@ class _Whole:
         again = Kept.of(medium)
         assert again.audited == self.audited  # each fact once, at the LSN and time it had
         assert again.in_force == again.in_force_by_audit == self.in_force
-        assert owed == (self.owed if "b" in acknowledged else self.owed[: len(owed)])
-        assert len(owed) >= 3
+        assert owed == self.owed[: len(owed)]
+        assert len(owed) >= {0: 2, 1: 2, 2: 3, 3: 4}[len(acknowledged)]
         with _open(medium, _after(), clock) as store:
             assert _names(store) == owed
         assert Kept.of(medium).audited == self.audited
-        verify_log(medium, None)
+        verify_log(medium)
         return min(written, len(self.audited)) - self.known
 
 
@@ -208,7 +209,7 @@ def test_a_power_cut_at_any_call_of_the_change_and_the_life_after_it(tmp_path: P
 
 def test_a_check_that_comes_back_takes_nothing_of_its_first_life_from_a_snapshot() -> None:
     """The snapshot holds the check as it ran before its removal, with host b firing. Defined
-    again, it warms up from the last two segments, which have no sample of b. A restart
+    again, it is given no sample from before that. A restart
     replays from that snapshot, and the check is to know of b what it knew live: nothing. So
     b's next high sample opens its alert."""
     medium, clock = MemoryMedium(), Clock(T0)
@@ -307,7 +308,7 @@ def test_the_removal_of_a_forgotten_definition_is_derived_again_byte_for_byte(
     with opened(warm()):
         pass
     with DiskMedium(data, base_of, read_only=True) as medium:
-        [line] = verify_log(medium, None).beyond_retention
+        [line] = verify_log(medium).beyond_retention
     [removal] = [entry for entry in _kept(data).facts if isinstance(entry.event, CheckRemoved)]
     assert removal.context == (defined.lsn,)
     assert line == (
@@ -325,7 +326,7 @@ def test_the_removal_of_a_forgotten_definition_is_derived_again_byte_for_byte(
         pass
     assert (data / AUDIT).read_bytes() == whole
     with DiskMedium(data, base_of, read_only=True) as medium:
-        assert verify_log(medium, None).beyond_retention == (line,)
+        assert verify_log(medium).beyond_retention == (line,)
     again = explained(capsys, data, *arguments), explained(capsys, data, *arguments, "--json")
     assert again == said
 

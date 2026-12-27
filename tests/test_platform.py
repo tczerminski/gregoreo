@@ -67,7 +67,7 @@ def _populated(data: Path) -> None:
 def _commands(config: Path, data: Path) -> dict[str, list[str]]:
     return {
         "ingest": ["ingest", "--config", str(config), "--data", str(data), "--socket", "s"],
-        "verify": ["verify", "--data", str(data), "--config", str(config)],
+        "verify": ["verify", "--data", str(data)],
         "explain": ["explain", "hot", "--data", str(data)],
         "query": ["query", "--data", str(data), "--port", "0"],
         "gateway": ["gateway", "--socket", str(data / "port"), "--port", "0"],

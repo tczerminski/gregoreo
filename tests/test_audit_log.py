@@ -286,22 +286,6 @@ def test_check_defined_check_removed_retention_forced_and_delivered_are_audited(
     assert [f.forced.reason for f in forced] == ["max_disk_bytes"] * 2
 
 
-def test_a_definition_s_announcement_is_audited_without_a_sample() -> None:
-    m, clock = MemoryMedium(), Clock(1_000)
-    with store_on(m, clock) as s:
-        s.append(host("a"), 1, 99.0)
-    with store_on(m.crash(), clock, [_hot()]) as s:
-        [definition] = _of(s, CheckDefinedEntry)
-        [announced] = _of(s, TransitionEntry)
-    assert announced.lsn == definition.lsn
-    assert (announced.cause, announced.to_state, announced.sample, announced.drop) == (
-        Cause.CHECK_DEFINED,
-        FIRING,
-        None,
-        None,
-    )
-
-
 def test_a_store_without_decisions_writes_only_the_header() -> None:
     m = MemoryMedium()
     with store_on(m, Clock(1_000), segment_size=32) as s:
@@ -610,12 +594,13 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
     assert _audit_records(m)[-1] == last
 
 
-def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succeeds() -> None:
+def test_an_unfinished_write_whose_check_leaves_is_cut_and_derived_again_whole() -> None:
     # The exact sequence: a crash in the middle of the drop's audit
-    # write; a restart with a config that lacks the check, so its closing
-    # can't be derived again; then a second restart. The torn write is cut
-    # like a torn tail, the drop itself is derived again, and the file stays
-    # well-formed: every write whole, which the second start checks.
+    # write; a restart with a config that lacks the check; then a second
+    # restart. The torn write is cut like a torn tail. The check was in force
+    # at the drop, so the replay runs it and derives its closing again with the
+    # drop, before the start removes it. The file stays well-formed: every
+    # write whole, which the second start checks.
     m, audit = _fragmented()
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:-1])
@@ -625,8 +610,8 @@ def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succe
     with store_on(m, Clock(1_000), [], restart_tools.down()) as s:
         assert list(s.audit()) == first
     drop = next(e for e in audit if isinstance(e, OperatorDropEntry))
-    assert drop in first
-    assert not [e for e in first if isinstance(e, TransitionEntry) and e.lsn == drop.lsn]
+    assert [e for e in audit if e.lsn == drop.lsn] == [e for e in first if e.lsn == drop.lsn]
+    assert [type(e) for e in first if e.lsn == drop.lsn][-1] is TransitionEntry
     removed = [e for e in first if isinstance(e, CheckRemovedEntry)]
     assert [(r.check, r.lsn > drop.lsn) for r in removed] == [("hot", True)]
     *_, (_, _, payload) = _audit_records(m)

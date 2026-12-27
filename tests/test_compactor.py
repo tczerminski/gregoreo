@@ -917,7 +917,7 @@ def test_a_crash_after_any_step_of_a_compaction_loses_nothing(tmp_path: Path) ->
     for copy in copies:
         _disk(copy).close()
         with DiskMedium(_data(copy), base_of, read_only=True) as medium:
-            verify_log(medium, None)
+            verify_log(medium)
         assert samples(_data(copy)) == written, copy.name
         again = _disk(copy)
         _drain(again, _wired(again)[0])

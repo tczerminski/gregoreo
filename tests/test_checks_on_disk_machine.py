@@ -386,7 +386,7 @@ class OnDisk(RuleBasedStateMachine):
                 assert (again.owed, again.problems()) == (self.store.owed, self.store.problems())
                 assert _out(again) == _out(self.store)
             assert files() == before  # the audit is one of them
-            verify_log(medium, None)
+            verify_log(medium)
             assert handed_on(medium) == in_store(self.store)
             kept = Kept.of(medium)
             written = [[fact.lsn for fact in facts] for _, _, facts in records(medium)]

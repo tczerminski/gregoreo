@@ -10,10 +10,10 @@ from gregoreo.facts.domain.checks import Check, Duration, Notification, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import Config, Retention, load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import delivering
+from tests.stores import open_memory_store
 
 CPU = {"__name__": "cpu"}
 DAY_MS = 24 * 3600 * 1000

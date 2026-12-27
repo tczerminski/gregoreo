@@ -12,7 +12,7 @@ every later start.
 
 Entries of an identity whose check did not apply the sample are never
 compared: before the hot tail, held until its snapshot, a new version
-warming up, a quarantined check's later (inert) entries, a removed identity.
+beside the old one's entries, a quarantined check's later (inert) entries, a removed identity.
 
 Expected decisions are built by hand from the transition table; every
 assertion is on the log or the audit read back, or on a restarted store.
@@ -84,6 +84,7 @@ from tests.stores import (
     log_of,
     memory_events,
     quarantined_check,
+    store_over,
     with_log,
 )
 from tests.test_decisions_recorded import WrappedScratchpad
@@ -424,7 +425,7 @@ def _full(
     log = LogWriter(m, segment_size, new_reader=locked_reader(full_read=True))
     try:
         return with_log(
-            delivering(TimeSeriesStore(log, list(checks), Clock(AT)), receiver, Clock(AT)), log, m
+            delivering(store_over(log, list(checks), Clock(AT)), receiver, Clock(AT)), log, m
         )
     except BaseException:
         log.close()
@@ -472,7 +473,7 @@ type _Case = tuple[
 
 def _before_the_hot_tail() -> _Case:
     # hot records in the oldest segments, is removed by a config, rolls past
-    # them, and comes back: it warms up from the hot tail. Its old entries,
+    # them, and comes back: a new life, given no old sample. Its old entries,
     # compacted, are before it.
     size = 600
     m = MemoryMedium()
@@ -487,8 +488,8 @@ def _before_the_hot_tail() -> _Case:
     m = m.crash()
     with open_checked(m, [hot()]) as s:  # segments of 1 MiB from here: no roll
         # One batch, no roll: the newest snapshot, taken while hot was out,
-        # holds no section of it, so hot is not held but warms up, and a
-        # full read meets its old entries with hot in dispatch, cold.
+        # holds no section of it, and a full read meets the entries of its
+        # first life apart from those of the second.
         segments = len(log_of(s).segments())
         _flapping(s, "a", t, 1)
         assert len(log_of(s).segments()) == segments
@@ -506,8 +507,8 @@ def _held_until_its_snapshot() -> _Case:
 
 
 def _a_new_version_warming_up() -> _Case:
-    # v1 records; v2 (another threshold, another identity) warms up over the
-    # same samples, deciding where the record holds only v1's entries.
+    # v1 records; v2 (another threshold, another identity) comes after
+    # those samples, where the record holds only v1's entries.
     def v2() -> Check:
         return Check("hot", CPU, 20.0, independent_by=["host"])
 
@@ -570,12 +571,11 @@ def sound() -> Check:
 
 
 def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence() -> None:
-    # hot records PENDING twice, leaves, returns (warming up from the hot
-    # tail), a roll's snapshot takes its section, it records FIRED, leaves
-    # again and returns again: warmed up from a later hot tail than the one
-    # that decided FIRED, its state differs there. Only the last config that
-    # left it out bounds what is compared; the first one would hold the
-    # returned check to FIRED and quarantine a healthy check.
+    # hot records PENDING, leaves, returns and records PENDING again, a roll's
+    # snapshot takes its section, it records FIRED, leaves again and returns
+    # again. Each life is compared with its own records alone: a check of the
+    # last life held to the FIRED of the one before, whose samples it was never
+    # given, would be quarantined though it is healthy.
     big, tiny = 1 << 20, 64
 
     def hot3() -> Check:
@@ -586,7 +586,7 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
         ([hot3()], big, [[(host("a"), 1, 99.0)], [(host("a"), 2, 99.0)]]),
         ([hot3()], tiny, [[(host("z"), 3, 10.0)]]),  # a roll
         ([], big, []),  # hot leaves
-        ([hot3()], big, []),  # and returns
+        ([hot3()], big, [[(host("a"), 3, 99.0)], [(host("a"), 4, 99.0)]]),  # and returns
         ([hot3()], tiny, [[(host("z"), 4, 10.0)]]),  # a roll: hot's section PENDING 2
         ([hot3()], big, [[(host("a"), 5, 99.0)]]),  # FIRED, recorded
         ([], big, []),  # hot leaves again

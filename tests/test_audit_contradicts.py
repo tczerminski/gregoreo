@@ -352,12 +352,12 @@ def test_a_start_takes_an_audit_that_lost_the_end_of_a_version_it_replaced(
     assert [entry for entry in audit if entry.lsn == second.lsn] == (
         [begun] if delivered else [begun, ended]
     )
-    verify_log(m, None)
+    verify_log(m)
     with open_test_store(m, [new], None, lambda: AT + 4) as store:
         assert in_store(store) == ([] if delivered else [closing])
         again = store.append({"__name__": "up"}, 3, 0.7)
         assert again is not None
-    verify_log(m, None)
+    verify_log(m)
     # It added what the sample decided, and changed nothing before it.
     after = Kept.of(m).audit
     assert after[: len(audit)] == audit

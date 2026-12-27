@@ -12,6 +12,7 @@ from typing import override
 
 import pytest
 
+from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
@@ -52,7 +53,6 @@ from gregoreo.facts.infrastructure.segments import (
     compacted_name,
 )
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import DEFAULT_SEGMENT_SIZE
 from gregoreo.ingest.infrastructure.compaction import Compaction
@@ -78,7 +78,9 @@ from tests.stores import (
     append_reported,
     events_from,
     forget,
+    open_memory_store,
     open_test_store,
+    store_over,
     whole_records,
     writer_of,
 )
@@ -190,7 +192,7 @@ def test_the_store_rolls_once_per_batch_after_its_facts_and_never_at_a_report() 
             return super().roll(snapshot)
 
     check = Check("hot", CPU, threshold=10)
-    store = TimeSeriesStore(Spy(MemoryMedium()), [check])
+    store = store_over(Spy(MemoryMedium()), [check])
     calls.clear()
     store.append(CPU, 1, 1.0)
     assert calls == ["events", "roll"]  # no transition
@@ -330,8 +332,8 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
     log = _recovered(m)
     (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]
     assert delivered.deliveries[0].at == 42
-    with pytest.raises(ValueError, match="duplicate"):
-        open_memory_store(m, [check, Check("hot", CPU, threshold=1)])
+    with pytest.raises(ValueError, match="check"):
+        ingest.open_memory_store(m, [check])
 
 
 # --- a failure at every write ---------------------------------------------

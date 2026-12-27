@@ -36,14 +36,19 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.delivering import delivering
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, copied, log_of, memory_events, open_test_store, with_log
+from tests.stores import (
+    FullReplay,
+    log_of,
+    open_memory_store,
+    open_test_store,
+    store_over,
+    with_log,
+)
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
@@ -298,20 +303,19 @@ def test_changing_independent_by_is_a_new_identity() -> None:
     receiver = Recorder()
     new = cpu_high(independent_by=["cluster"])
     with delivering(open_memory_store(m.crash(), [new]), receiver) as store:
-        pass
-    closing, *announced = receiver.sent
-    assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
-    # One closing for the old alert, then one FIRING per group of the new
-    # identity, at the CheckDefined's LSN. No sample decided them: no value.
-    assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in announced] == [
+        [closing] = receiver.sent
+        assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
+        for batch in scrape({series: row + "  ▲  ▲" for series, row in rows.items()})[2:]:
+            store.append_batch(batch)
+    # One closing for the old alert, then one FIRING per group of the new identity, each after
+    # its whole debounce.
+    fired = receiver.sent[1:]
+    assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in fired] == [
         ({"cluster": "x"}, OK, FIRING),
         ({"cluster": "y"}, OK, FIRING),
     ]
-    assert {n.lsn for n in announced} == {closing.lsn}
-    assert [(n.version, n.value, n.timestamp) for n in announced] == [
-        (new.version, None, 10_000)
-    ] * 2
-    assert [dict(n.labels.pairs)["host"] for n in announced] == ["a", "c"]
+    assert [(n.version, n.timestamp) for n in fired] == [(new.version, 30_000)] * 2
+    assert [dict(n.labels.pairs)["host"] for n in fired] == ["a", "c"]
 
 
 # --- delivery ----------------------------------------------------------------------
@@ -363,23 +367,6 @@ def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
             for d in r.event.deliveries
         ]
     assert [(d.name.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
-
-
-def test_a_start_without_a_subscribed_check_writes_and_sends_nothing() -> None:
-    # A check added at runtime is defined by no fact, so there is none to remove
-    # and none to close it by. Only a test adds one: a check of the config is
-    # defined before it decides.
-    m = MemoryMedium()
-    with open_test_store(m, [cpu_high()], Recorder()) as store:
-        store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
-        store.subscribe(Check("hot", API, threshold=90))
-        store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
-    before = memory_events(copied(m := m.crash()))
-    receiver = Recorder()
-    with open_test_store(m, [cpu_high()], receiver) as store:
-        assert store.owed == ()
-    assert receiver.sent == []
-    assert memory_events(m) == before
 
 
 # --- restore -----------------------------------------------------------------------
@@ -501,8 +488,8 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         a, b = medium_tools.fork(m)
         log = LogWriter(a, 256)
         with (
-            with_log(delivering(TimeSeriesStore(log, [cpu_high()]), down), log) as store,
-            delivering(TimeSeriesStore(FullReplay(b, 256), [cpu_high()]), down) as replayed,
+            with_log(delivering(store_over(log, [cpu_high()]), down), log) as store,
+            delivering(store_over(FullReplay(b, 256), [cpu_high()]), down) as replayed,
         ):
             assert store.owed == replayed.owed
             delivered = {

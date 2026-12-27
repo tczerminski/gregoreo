@@ -145,7 +145,7 @@ def test_a_log_over_the_limit_starts_with_the_checks_it_has(
     before = files(medium)
     _start(medium, _checks("abcde"), AT + 1)
     assert files(medium) == before
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 def test_a_log_over_the_limit_takes_another_version_and_a_removal(
@@ -173,7 +173,7 @@ def test_a_log_over_the_limit_rolls_and_starts_from_its_snapshot(
     assert len(segments(medium)) > 2
     with open_test_store(medium, _checks("abcde"), None, lambda: AT + 2) as store:
         assert list(store.snapshot(1 << 40).definitions) == list("abcde")
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 # --- the command ----------------------------------------------------------------------------
@@ -222,9 +222,9 @@ def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the
     """Another fact that a start writes can be too large, with nothing wrong in the config. An
     operator told that it is would look for a fault in files that have none.
 
-    The definition is written by then, and stays: options were to take it back, by a removal
-    of a check that nobody removed. So each later start meets the same quarantine and is
-    refused, with nothing more written, until the check leaves the config."""
+    The check ran over a sample that a replay raises at. Each start meets the same quarantine
+    and is refused, with nothing written, until the check leaves the config: that start runs it
+    too, and has no quarantine to write of a check that it ends."""
     config, data = tmp_path / "config", tmp_path / "data"
     (config / "checks").mkdir(parents=True)
     data.mkdir()
@@ -234,9 +234,9 @@ def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the
     # 127 labels of 2 + 255 + 2 + 255 bytes are 65,278: a sample's series fits a record. Its
     # labels, the check's identity and an error of 512 characters do not.
     labels = {f"l{n:03}".ljust(LONGEST, "n"): "v" * LONGEST for n in range(127)}
+    _write(config, "new", dict([next(reversed(labels.items()))]))
     with DiskMedium(data, base_of) as medium, open_store(medium, load_config(config)) as store:
         assert store.append(labels, AT, 1.0) is not None
-    _write(config, "new", dict([labels.popitem()]))
     applied, raised = Check.apply, []
 
     def apply(self: Check, entry: Recorded[DomainEvent]) -> None:
@@ -250,7 +250,7 @@ def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the
     def contents() -> dict[Path, bytes]:
         return {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
 
-    left: list[dict[Path, bytes]] = []
+    left = [contents()]
     for _ in range(3):
         raised.clear()
         with pytest.raises(ValueError, match="quarantine exceeds a record"):
@@ -263,7 +263,7 @@ def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the
         assert out == ""
         assert str(config) not in err
         left.append(contents())
-    assert left[0] == left[1] == left[2]
+    assert left[1:] == left[:1] * 3
 
     (config / "checks" / "new.json").unlink()
     with DiskMedium(data, base_of) as medium:
@@ -272,8 +272,8 @@ def test_a_quarantine_no_record_holds_stops_the_shard_until_its_check_leaves_the
             assert store.append(labels, AT + 1, 1.0) is not None
         kept = Kept.of(medium)
     assert [(type(fact.event), fact.event.check) for fact in kept.facts] == [
-        (CheckDefined, "up"),
         (CheckDefined, "new"),
+        (CheckDefined, "up"),
         (CheckRemoved, "new"),
     ]
     assert not any(holds(entry, CheckQuarantined) for entry in kept.events)

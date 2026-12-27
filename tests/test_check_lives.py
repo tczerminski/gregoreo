@@ -21,11 +21,9 @@ from urllib.parse import quote
 import pytest
 
 from gregoreo.__main__ import main
-from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain import Labels, Recorded
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined
-from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.explorer import Explorer
@@ -39,6 +37,7 @@ from tests.check_lives import (
     MINUTE,
     Form,
     Shard,
+    announced,
     check_of,
     forms,
     rows_of,
@@ -305,7 +304,7 @@ def test_a_change_of_one_check_is_no_row_of_another_and_none_of_the_shard_s_time
 # --- the alerts that a definition opens, keeps and closes ---------------------------------
 
 
-@forms
+@announced
 def test_an_alert_opened_and_closed_by_a_definition(shard: Shard) -> None:
     """The last sample, 0.82, is above 0.8 and not above 0.9 or 0.85."""
     first = shard.define("hot", 0.9)
@@ -340,7 +339,7 @@ def _first(page: Node, section: str, cls: str) -> list[str]:
     return segment_states(strip)
 
 
-@forms
+@announced
 def test_an_alert_open_across_two_definitions(shard: Shard) -> None:
     first = shard.define("hot", 0.9)
     shard.samples(0.1, 0.92, 0.94)
@@ -368,7 +367,7 @@ def test_an_alert_open_across_two_definitions(shard: Shard) -> None:
         assert list(evidence["definitions"]) == [first, second, third]
 
 
-@forms
+@announced
 def test_an_alert_opened_by_a_check_defined_again(shard: Shard) -> None:
     """The definition is the same bytes as before the removal, and it opens an alert: a mark,
     a row and the reason, and nothing changed that could be said."""
@@ -411,7 +410,7 @@ def test_a_closing_by_a_removal_is_followed_by_no_state(shard: Shard) -> None:
         assert badge.text() == "closed · removed check"
 
 
-@forms
+@announced
 def test_the_status_page_says_what_opened_an_alert_that_no_sample_did(shard: Shard) -> None:
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.82)
@@ -444,7 +443,7 @@ _OPENINGS: dict[str, tuple[_Story, dict[str, str]]] = {
 }
 
 
-@forms
+@announced
 @pytest.mark.parametrize(("story", "why"), _OPENINGS.values(), ids=_OPENINGS)
 def test_the_row_of_an_open_alert_and_its_page_say_the_same_of_why_it_opened(
     shard: Shard, story: _Story, why: dict[str, str]
@@ -463,7 +462,7 @@ def test_the_row_of_an_open_alert_and_its_page_say_the_same_of_why_it_opened(
         assert why_opened(caught_up(live)) == {("hot", host): said for host, said in why.items()}
 
 
-@forms
+@announced
 def test_every_link_of_an_alert_s_page_lands_on_a_row(shard: Shard) -> None:
     """Also the evidence of a closing that is no row: the definition is what it rests on."""
     shard.define("hot", 0.9)
@@ -558,7 +557,7 @@ def test_a_diagram_of_a_removed_check_holds_no_sample_of_after_its_removal(shard
             assert [float(column.attrs["data-value"]) for column in columns] == [0.1, 0.95]
 
 
-@forms
+@announced
 def test_explain_says_the_definitions_and_the_removal(
     shard: Shard, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -590,7 +589,7 @@ def test_explain_says_the_definitions_and_the_removal(
         assert answer == told.answer
 
 
-@forms
+@announced
 def test_explain_says_a_check_is_defined_again(
     shard: Shard, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -640,10 +639,12 @@ def test_a_change_that_nobody_was_told_of_is_not_sent_since_the_decision_it_made
 
 def test_a_store_writes_what_the_model_writes(tmp_path: Path) -> None:
     """Every fact and decision, its LSN and its causes, and the audit of them: an alert that goes
-    on, one that a definition closes, a removal, and a check defined again."""
+    on, one that a definition closes, a removal, and a check defined again. The model announces
+    nothing here: `ingest` never does."""
 
     def _told_of(form: Form) -> tuple[list[Any], list[Any]]:
         shard = Shard(tmp_path / form, form)
+        shard.announces = False
         shard.define("hot", 0.9)
         shard.samples(0.1, 0.92)
         shard.samples(0.97, host="b")
@@ -661,7 +662,7 @@ def test_a_store_writes_what_the_model_writes(tmp_path: Path) -> None:
     assert by_ingest == by_hand
 
 
-@forms
+@announced
 def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
     shard: Shard,
 ) -> None:
@@ -750,7 +751,7 @@ def test_an_alert_under_a_lost_definition_says_that_it_is_not_recorded(
     assert text.count(f"under {lost}: definition not recorded") == 2  # opened, closed
 
 
-@forms
+@announced
 def test_an_alert_that_a_lost_definition_left_open_is_damage(
     shard: Shard, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -772,19 +773,19 @@ def test_an_alert_that_a_lost_definition_left_open_is_damage(
         assert refused in json.dumps(answer_of(live, "/api/shard")["reader"])
 
 
-# --- a check that raises as it warms up -----------------------------------------------------
+# --- a check that raises as it begins -------------------------------------------------------
 
 
 class _Raises(Check):
-    """Raises at every sample."""
+    """Raises at the first series it is told of: as it begins."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        raise ValueError("no sample is good enough")
+    def apply(self, entry: Recorded) -> None:
+        raise ValueError("no series is good enough")
 
 
 @pytest.mark.parametrize("before", [None, 0.9], ids=["the first one", "a later one"])
-def test_a_quarantine_found_in_a_warm_up_is_told_after_the_definition(
+def test_a_quarantine_of_a_check_as_it_begins_is_told_after_the_definition(
     tmp_path: Path, before: float | None
 ) -> None:
     data = tmp_path / "data"
@@ -809,7 +810,7 @@ def test_a_quarantine_found_in_a_warm_up_is_told_after_the_definition(
 EVIL = '<marquee onstart="alert(1)">'
 
 
-@forms
+@announced
 @pytest.mark.parametrize(
     "name", [EVIL, "a&b", "'\"", "long-" * 51], ids=["tag", "&", "quotes", "long"]
 )

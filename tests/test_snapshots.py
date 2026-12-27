@@ -20,8 +20,6 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
 from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
-    CheckDefined,
-    CheckRemoved,
     Delivered,
     DeliveryRestored,
     DropReason,
@@ -61,7 +59,6 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import SegmentReader, base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from gregoreo.ingest.infrastructure.log_writer import LogWriter, empty_snapshot
@@ -73,19 +70,18 @@ from tests.restart_tools import CPU, LOG_A, LOG_B, Receiver
 from tests.stores import (
     FullReplay,
     KeepingLog,
-    copied,
     delete_oldest,
     forge_snapshots,
     locked_reader,
     log_of,
     medium_of,
-    memory_events,
+    open_memory_store,
     quarantined_check,
     read_segment,
+    store_over,
     whole_records,
     writer_of,
 )
-from tests.test_quarantine import copy_of
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
 # only retention compacts the catalog and these tests run none.
@@ -392,7 +388,7 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
 
     checks = [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]
     with restart_tools.open_restarted_store(m.crash(), checks) as s:
-        # It warmed up from the log and met its bug at the same record.
+        # It is out at the record where it met its bug, as its fact says.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
         state = checks[1].state(SeriesId(1))
         assert state is not None
@@ -422,69 +418,6 @@ class _DecidesNothing(CheckScratchpad):
         pass
 
 
-def test_a_subscribed_check_has_no_section_and_stays_open_at_a_start_without_it() -> None:
-    # No fact defines it, so none can end it: a section of it would hold open an alert that no
-    # start could close. What it told stays open at the receivers, over a roll too.
-    m, told = MemoryMedium(), Receiver()
-    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
-        s.subscribe(Check("sub", CPU, 50.0))
-        s.append(CPU, 1, 99.0)
-        s.roll_and_retain()
-    assert sorted(n.check for n in told.sent) == ["hot", "sub"]
-    snapshot = medium_tools.snapshot_of(m, medium_tools.segments(m)[-1])
-    assert list(snapshot.checks) == [Check("hot", CPU, 50.0).identity]
-    m = m.crash()
-    before, told = memory_events(copied(m)), Receiver()
-    with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)], told) as s:
-        assert s.owed == ()
-    assert told.sent == []
-    assert memory_events(m) == before
-
-
-def test_a_check_without_a_codec_warms_up() -> None:
-    class Plain:
-        """A DecidingProjection that is no Check: it has no section, so it replays everything."""
-
-        name, version, identity = "plain", "v", "plain@v"
-
-        def __init__(self) -> None:
-            self.seen: list[int] = []
-
-        def apply(self, entry: Recorded) -> None:
-            self.seen.append(entry.lsn)
-
-        def drain(self) -> list[AlertTransition]:
-            return []
-
-        def decided(self) -> list[Decision]:
-            return []
-
-        def scratchpad(self) -> CheckScratchpad:
-            return _DecidesNothing()
-
-        def alerts(self) -> list[Alert]:
-            return []
-
-    # It replays the hot tail: a check warms up from the last two segments
-    # (docs/adr/0040, "The hot tail"), and a start reads nothing older
-    # (docs/adr/0042), but the definitions of the series alive below it, from
-    # the catalog. Before, it saw every event the live check had seen, then
-    # everything but the samples before the hot tail.
-    m = MemoryMedium()
-    live = Plain()
-    with restart_tools.open_restarted_store(m, [live]) as s:
-        s.append(CPU, 1, 1.0)
-        s.append(CPU, 2, 1.0)
-        seen = list(live.seen)
-        defined = {r.lsn for r in log_of(s).replay(0) if isinstance(r.event, SeriesDefined)}
-    plain = Plain()
-    with restart_tools.open_restarted_store(m.crash(), [plain]) as s:
-        hot = log_of(s).hot_tail_start()
-        expected = [lsn for lsn in seen if lsn >= hot or lsn in defined]
-        assert expected != seen  # a sample before the hot tail was held back
-        assert plain.seen[: len(expected)] == expected
-
-
 def test_out_of_order_guard_survives_deleted_samples() -> None:
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, []) as s:
@@ -503,45 +436,6 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
         with pytest.raises(OutOfOrderSample):
             s.append(CPU, 6, 2.0)  # ...and still nothing at or before 6 gets in
         s.append(CPU, 7, 2.0)
-
-
-def test_a_config_announcement_owed_in_a_snapshot_survives() -> None:
-    # An announcement has no value (no sample decided it); owed, it is in the snapshot.
-    m = MemoryMedium()
-    with restart_tools.open_restarted_store(m, [], receiver=restart_tools.down()) as s:
-        s.append(CPU, 1, 99.0)
-    m = m.crash()
-    with restart_tools.open_restarted_store(
-        m, [Check("hot", CPU, 50.0)], restart_tools.down()
-    ) as s:
-        [announced] = s.owed
-        assert isinstance(announced, AlertTransition)
-        assert announced.value is None
-        s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
-    m = m.crash()
-    assert [
-        restart_tools.plain(n)
-        for n in medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).owed
-    ] == [restart_tools.plain(announced)]
-    with restart_tools.open_restarted_store(
-        m, [Check("hot", CPU, 50.0)], restart_tools.down()
-    ) as s:
-        assert [restart_tools.plain(n) for n in s.owed] == [restart_tools.plain(announced)]
-
-
-def test_an_alert_that_a_definition_announced_is_open_in_a_snapshot_at_the_definition() -> None:
-    # Live and after a restart alike, though no sample has decided anything since.
-    m = MemoryMedium()
-    with restart_tools.open_restarted_store(m, []) as s:
-        s.append(CPU, 1, 99.0)
-    hot = Check("hot", CPU, 50.0)
-    taken = []
-    for _ in range(2):
-        with restart_tools.open_restarted_store(m, [Check("hot", CPU, 50.0)]) as s:
-            taken.append(s.snapshot(1 << 40))
-    at = taken[0].definitions["hot"].lsn
-    opened = (hot.identity, Labels.of({}), at, Alert.State.FIRING)
-    assert [one.open_alerts.decided for one in taken] == [(opened,), (opened,)]
 
 
 def test_a_snapshot_owes_only_the_one_that_failed_of_two_of_one_lsn() -> None:
@@ -605,7 +499,7 @@ def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
 
     log = StartsWithoutSnapshot()
     with pytest.raises(MalformedState, match="segment 0: no snapshot to replay from"):
-        TimeSeriesStore(log, restart_tools.default_checks(), clock=lambda: 0)
+        store_over(log, restart_tools.default_checks(), clock=lambda: 0)
 
 
 def _forge_times_of_an_undefined_series(s: TimeSeriesStore) -> None:
@@ -1102,16 +996,17 @@ def _both(m: MemoryMedium, checks: Callable[[], Sequence[Check]]) -> tuple[Any, 
     a, b = medium_tools.fork(m)
     out = []
     for medium, log in ((a, LogWriter), (b, FullReplay)):
-        given = checks()
-        with restart_tools.open_restarted_store(medium, given, restart_tools.down(), log=log) as s:
+        with restart_tools.open_restarted_store(
+            medium, checks(), restart_tools.down(), log=log
+        ) as s:
             owed = [restart_tools.plain(n) for n in s.owed]
-            out.append((owed, restart_tools.checked(s, given)))
+            out.append((owed, restart_tools.checked(s)))
     return tuple(out)
 
 
 def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     # The FIRING is owed and in the snapshot when the check is removed; its
-    # closing supersedes it on both paths, and a re-add announces afresh.
+    # closing supersedes it on both paths, and a re-add has nothing to say yet.
 
     def hot() -> list[Check]:
         return [Check("hot", CPU, 50.0)]
@@ -1130,24 +1025,7 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     m = m.crash()
     subject, replayed = _both(m, hot)
     assert subject == replayed
-    owed = subject[0]
-    assert [p[0] for p in owed] == ["CheckClosing", "AlertTransition"]
-    assert fired not in [p[6] for p in owed if p[0] == "AlertTransition"]  # its LSN
-
-
-def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
-    m = MemoryMedium()
-    with restart_tools.open_restarted_store(m, [], restart_tools.down()) as s:
-        s.append(CPU, 1, 1.0)
-        s.subscribe(Check("hot", CPU, 50.0))
-        s.append(CPU, 2, 99.0)  # owed live, and in the snapshot of this roll
-        assert len(s.owed) == 1
-    m = m.crash()
-    assert len(medium_tools.snapshot_of(m, medium_tools.segments(m)[-1]).owed) == 1
-    subject, replayed = _both(m, lambda: [Check("hot", CPU, 50.0)])
-    assert subject == replayed
-    # Not applied when it decided: nothing owed; configured now, it announces.
-    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", Alert.State.FIRING)]
+    assert [p[0] for p in subject[0]] == ["CheckClosing"]
 
 
 def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> None:
@@ -1229,10 +1107,10 @@ CONFIGS: list[Callable[[], list[Check]]] = [
         Check("late", CPU, 50.0, debounce=Samples(1)),
     ],
     list,
-    # One alert per host (docs/adr/0028), and the subscribed check configured.
+    # One alert per host (docs/adr/0028).
     lambda: [
         Check("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
-        _sub(),
+        Check("sub", CPU, 70.0, independent_by=["host"]),
     ],
     # A check that raises in a bad environment (problems as facts).
     lambda: [Check("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
@@ -1270,11 +1148,6 @@ class Fragile(Check):
         return super().evaluate(current, sample)
 
 
-def _sub() -> Check:
-    """The check the machine subscribes at runtime; one config lists it too."""
-    return Check("sub", CPU, 70.0, independent_by=["host"])
-
-
 SIZE = 200
 
 # The scrapers' configs a restart picks from (docs/adr/0034): a timeout of
@@ -1293,13 +1166,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
     states and the same bytes. Config changes remove identities and bring
-    them back; a check subscribed at runtime is gone or announced at the
-    next start.
-
-    Checks warm up from the hot tail: the reference's checks are each held to
-    the hot tail of the moment they started (restart_tools.warming_from, `since`), which
-    the subject's checks reach by their own path (a warm-up from the hot
-    tail, or a snapshot section that carries one).
+    them back: each time a check begins at its definition, with nothing from
+    before it, and a restart goes on from there by either path, a section or
+    the whole of its life (docs/adr/0089).
 
     Scraping clusters too (docs/adr/0034): two clusters of replicas a and b send
     samples now and then, a little late or on time, so leaders are elected,
@@ -1315,7 +1184,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     SegmentCompacted fact and keeps the `.seg`. "The same bytes" then means
     the same records: each `.col` expands to the reference's `.seg`
     (medium_tools.logical), but for the open job's partial one. A store that compacted
-    restarts, warms up, decides and audits as one that never did.
+    restarts, decides and audits as one that never did.
     """
 
     # The clusters' series: cpu, so the checks see the leader's stream.
@@ -1329,109 +1198,23 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.scrapers = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
-        # Every check object each store was given, at its start or by a
-        # subscribe since: what `restart_tools.checked` reads states from.
-        self.given: tuple[list[Check], list[Check]] = ([], [])
-        # Identity -> the hot tail's start when its check last started: the
-        # first sample the reference's check of it is to see.
-        self.since: dict[str, int] = {}
-        # The identities configured at the last start.
-        self.running: set[str] = set()
-        # Identity -> each check object of it the stores began, at a start
-        # or a subscribe: (the log's end then, where its memory begins). A
-        # snapshot section was written by the last one begun at or before
-        # its LSN.
-        self.incarnations: dict[str, list[tuple[int, int]]] = {}
         # The compaction open on both stores, begun and not yet committed,
         # aborted or cancelled: None between jobs, and after every start
         # (a closed store's job is gone; recovery resolves its `.col`).
         self.job: _Job | None = None
         self.start()
 
-    def _checks(self) -> tuple[list[Check], list[Check]]:
-        """This start's checks: the subject's, and the reference's held to the hot
-        tail its state began at.
-
-        As the subject's recovery decides, read from a copy of its log (the
-        medium is left alone), before this start writes anything:
-        - a check the newest snapshot has a section for, which no fact after
-          the snapshot ended (its removal, or another definition of its name),
-          is restored from it: its memory is that of the check object that
-          wrote the section (the last one begun at or before the snapshot's
-          LSN). A check removed and brought back, with no roll in between, is
-          not restored (docs/adr/0040, "The hot tail"; _hold): the
-          CheckRemoved follows the snapshot;
-        - else one configured at the start before goes on: it is
-          quarantined, whose decisions before its L the subject keeps from
-          the snapshot, or started with no roll since, so it warms up from
-          the same hot tail again;
-        - else it starts now, from the hot tail as it is. So does a check
-          subscribed since the start before: it is defined by no fact, so no
-          snapshot has a section for it.
-        Options were keying on the sections alone (wrong for a quarantined
-        check) or on running alone (wrong for one that comes back to a
-        section); the incarnations are what both need.
-        """
-        log = LogWriter(copy_of(self.media[0]), SIZE)
-        try:
-            snapshot, events = log.recover()
-            removed: set[str] = set()
-            for entry in events:
-                fact = entry.event
-                if isinstance(fact, CheckDefined | CheckRemoved) and entry.lsn > snapshot.lsn:
-                    removed |= {
-                        identity
-                        for identity in snapshot.checks
-                        if identity.rpartition("@")[0] == fact.check
-                        and (isinstance(fact, CheckRemoved) or identity != fact.identity)
-                    }
-            log.finish_recovery()  # the active segment's end is known only then
-            hot, end = log.hot_tail_start(), log.segments()[-1].end
-        finally:
-            log.close()
-        subject, reference = CONFIGS[self.config](), CONFIGS[self.config]()
-        froms = {}
-        for check in subject:
-            lives = self.incarnations.setdefault(check.identity, [])
-            if check.identity in snapshot.checks and check.identity not in removed:
-                # Begun at or before the snapshot's LSN: the last such
-                # object wrote the section. Equality is an object begun at
-                # the log's end with nothing written after it before the
-                # roll that took the snapshot (a start that writes nothing,
-                # for its checks are in force, then a delivery that rolls a
-                # full segment: a start never rolls). That
-                # object was running when the snapshot was taken, so its
-                # memory is the section's. An object begun after a roll is
-                # past the snapshot's LSN: the log end counts the new
-                # segment's header and snapshot records.
-                froms[check.identity] = [h for at, h in lives if at <= snapshot.lsn][-1]
-            elif check.identity in self.running:
-                froms[check.identity] = lives[-1][1]
-            else:
-                froms[check.identity] = hot
-            # This start's check object, whatever its memory: the sections
-            # it writes at later rolls carry that memory.
-            lives.append((end, froms[check.identity]))
-        self.since = froms
-        self.running = {c.identity for c in subject}
-        reference = [restart_tools.warming_from(c, froms[c.identity]) for c in reference]
-        self.given = (subject, reference)
-        return self.given
-
     def start(self) -> None:
-        checks = self._checks()
         self.stores = [
             restart_tools.open_restarted_store(
                 m,
-                configured,
+                CONFIGS[self.config](),
                 n,
                 segment_size=SIZE,
                 log=log,
                 scrapers=SCRAPERS_CONFIGS[self.scrapers],
             )
-            for m, n, log, configured in zip(
-                self.media, self.receivers, (LogWriter, Reference), checks, strict=True
-            )
+            for m, n, log in zip(self.media, self.receivers, (LogWriter, Reference), strict=True)
         ]
 
     def _batch(self, values: list[float]) -> list[Any]:
@@ -1488,25 +1271,6 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             self.append(values)
         finally:
             Fragile.bad = False
-
-    @rule()
-    def subscribe(self) -> None:
-        # Added at runtime, defined by no fact: at the next start it is gone,
-        # with no word of it, or defined and announced if configured then.
-        subject, _ = self.stores
-        # A name is taken once, by a check that is quarantined too.
-        if not any(check.name == "sub" for check in self.given[0]):
-            # It starts now, from the subject's hot tail; the reference's
-            # log says the whole log is its hot tail, so the check itself
-            # holds back what is before (restart_tools.warming_from).
-            hot = log_of(subject).hot_tail_start()
-            end = log_of(subject).segments()[-1].end
-            self.incarnations.setdefault(_sub().identity, []).append((end, hot))
-            self.since[_sub().identity] = hot
-            for store, given in zip(self.stores, self.given, strict=True):
-                check = _sub() if store is subject else restart_tools.warming_from(_sub(), hot)
-                store.subscribe(check)
-                given.append(check)
 
     # Compaction, a step at a time, as the serve loop will take it between
     # batches (compactor.py): begin, slices, then commit or abort, each its own
@@ -1617,8 +1381,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         """The process dies at the n-th write of a batch or, if the batch has fewer, at the
         n-th of the report after it. Nobody reports unless both stores took the whole batch:
         a subject with retention may write more in it than its reference (a new generation of
-        the catalog), and die where the reference lived. A report then taken by one alone
-        would tell of an alert that the other forgot, that of a check added while running."""
+        the catalog), and die where the reference lived."""
         batch = self._batch(values)
         died = False
         for m, store in zip(self.media, self.stores, strict=True):
@@ -1645,9 +1408,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert [restart_tools.plain(n) for n in subject.owed] == [
             restart_tools.plain(n) for n in reference.owed
         ]
-        assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
-            reference, self.given[1]
-        )
+        assert restart_tools.checked(subject) == restart_tools.checked(reference)
         assert restart_tools.held(subject) == restart_tools.held(reference)
         # The audit too (docs/adr/0031): the same entries, and since the two
         # media must hold the same bytes, the same audit file.
@@ -1721,23 +1482,10 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts() -> None:
     machine.start()  # a restart, from the snapshots
     machine.the_same()
     assert len(medium_tools.segments(machine.media[0])) > 2
-    # Config 2's "hot" is a new identity: it warmed up from a hot tail past
-    # the log's first samples, on both paths alike.
-    assert machine.since[CONFIGS[2]()[0].identity] > 0
-    machine.teardown()
-
-
-def test_the_state_machine_leaves_a_subscribed_check_alike_on_both_paths() -> None:
-    # What the subscribe rule is there for: no fact defines a runtime check, so a start
-    # without it has nothing to remove, and neither path closes the FIRING that went out.
-    machine = SnapshotEquivalence()
-    machine.subscribe()
-    machine.append([99.0, 10.0])
-    machine.the_same()
-    machine.restart(0)
-    machine.the_same()
-    for receiver in machine.receivers:
-        assert [n.check for n in receiver.sent if isinstance(n, CheckClosing)] == ["flap"]
+    # Config 2's "hot" is a new identity: it knows the series and none of their samples.
+    for store in machine.stores:
+        assert CONFIGS[2]()[0].identity in dict(restart_tools.checked(store))
+        assert store.owed == ()
     machine.teardown()
 
 
@@ -1840,7 +1588,7 @@ def test_the_state_machine_compacts_on_one_path_only() -> None:
     # What the compact rule is there for: the subject's older segments
     # become `.col`, the reference's stay `.seg` under the same facts, and
     # both restart into the same state, from a snapshot and from the whole
-    # log, with a check that warms up over compacted history.
+    # log, with a check that comes when some history is compacted.
     machine = SnapshotEquivalence()
     for _ in range(8):
         machine.append([99.0, 10.0, 60.0])
@@ -1850,7 +1598,7 @@ def test_the_state_machine_compacts_on_one_path_only() -> None:
     cols = [n for n in medium_tools.segments(machine.media[0]) if n.endswith(".col")]
     assert len(cols) == 2
     assert not [n for n in medium_tools.segments(machine.media[1]) if n.endswith(".col")]
-    machine.restart(2)  # a new identity: it warms up from the hot tail
+    machine.restart(2)  # a new identity
     machine.the_same()
     machine.crash_during_a_batch([99.0, 99.0], 3, torn=True)
     machine.the_same()

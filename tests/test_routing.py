@@ -31,13 +31,18 @@ from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.check_facts import AT, UP, UP_BUNDLE
-from tests.delivering import report_all
 from tests.log_tools import segment_file
-from tests.stores import append_reported, disk_events, holds, log_of, open_disk_store
+from tests.stores import (
+    append_reported,
+    disk_events,
+    holds,
+    log_of,
+    open_disk_store,
+    open_memory_store,
+)
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -131,7 +136,7 @@ def test_routing_changes_no_decision(path: Path) -> None:
 
 
 def test_routes_are_rebuilt_on_restart(path: Path) -> None:
-    with open_disk_store(path) as store:
+    with open_disk_store(path, projections=[CountingCheck("cpu", {"__name__": "cpu"})]) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
     check = CountingCheck("cpu", {"__name__": "cpu"})
@@ -144,17 +149,17 @@ def test_routes_are_rebuilt_on_restart(path: Path) -> None:
     assert state.firing
 
 
-def test_a_subscribed_check_is_routed_for_old_and_new_series(path: Path) -> None:
+def test_a_check_is_routed_for_the_series_there_were_and_for_new_ones(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
-        check = CountingCheck("cpu", {"__name__": "cpu"})
-        store.subscribe(check)
-        assert check.samples == 1  # warm-up: the cpu sample only
+    check = CountingCheck("cpu", {"__name__": "cpu"})
+    with open_disk_store(path, [check]) as store:
+        assert check.samples == 0  # none from before its definition
         store.append(CPU_A, timestamp=1, value=1.0)
-        store.append(CPU_B, timestamp=1, value=1.0)  # a series defined after subscribing
+        store.append(CPU_B, timestamp=1, value=1.0)  # a series defined after the check
         store.append(MEM, timestamp=1, value=1.0)
-    assert check.samples == 3
+    assert check.samples == 2
     assert {sid for sid, s in check.states().items() if s.firing} == {1, 3}
 
 
@@ -255,7 +260,7 @@ def _append_problems(store: TimeSeriesStore) -> None:
 def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
     # As a Delivered: about the store, not about series, so never to an
     # Observer, and so never to a check (checks are Observers).
-    with open_disk_store(path) as store:
+    with open_disk_store(path, projections=[FactsCheck("cpu", {"__name__": "cpu"})]) as store:
         store.append(CPU_A, timestamp=0, value=1.0)
         _append_problems(store)
     plain, observer, check = Facts(), Facts("cpu"), FactsCheck("cpu", {"__name__": "cpu"})
@@ -266,10 +271,8 @@ def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
         late_plain, late_observer = Facts(), Facts("cpu")
         store.subscribe(late_plain)  # warm-up
         store.subscribe(late_observer)
-        late_check = FactsCheck("late", {"__name__": "cpu"})
-        store.subscribe(late_check)  # a check's warm-up: no facts either
         assert late_plain.facts == PROBLEMS
-        assert late_observer.facts == late_check.facts == []
+        assert late_observer.facts == []
         assert store.quarantined == ()
 
 
@@ -319,7 +322,7 @@ VALUES = [1.0, 1.0, 0.1, 0.1, 1.0, 1.0]
 
 
 def _run(
-    directory: Path, configured: int
+    directory: Path, configured: int, samples: int | None = None
 ) -> tuple[list[IdentityCounting], IdentityCounting, list[tuple[int, int, int]]]:
     """`configured` checks, the last one on series `a` (CPU_A), the others on
     host b, which no sample has; each check's counts after the store opened
@@ -330,7 +333,7 @@ def _run(
     with open_disk_store(directory, projections=checks) as store:
         store.append(CPU_A, timestamp=0, value=VALUES[0])
         set_up = [c.counts() for c in checks]
-        for ts, value in enumerate(VALUES[1:], start=1):
+        for ts, value in enumerate(VALUES[1:samples], start=1):
             store.append(CPU_A, timestamp=ts, value=value)
     return others, routed, set_up
 
@@ -365,13 +368,12 @@ def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_p
 
 
 def test_a_routed_check_computes_its_definition_at_a_start_alone(tmp_path: Path) -> None:
-    # Three times at most over the whole run, all at the start (for its version, to see that
-    # it can be recorded, to record it), whatever the number of samples: a check's definition is fixed when it is built
+    # As often over 5 samples as over 50, all at the start: a check's definition is fixed when it is built
     # (its name, matcher and parameters, and the release's evaluation
     # semantics), so its version never changes, and a sample that computed it
     # would hash the same bytes again.
-    _, routed, _ = _run(tmp_path / "data", 50)
-    assert routed.definitions <= 3
+    [few, many] = [_run(tmp_path / str(samples), 2, samples)[1].definitions for samples in (5, 50)]
+    assert few == many
 
 
 def test_a_sample_asks_no_protocol_whether_its_route_decides(
@@ -484,9 +486,9 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
     assert m.content(segment_file(0))[-1] == (recorded.lsn - 29, 31, UP_BUNDLE)
 
     plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
-    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    later, later_observer = Told(), ToldObserver()
     with open_memory_store(m, [plain, observer, check]) as store:
-        for projection in (later, later_observer, later_check):
+        for projection in (later, later_observer):
             store.subscribe(projection)
         store.append(CPU_A, timestamp=1, value=1.0)
         # A start audits what the log holds and the audit lacks, then defines its own check.
@@ -500,8 +502,9 @@ def test_a_definition_reaches_plain_projections_and_no_check() -> None:
         assert [(entry.lsn, entry.event) for entry in defined] == [
             (entry.lsn, entry.defined) for entry in audited
         ]
-    for untold in (observer, check, later_observer, later_check):
-        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 2
+    # The check is in force from its own definition on, after the first sample.
+    for untold, samples in ((observer, 2), (check, 1), (later_observer, 2)):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == samples
         assert not any(isinstance(entry.event, CheckDefined) for entry in untold.entries)
 
 
@@ -522,15 +525,15 @@ def test_a_removal_reaches_plain_projections_and_no_check() -> None:
     assert recorded.context == (definition.lsn,)
 
     plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
-    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    later, later_observer = Told(), ToldObserver()
     with open_memory_store(m, [plain, observer, check]) as store:
-        for projection in (later, later_observer, later_check):
+        for projection in (later, later_observer):
             store.subscribe(projection)
         assert store.quarantined == ()
     for told in (plain, later):
         assert [e for e in told.entries if isinstance(e.event, CheckRemoved)] == [recorded]
-    for untold in (observer, check, later_observer, later_check):
-        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
+    for untold, samples in ((observer, 1), (check, 0), (later_observer, 1)):
+        assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == samples
         assert not any(isinstance(entry.event, CheckRemoved) for entry in untold.entries)
 
 
@@ -539,66 +542,14 @@ def test_an_observer_subscribed_late_is_not_told_of_the_scrapers(kind: type[Doma
     # Live no observer is told who sends the samples, so its warm-up passes it by as well.
     m = MemoryMedium()
     plain, observer, check = Told(), ToldObserver(), ToldCheck("cpu")
-    later, later_observer, later_check = Told(), ToldObserver(), ToldCheck("later")
+    later, later_observer = Told(), ToldObserver()
     with open_memory_store(m, [plain, observer, check], scrapers=ScrapersConfig()) as store:
         store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
-        for projection in (later, later_observer, later_check):
+        for projection in (later, later_observer):
             store.subscribe(projection)
         assert store.quarantined == ()
     for told in (plain, later):
         assert sum(isinstance(entry.event, kind) for entry in told.entries) == 1
-    for untold in (observer, check, later_observer, later_check):
+    for untold in (observer, check, later_observer):
         assert sum(isinstance(entry.event, SampleAppended) for entry in untold.entries) == 1
         assert not any(isinstance(entry.event, kind) for entry in untold.entries)
-
-
-class ToldDecider(Told):
-    """A check by its protocol alone, which names no series it wants: `observes` is absent,
-    or None. It keeps every entry, and a real check decides for it."""
-
-    def __init__(self, name: str, *, absent: bool) -> None:
-        super().__init__()
-        self._check = Check(name, {"__name__": "cpu"}, 0.9)
-        self.name, self.version, self.identity = name, self._check.version, self._check.identity
-        self.drain, self.decided = self._check.drain, self._check.decided
-        self.scratchpad, self.alerts = self._check.scratchpad, self._check.alerts
-        if not absent:
-            self.observes = None
-
-    @override
-    def apply(self, entry: Recorded) -> None:
-        super().apply(entry)
-        self._check.apply(entry)
-
-
-@pytest.mark.parametrize("absent", [True, False], ids=["absent", "None"])
-def test_a_check_that_names_no_series_is_told_late_what_it_is_told_live(*, absent: bool) -> None:
-    # It is no Observer, so what keeps the definitions and the recorded decisions from it is
-    # that it decides. The rest it is told as any projection that is no Observer. What it
-    # decides is recorded nowhere, as no fact defines it, so a real check stands beside it.
-    from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-
-    m = MemoryMedium()
-    log = LogWriter(m)
-    list(log.recover()[1])
-    log.finish_recovery()
-    definition = append_reported(log, CheckDefined.of(UP, AT))
-    fact = CheckRemoved(definition.event.check, definition.event.version, AT + 1)
-    append_reported(log, fact, definition.lsn)
-    log.close()
-
-    plain, check = Told(), ToldDecider("cpu", absent=absent)
-    later, later_check = Told(), ToldDecider("later", absent=absent)
-    assert isinstance(later_check, DecidingProjection)
-    real = Check("real", {"__name__": "cpu"}, 0.9)
-    with open_memory_store(m, [plain, check, real], scrapers=ScrapersConfig()) as store:
-        store.append({**CPU_A, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 1.0)
-        assert [name.check for name in report_all(store)] == ["up", "cpu", "real"]
-        store.subscribe(later)
-        store.subscribe(later_check)
-        assert store.quarantined == ()
-    untold = {CheckDefined, CheckRemoved, SeriesPhaseChanged, AlertChanged}
-    for told in (plain, later):
-        assert {type(entry.event) for entry in told.entries} >= untold
-    assert not {type(entry.event) for entry in check.entries} & untold
-    assert later_check.entries == check.entries

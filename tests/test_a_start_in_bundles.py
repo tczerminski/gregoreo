@@ -22,12 +22,10 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, Recorded, Sample
+from gregoreo.facts.domain import CheckQuarantined, Recorded, SeriesDefined
 from gregoreo.facts.domain.audit import CheckDefinedEntry
-from gregoreo.facts.domain.checks import Alert, Check, CheckClosing
-from gregoreo.facts.domain.checks.base import AlertTransition
+from gregoreo.facts.domain.checks import Check, CheckClosing
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
@@ -41,7 +39,6 @@ from tests.check_facts import (
     HOT_60_IDENTITY,
     HOT_65,
     NEW,
-    NEW_IDENTITY,
     UP,
     UP_IDENTITY,
 )
@@ -140,7 +137,7 @@ def test_a_first_start_with_two_checks_is_one_record(tmp_path: Path) -> None:
     with DiskMedium(tmp_path, base_of) as medium:
         [(record, payload)] = _payloads(medium)
         kept = Kept.of(medium)
-        verify_log(medium, None)
+        verify_log(medium)
     assert payload == payload_of(definition_of(CPU_90), definition_of(UP), at=LATER)
     assert len(payload) == 12 + 160 + 149 == 321
     # By name: `cpu_high`, 160 bytes, then `up`.
@@ -157,7 +154,7 @@ def test_a_removal_a_redefinition_and_a_definition_are_one_record(tmp_path: Path
     assert _traced(tmp_path, _new(), _hot(65.0)) == _written("log", "audit")
     with DiskMedium(tmp_path, base_of) as medium:
         [(begun, _), (record, payload)] = _payloads(medium)
-        verify_log(medium, None)
+        verify_log(medium)
     # `hot` and `up`: 153 bytes of the first, then the second. Then the removal's 32 bytes and
     # the 161 of the redefinition.
     hot, gone = begun + FIRST, begun + FIRST + 153
@@ -221,7 +218,7 @@ def test_a_first_start_fills_each_record_before_the_next(
     assert [len(record) for record in names] == each
     assert [name for record in names for name in record] == [f"c{n:04}" for n in range(count)]
     assert len(segments(medium)) == 1
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 @pytest.mark.parametrize(("last", "each"), [(16_356, [4]), (16_357, [3, 1])])
@@ -289,7 +286,7 @@ def test_a_removal_takes_what_its_name_takes(count: int, each: list[int]) -> Non
     names = _facts_in_each(medium)[begun:]
     assert [len(record) for record in names] == each
     assert [name for record in names for name in record] == [f"c{n:04}" for n in range(count)]
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 def test_removals_and_definitions_share_the_records_in_one_order() -> None:
@@ -316,7 +313,7 @@ def test_removals_and_definitions_share_the_records_in_one_order() -> None:
     assert kept.in_force == kept.in_force_by_audit
     assert list(kept.in_force) == ["a", "b", "c", "d", "e"]
     assert {at for _, at, _ in records(medium)[2:]} == {LATER}
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 # --- what a record costs --------------------------------------------------------------------
@@ -394,17 +391,11 @@ def test_what_a_record_decides_is_owed_in_the_order_of_its_facts() -> None:
     [_, (record, _, _)] = records(medium)
     removed = record + FIRST
     redefined = removed + 32
-    defined = redefined + 1 + 1 + 8 + 2 + 149
     assert owed == [
         ("closing", UP_IDENTITY, removed),
-        # At one LSN the closing first, then what the later version says.
+        # The closing alone: the later version, and `new`, say nothing before a sample.
         ("closing", HOT_60_IDENTITY, redefined),
-        ("firing", Check("hot", TEMP, 61.0).identity, redefined),
-        ("firing", NEW_IDENTITY, defined),
     ]
-    assert [one.from_state for one in store.owed if isinstance(one, AlertTransition)] == [
-        Alert.State.OK
-    ] * 2
     assert handed_on(medium) == in_store(store)
 
 
@@ -456,7 +447,7 @@ def test_a_crash_between_two_records_leaves_the_first_and_the_next_start_writes_
     assert [fact.event.at for fact in kept.facts] == [LATER] * 3 + [LATER + 1]
     assert in_force == {fact.event.check: fact for fact in kept.facts}
     assert kept.audited == kept.said
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 class _Told:
@@ -538,7 +529,7 @@ def test_a_crash_at_any_write_of_a_start_of_several_records_recovers() -> None:
         left.add((len(found.facts) - 4, len(found.audited) - 4))
         _start(medium, *wanted())
         assert files(medium) == files(whole)
-        verify_log(medium, None)
+        verify_log(medium)
 
     # A record and its audit, twice.
     assert for_each_failure(scenario, check) == 4
@@ -549,11 +540,13 @@ def test_a_crash_at_any_write_of_a_start_of_several_records_recovers() -> None:
 
 
 class _Raises(Check):
-    """Raises at every sample."""
+    """Raises at the first series it is told of: as it begins, if there is one."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        raise ValueError("no sample is good enough")
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SeriesDefined):
+            raise ValueError("no series is good enough")
+        super().apply(entry)
 
 
 def _said(medium: MemoryMedium | DiskMedium) -> list[str]:
@@ -591,7 +584,7 @@ def test_a_check_that_raises_at_its_definition_is_quarantined_right_after_its_re
 ) -> None:
     _sampled(tmp_path, {"__name__": "up"}, {"job": "api"})
     checks = [Check("ok", {"job": "api"}, 0.5), _Raises("up", {"__name__": "up"}, 0.5)]
-    # The record, the quarantine, and one write of the audit with both and the announcement.
+    # The record, the quarantine, and one write of the audit with both.
     assert _traced(tmp_path, *checks) == _written("log", "log", "audit")
     with DiskMedium(tmp_path, base_of) as medium:
         [record] = records(medium)
@@ -603,7 +596,7 @@ def test_a_check_that_raises_at_its_definition_is_quarantined_right_after_its_re
     assert len(record[2]) == 2
     assert quarantine.lsn >= up_.lsn + 149
     [*_, write] = audit_writes(tmp_path).values()
-    assert [entry.lsn for entry in write] == [ok.lsn, ok.lsn, up_.lsn, quarantine.lsn]
+    assert [entry.lsn for entry in write] == [ok.lsn, up_.lsn, quarantine.lsn]
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert _traced(tmp_path, *checks) == []
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
@@ -633,4 +626,4 @@ def test_the_quarantines_of_a_record_stand_between_it_and_the_next_in_the_order_
     assert once == order
     with DiskMedium(tmp_path, base_of) as medium:
         assert _said(medium) == said
-        verify_log(medium, None)
+        verify_log(medium)

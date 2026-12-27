@@ -34,7 +34,6 @@ from gregoreo.facts.domain.checks import AlertTransition, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.port import serving
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.application.admission import BatchResult
@@ -45,7 +44,14 @@ from tests.ingest_process import ROOT
 from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
 from tests.serving import WAIT, Exited, Gate, Samples, closes_of, exited, raising
 from tests.serving_port import Compaction, serving_port
-from tests.stores import copied, disk_events, fd_path, memory_events, open_disk_store
+from tests.stores import (
+    copied,
+    disk_events,
+    fd_path,
+    memory_events,
+    open_disk_store,
+    open_memory_store,
+)
 from tests.test_broad_handlers import Dies
 
 _LOGGER = "gregoreo.ingest.adapters.port.serving"

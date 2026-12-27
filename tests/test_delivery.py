@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, override
 
@@ -16,17 +17,17 @@ from gregoreo.facts.domain import (
     Recorded,
     SampleAppended,
 )
+from gregoreo.facts.domain.audit import DeliveryRestoredEntry
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckClosing, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.delivering import Receiver, delivering, hand_on
 from tests.faults import for_each_failure
-from tests.stores import disk_events, memory_events, open_disk_store
+from tests.stores import copied, disk_events, memory_events, open_disk_store, open_memory_store
 from tests.test_drop_series import store_on as _shard_store
 from tests.test_retention import Clock
 
@@ -412,21 +413,30 @@ def test_a_healthy_turn_with_nothing_owed_writes_no_fact() -> None:
 
 
 def test_restored_is_written_by_a_start_with_nothing_owed() -> None:
-    # A check added at runtime owes nothing across a restart (its decisions
-    # are not replayed), so nothing is owed any more, and nothing was sent:
-    # the problem must still close.
-    medium = MemoryMedium()
-    store = _store_on(medium, (), FlakyReceiver(down=True))
-    store.subscribe(cpu_high())
+    # A crash between the Delivered and the DeliveryRestored that follows it: nothing is owed
+    # any more, so no later delivery would close the problem. The start does, and audits it at
+    # once: until the next write no other would.
+    medium, down = MemoryMedium(), FlakyReceiver(down=True)
+    store = _store_on(medium, [cpu_high()], down)
     store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailed
     assert [p.kind for p in store.problems()] == ["delivery_failed"]
+    down.down = False
+    medium.fail_after(2)  # the Delivered, then the DeliveryRestored
+    with suppress(SimulatedCrash):
+        store.roll_and_retain()
 
     medium = medium.crash()
+    assert [type(f) for f in _problem_facts(copied(medium))] == [DeliveryFailed, Delivered]
     receiver = FlakyReceiver()
-    store = _store_on(medium, (), receiver)
+    store = _store_on(medium, [cpu_high()], receiver)
     assert (store.owed, receiver.calls) == ((), 0)
     assert store.problems() == ()
-    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailed, DeliveryRestored]
+    assert [type(e) for e in store.audit()][-1] is DeliveryRestoredEntry
+    assert [type(f) for f in _problem_facts(medium)] == [
+        DeliveryFailed,
+        Delivered,
+        DeliveryRestored,
+    ]
 
 
 def test_a_failing_closing_names_no_group() -> None:

@@ -60,9 +60,9 @@ from tests.test_reported_deliveries import (
     mem,
     names,
     opened,
+    owed_wide,
     owing,
     sent,
-    to_announce,
 )
 from tests.test_stream import POISON, Buggy
 
@@ -460,7 +460,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
 ) -> None:
     # The page allows it, so it ends neither the stream nor `ingest`. Code 13 would say that
     # it is not owed: the sender would be done, and nothing would say that it went out.
-    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    medium = owed_wide(medium, wide=["W", "V"], narrow=["a", "b", "first"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         # The first turn found the receiver down: this ends that outage.
@@ -491,7 +491,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
             return
         assert answer[:-1] == [
             *(ProblemClosed(problem.id) for problem in problems),
-            Owed.Summary(4 - len(told), name["a"].lsn),
+            Owed.Summary(4 - len(told), min(one.lsn for one in {*name.values()} - told)),
         ]
         fact, *restored = facts(medium)[written:]
         assert [(one.name, one.receipts) for one in fact.deliveries] == [
@@ -503,7 +503,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
 def test_a_delivery_too_large_is_refused_again_and_stays_owed_over_a_restart(
     medium: MemoryMedium,
 ) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         large = Receipt(*["x" * 1_024] * 4)
@@ -552,7 +552,7 @@ FAILURES = [
 def test_a_failure_too_large_for_the_log_leaves_the_next_to_open_the_problem(
     medium: MemoryMedium, frame: str, answers: list[int]
 ) -> None:
-    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    medium = owed_wide(medium, wide=["W", "V"], narrow=["a", "b", "first"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         assert store.report_delivered([sent(name.pop("first"))]) == []

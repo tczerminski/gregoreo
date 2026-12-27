@@ -570,7 +570,7 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: int) -> None:
     assert reader.first_snapshot() == empty_snapshot(0)
     assert starts[1:] == list(said)
     before = files(m)
-    verify_log(m, None)
+    verify_log(m)
     assert files(m) == before
 
 
@@ -749,7 +749,7 @@ def _refuses_untouched(directory: Path, says: str) -> None:
         DiskMedium(directory, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=says),
     ):
-        verify_log(medium, None)
+        verify_log(medium)
     assert tree(directory) == before
 
 

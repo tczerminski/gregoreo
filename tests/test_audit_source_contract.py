@@ -27,11 +27,10 @@ from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, MemoryRecordFile
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import load_config
 from tests.deliver_fakes import ScriptedAuditSource
 from tests.delivering import report_all
-from tests.stores import whole_records
+from tests.stores import open_memory_store, whole_records
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 TEMP_A = {"__name__": "temp", "host": "a"}

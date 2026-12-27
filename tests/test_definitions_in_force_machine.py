@@ -163,7 +163,7 @@ class DefinitionsMachine(RuleBasedStateMachine):
         try:
             self.log.close()
             before = files(self.medium)
-            verify_log(self.medium, None)
+            verify_log(self.medium)
             assert files(self.medium) == before
         finally:
             self.release.undo()

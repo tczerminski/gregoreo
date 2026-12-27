@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.audit import TransitionEntry
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -34,6 +35,7 @@ from tests.port_client import socket_directory
 from tests.proc import until
 from tests.shard_processes import CHECK, ShardProcesses, delivered
 from tests.sized_checks import matcher_of, sized
+from tests.stores import holds
 from tests.test_processes_killed import PER_REQUEST, Sender
 from tests.test_query_http import get, get_json
 
@@ -118,7 +120,7 @@ def told(facts: Sequence[tuple[int, Any]]) -> list[str]:
 def verified(data: Path) -> Kept:
     """The data directory of an `ingest` that does not run: `verify` is content."""
     with DiskMedium(data, base_of, read_only=True) as medium:
-        verify_log(medium, None)
+        verify_log(medium)
     return kept(data)
 
 
@@ -184,7 +186,7 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
             episodes = answer["episodes"][::-1]
             assert [one["opened"]["identity"] for one in episodes] == opened
             shard.stop("ingest")
-            gregoreo("verify", "--data", shard.data, "--config", shard.config)
+            gregoreo("verify", "--data", shard.data)
             found = verified(shard.data)
             assert told(found.said) == told(found.audited) == expected
             assert found.in_force == found.in_force_by_audit
@@ -227,7 +229,8 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
 ) -> None:
     """Alerts of `mem` and `hot` are open. `ingest` starts with `mem` taken out and `hot` given
     another threshold, while `deliver`, the gateway and `query` run on. The removal closes
-    `mem`; the definition closes `hot` and announces it again, both at its own LSN."""
+    `mem` and the definition closes `hot`, each at its own LSN. The new `hot` opens an alert at
+    the first sample it gets."""
     hot, later = CHECK, CHECK | {"threshold": 0.8}
     mem = CHECK | {"name": "mem"}
     shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver", "query"])
@@ -246,13 +249,18 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
 
     try:
         started(hot, mem)
-        batch = [series({"__name__": "temp", "host": "a"}, int(time.time() * 1000), 0.95)]
+        labels = {"__name__": "temp", "host": "a"}
+        batch = [series(labels, int(time.time() * 1000), 0.95)]
         until(lambda: write(gateway, batch) == 204, "a 204")
         until(lambda: len(lines()) == 2, "both alerts in the journal")
         shard.stop("ingest")
         before = verified(shard.data)
         started(later)
-        until(lambda: len(lines()) >= 5, "the three notifications of the start in the journal")
+        until(lambda: len(lines()) >= 4, "the two closings of the start in the journal")
+        assert len(lines()) == 4  # and no alert
+        after = [series(labels, int(time.time() * 1000), 0.95)]
+        until(lambda: write(gateway, after) == 204, "a 204")
+        until(lambda: len(lines()) >= 5, "the alert of the new version in the journal")
         until(lambda: json.loads(get(gateway, "/status")[2])["owed"]["count"] == 0, "none owed")
         shard.stop("ingest")
         started(later)  # the same checks: no fact, and nobody is told again
@@ -264,6 +272,9 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         assert (removal.event.check, definition.event.check) == ("mem", "hot")
         assert removal.context == (before.in_force["mem"].lsn,)
         assert removal.lsn < definition.lsn
+        with DiskMedium(shard.data, base_of, read_only=True) as medium:
+            sampled = max(e.lsn for e in Kept.of(medium).events if holds(e, SampleAppended))
+        assert sampled > definition.lsn
         old, new = before.in_force["hot"].event.version, definition.event.version
         assert set(delivered(shard.data).values()) == {1}
         assert [
@@ -273,7 +284,7 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         ] == [
             ("mem", removal.event.version, True, removal.lsn),
             ("hot", old, True, definition.lsn),
-            ("hot", new, False, definition.lsn),
+            ("hot", new, False, sampled),
         ]
         said = lines()[2:]
         assert [
@@ -282,9 +293,9 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         ] == [
             ("check_removed", "mem", removal.event.version, None),
             ("check_removed", "hot", old, None),
-            ("alert_transition", "hot", new, "check_defined"),
+            ("alert_transition", "hot", new, "sample"),
         ]
-        assert [line["lsn"] for line in said[:2]] == [removal.lsn, definition.lsn]
+        assert [line["lsn"] for line in said] == [removal.lsn, definition.lsn, sampled]
         end = found.audit[-1].lsn
         until(lambda: get_json(query, "/api/shard")[1]["lsn"] == end, "query to read the audit")
         assert get_json(query, "/api/shard")[1]["checks"] == {
@@ -304,9 +315,9 @@ def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver
 ) -> None:
     """300 redefinitions are two records of the log, and what the first decided is one write of
     the audit in several records. `deliver` follows as they come, and is killed between the
-    closing of a check and its announcement. It reports 100 at a time, so the next one tells
+    closings of two checks. It reports 100 at a time, so the next one tells
     again what the last hundred begun had, and nothing else twice."""
-    count, line = 300, 352  # an even line: the announcement of the 176th check
+    count, line = 300, 176
 
     def files(threshold: float) -> list[File]:
         # Names of one length, so one matcher: one sample is every check's.
@@ -352,12 +363,8 @@ def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver
         again = lines()[count + len(first) :]
         shard.stop("ingest")
         found = verified(shard.data)
-        wanted = [
-            (fact.lsn, notification, fact.event.check)
-            for fact in found.facts[count:]
-            for notification in ("check_removed", "alert_transition")
-        ]
-        assert len(wanted) == 2 * count
+        wanted = [(fact.lsn, "check_removed", fact.event.check) for fact in found.facts[count:]]
+        assert len(wanted) == count
         assert first == wanted[: line - 1]
         assert again == wanted[(line - 1) // 100 * 100 :]
         assert set(delivered(shard.data).values()) == {1}
@@ -501,7 +508,7 @@ def test_a_definition_a_kill_left_is_removed_and_told_of_after_its_segment_went(
         started(UP)
         shard.stop("ingest")
         with DiskMedium(shard.data, base_of, read_only=True) as medium:
-            report = verify_log(medium, None)
+            report = verify_log(medium)
         found = kept(shard.data)
         [removal] = found.facts
         assert removal.context == (lone.lsn,)

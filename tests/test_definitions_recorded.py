@@ -13,7 +13,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, Labels, Recorded
+from gregoreo.facts.domain import CheckQuarantined, Recorded, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.audit import (
     Audited,
     CheckDefinedEntry,
@@ -23,8 +23,6 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks import check as check_module
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
@@ -261,14 +259,16 @@ def test_a_start_without_checks_writes_no_definition() -> None:
 
 
 class _Raises(Check):
-    """Raises at every sample."""
+    """Raises at the first series it is told of: as it begins, if there is one."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        raise ValueError("no sample is good enough")
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SeriesDefined):
+            raise ValueError("no series is good enough")
+        super().apply(entry)
 
 
-def test_a_check_quarantined_while_it_warms_up_is_defined_first() -> None:
+def test_a_check_quarantined_as_it_begins_is_defined_first() -> None:
     # A quarantine is a problem's lifecycle, not the name's: the check is in force. And no
     # fact speaks of a check before the one that defines it, in the log and in the audit.
     medium = MemoryMedium()
@@ -287,40 +287,17 @@ def test_a_check_quarantined_while_it_warms_up_is_defined_first() -> None:
     ]
 
 
-class _Told:
-    """A deciding projection that is no `Check`: it has an identity and decides nothing."""
+class _Told(Check):
+    """Notes the kind of each fact it is told of."""
 
-    name, version, identity = "told", "1", "told@1"
+    def __init__(self, name: str) -> None:
+        super().__init__(name, {"__name__": "up"}, 0.5)
+        self.told: list[type] = []
 
-    def __init__(self) -> None:
-        self.events: list[Any] = []
-
-    def wants(self, labels: Labels) -> bool:
-        return labels.pairs == ()  # no series is without labels
-
+    @override
     def apply(self, entry: Recorded[Any]) -> None:
-        self.events.append(entry.event)
-
-    def drain(self) -> list[Any]:
-        return []
-
-    def decided(self) -> list[Any]:
-        return []
-
-    def scratchpad(self) -> Any:
-        raise AssertionError("it wants no series, so it decides nothing")
-
-    def alerts(self) -> list[Any]:
-        return []
-
-
-def test_a_deciding_projection_that_is_no_check_gets_no_definition() -> None:
-    medium = MemoryMedium()
-    with _start(medium, _Told(), up()) as store:
-        in_force = store.snapshot(1 << 40).definitions
-    kept = Kept.of(medium)
-    assert _events(kept.facts) == [CheckDefined.of(UP, AT)]
-    assert list(in_force) == ["up"]
+        self.told.append(type(entry.event))
+        super().apply(entry)
 
 
 class _Plain:
@@ -353,11 +330,14 @@ def test_a_projection_is_told_of_definitions_and_removals_live_as_on_replay() ->
 def test_a_running_check_is_not_told_of_definitions_and_removals() -> None:
     """A check decides by samples. Were it told, one that keeps what it is told would change
     by who else is defined."""
-    medium, told = MemoryMedium(), _Told()
-    _started(medium, up(), told)
-    again = _Told()
-    _started(medium, cpu(90.0), again, at=AT + 1)
-    assert (told.events, again.events) == ([], [])
+    medium, told = MemoryMedium(), _Told("told")
+    with _start(medium, up(), told) as store:
+        store.append(SERIES, AT, 1.0)
+    again = _Told("told")
+    with _start(medium, cpu(90.0), again, at=AT + 1) as store:
+        store.append(SERIES, AT + 1, 1.0)
+    assert told.told == [SeriesDefined, SampleAppended]
+    assert again.told == [SeriesDefined, SampleAppended, SampleAppended]
 
 
 # --- a check that is refused ------------------------------------------------------------------
@@ -516,7 +496,7 @@ def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
         assert store.snapshot(1 << 40).definitions == {"cpu_high": lone}
     for name in segments(medium):
         assert snapshot_of(medium, name).definitions == {"cpu_high": lone}, name
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 def test_a_definition_alone_whose_check_is_not_asked_for_is_removed() -> None:
@@ -625,7 +605,7 @@ def test_a_check_removed_and_defined_again_after_its_definition_went_with_retent
     assert defined.lsn < kept.first.lsn
     assert snapshot_of(medium, segments(medium)[-1]).definitions == {"up": again}
     assert kept.audited == [(defined.lsn, defined.event), *kept.said]
-    assert verify_log(medium, None).beyond_retention != ()
+    assert verify_log(medium).beyond_retention != ()
 
 
 # --- what it costs ----------------------------------------------------------------------------
@@ -708,7 +688,7 @@ def test_each_of_300_checks_is_defined_over_two_rolls_and_a_restart() -> None:
     assert snapshot_of(medium, segments(medium)[-1]).definitions == live
     kept = Kept.of(medium)
     assert kept.in_force == kept.in_force_by_audit == live
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 @pytest.mark.parametrize(

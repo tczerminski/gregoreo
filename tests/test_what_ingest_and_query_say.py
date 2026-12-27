@@ -34,7 +34,7 @@ from tests.test_retention import Clock
 
 
 def _roll(store: TimeSeriesStore, at: int) -> None:
-    """Two rolls: a start warms up from the last two segments, so what is before them it has
+    """Two rolls: a start replays the last two segments, so what is before them it has
     from a snapshot alone."""
     for host in (A, B):
         store.append(host, at, 0.1)

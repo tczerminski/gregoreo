@@ -66,6 +66,7 @@ from tests.stores import (
     open_full_read_store,
     open_test_configured_store,
     read_segment,
+    store_over,
     whole_records,
     with_log,
     writer_of,
@@ -101,7 +102,7 @@ def _store(
     )
     try:
         return with_log(
-            TimeSeriesStore(log, list(projections), clock=clock or Clock(), retention=retention),
+            store_over(log, list(projections), clock=clock or Clock(), retention=retention),
             log,
             m,
         )
@@ -541,7 +542,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     delivering(open_store(copied(m), _config(), Clock()), restart_tools.down(), Clock()).close()
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
-        verify_log(m, None)
+        verify_log(m)
     assert medium_tools.files(m) == before
 
 

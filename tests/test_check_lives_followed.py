@@ -22,7 +22,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 from gregoreo import query
 from gregoreo.query.application.live_shard import LiveShard, Position
 from tests.board_tools import tree
-from tests.check_lives import FORMS, Form, Shard, check_of, forms, rows_of, why_opened
+from tests.check_lives import FORMS, Form, Shard, announced, check_of, forms, rows_of, why_opened
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, shown
@@ -53,7 +53,7 @@ def _as_a_fresh_reader(live: LiveShard, data: Path) -> dict[str, str]:
     return told
 
 
-@forms
+@announced
 def test_a_page_that_followed_each_change_is_the_page_of_a_fresh_read(
     tmp_path: Path, form: Form
 ) -> None:
@@ -204,7 +204,8 @@ def _version(identity: str) -> str:
 class LivesMachine(RuleBasedStateMachine):
     """Two checks that are defined, defined otherwise and removed at random, and samples of two
     hosts, in a log of either form. A plain model says which rows each check has, when it
-    lived, what opened and closed its alerts, and why each open one was opened; a reader that
+    lived, what opened and closed its alerts (a definition opens one, or lets one go on, only by
+    hand), and why each open one was opened; a reader that
     follows says the same after each step, and in the end so does one that starts then."""
 
     @initialize(form=st.sampled_from(FORMS))
@@ -255,16 +256,17 @@ class LivesMachine(RuleBasedStateMachine):
         self.rows.setdefault(name, []).append(said)
         if was is None:
             self.lives.setdefault(name, []).append([self.shard.written(name)[-1][1], None])
+        announces = self.shard.form == "by hand"
         for host, value in self.last.items():
             alerts = self.alerts.setdefault(name, {}).setdefault(host, [])
             firing = bool(alerts) and alerts[-1][1] is None
-            if firing and value <= threshold:
+            if firing and (value <= threshold or not announces):
                 alerts[-1][1] = "defined check"
                 del self.why[name, host]
                 event("closed by a definition")
             elif firing:
                 event("open across a definition")
-            elif value > threshold:
+            elif value > threshold and announces:
                 alerts.append(["defined check", None])
                 self.why[name, host] = "check defined"
                 event("opened by a definition")
@@ -318,8 +320,8 @@ class LivesMachine(RuleBasedStateMachine):
     @rule()
     def roll(self) -> None:
         self.shard.roll()
-        for host, value in self.last.items():  # seen by what is defined from here on
-            self.shard.samples(value, host=host)
+        for host, value in [*self.last.items()]:  # seen, by hand, by what is defined next
+            self.sample(host, value)
         self.unrolled = bool(self.last)
 
     @invariant()

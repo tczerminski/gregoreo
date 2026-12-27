@@ -130,7 +130,7 @@ def _walk(data: Path, starts: Sequence[Start]) -> set[str]:
             held = state_of(medium)
             assert state_of(medium, full_read=True) == held
             assert {e.event.identity: e.event.definition for e in held.values()} == wanted
-            verify_log(medium, None)
+            verify_log(medium)
             heads = sorted(base_of(name) for name in medium.names() if name.startswith("wal/"))
         if len(heads) > 1:
             met.add("the log rolls")

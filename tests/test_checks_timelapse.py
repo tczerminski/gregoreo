@@ -82,7 +82,7 @@ def _lapse(days: int, every: int, restarts: int, ttl: int) -> None:
     kept = Kept.of(medium)
     assert kept.in_force == kept.in_force_by_audit == defined
     assert min(entry.lsn for entry in defined.values()) < kept.first.lsn
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 def test_a_definition_over_two_days_of_rolls_compaction_and_retention() -> None:

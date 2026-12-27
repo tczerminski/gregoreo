@@ -63,6 +63,7 @@ from tests.stores import (
     holds,
     log_of,
     open_test_store,
+    store_over,
     with_log,
 )
 from tests.test_quarantine import copy_of
@@ -143,7 +144,7 @@ def _store(
     shard_log = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
         delivering(
-            TimeSeriesStore(shard_log, projections, clock=clock, retention=retention),
+            store_over(shard_log, projections, clock=clock, retention=retention),
             receiver,
             clock,
         ),
@@ -843,31 +844,6 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
     assert [(n.check, n.to_state) for n in receiver.sent] == [("hot", Alert.State.OK)]
 
 
-def test_a_subscribed_check_s_alert_resolves_after_its_history_is_gone() -> None:
-    # A check added at runtime whose FIRING went out, and whose samples behind it are gone.
-    # A start that configures it defines it, and its alert is still the one that is open: it
-    # resolves with the next sample. (A start without it writes nothing of a check that no
-    # fact defined: tests/test_alerts.py.)
-    def sub() -> Check:
-        return Check("sub", CPU, 50.0)
-
-    m = MemoryMedium()
-    clock = Clock(1000)
-    with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Receiver()) as s:
-        s.append(CPU, 999, 1.0)
-        s.subscribe(sub())
-        s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
-        clock.now = 2000
-        for t in (1950, 1951, 1952):
-            s.append(CPU, t, 99.0)
-        assert _starts(s)[0] > 0
-    receiver = restart_tools.Receiver()
-    with _store(m.crash(), clock, Retention(ttl_ms=100), [sub()], receiver) as s:
-        s.append(CPU, 2000, 1.0)
-    assert [n.to_state for n in receiver.sent if isinstance(n, AlertTransition)] == [Alert.State.OK]
-    assert len(receiver.sent) == 1
-
-
 # --- the RETENTION_FORCED record --------------------------------------------------
 
 
@@ -1091,18 +1067,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     Same input, same checks: the same notifications, check states and bytes,
     but for the oldest segments the subject deleted.
 
-    Wall time follows the data, one batch per ms and no NaN. Most batches
-    have every host, so every series has a sample per ms within the TTL.
-    That mattered for checks that start (a new config, a subscribe) while
-    they warmed up from the retained log: their state depends on the last
-    three samples at most, so a TTL of 3 ms let them reach the reference's.
-    They now warm up from the hot tail, which retention never deletes, and
-    the reference's checks are held to the same hot tail (restart_tools.warming_from),
-    so the TTL no longer bounds what a warm-up sees; the rules keep every
-    host anyway, which keeps the drops below to the `quiet` rule's. No NaN
-    had the same reason (a NaN run let a starting check's memory reach past
-    the TTL, see the NaN test); that reason is gone too, and NaN stays out
-    only to keep the machine's input what it was.
+    Wall time follows the data, one batch per ms. Most batches have every host, so every
+    series has a sample per ms within the TTL, which keeps the drops below to the `quiet`
+    rule's. No NaN, to keep the machine's input what it was.
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
@@ -1117,8 +1084,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     """
 
     # Not cpu: a cluster's series has a sample only when its leader sends, so
-    # it is often silent, and a silent series seen by checks breaks warm-up
-    # (see quiet). The leaders are what is tested here, not the checks.
+    # it is often silent. The leaders are what is tested here, not the checks.
     SCRAPED: ClassVar[dict[str, str]] = {"__name__": "ha"}
 
     def __init__(self) -> None:
@@ -1130,7 +1096,6 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
 
     @override
     def start(self) -> None:
-        checks = self._checks()  # the reference's held to their start's hot tail
         logs: tuple[EventLog[Encoded], EventLog[Encoded]] = (
             LogWriter(self.media[0], snap.SIZE, new_log_id=lambda: LOG),
             KeepAll(
@@ -1143,9 +1108,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         self.stores = [
             with_log(
                 delivering(
-                    TimeSeriesStore(
+                    store_over(
                         log,
-                        configured,
+                        snap.CONFIGS[self.config](),
                         clock=lambda: self.t,
                         retention=Retention(_MACHINE_TTL),
                         scrapers=snap.SCRAPERS_CONFIGS[self.scrapers],
@@ -1156,7 +1121,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                 log,
                 m,
             )
-            for log, m, n, configured in zip(logs, self.media, self.receivers, checks, strict=True)
+            for log, m, n in zip(logs, self.media, self.receivers, strict=True)
         ]
 
     @override
@@ -1170,8 +1135,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     def raise_in_apply(self, values: list[float]) -> None:
         super().raise_in_apply(values)
 
-    # With every host: a ms without them would leave the gap in their series
-    # that warm-up can't see past (see quiet).
+    # With every host, as append: see quiet.
     @rule(
         cluster=st.sampled_from(["c1", "c2"]),
         replica=st.sampled_from(["a", "b"]),
@@ -1210,11 +1174,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value: float) -> None:
         # h1 and h2 fall silent, and stay so until a roll drops them, on
-        # both stores: that is what makes the TTL drop happen. Formerly a
-        # silent series not dropped yet would have been seen by the
-        # reference's warm-up (its whole log) and not by the subject's (what
-        # retention left): the limit of warm-up the NaN test shows. Now both
-        # warm up from the same hot tail, which retention never deletes.
+        # both stores: that is what makes the TTL drop happen.
         for _ in range(_QUIET_LIMIT):
             super().append([value])
             if len(restart_tools.snapshot_now(self.stores[0]).last_timestamps) == 1:
@@ -1234,8 +1194,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # one's ms; but the stores had already restarted at the later time,
         # and a clock that goes back makes a later restart keep samples the
         # earlier one evicted (found by the `latest` comparison in restart,
-        # ADR 0029). No real clock does that. The gap was avoided because a
-        # warm-up once read the retained log; it reads the hot tail now.
+        # ADR 0029). No real clock does that.
         super().crash_during_a_batch(values, n, torn=torn)
 
     @override
@@ -1247,9 +1206,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         assert [restart_tools.plain(n) for n in subject.owed] == [
             restart_tools.plain(n) for n in reference.owed
         ]
-        assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
-            reference, self.given[1]
-        )
+        assert restart_tools.checked(subject) == restart_tools.checked(reference)
         assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
         # The newest samples, exactly: the subject deleted segments and
         # restarts from snapshots, the reference replays all it keeps
@@ -1313,28 +1270,12 @@ TestRetentionEquivalence.settings = settings(
 )
 
 
-def test_the_retention_machine_lets_nobody_report_what_only_one_store_lived_to_decide() -> None:
-    # Found by the machine: the subject dies as its retention writes a new catalog, which the
-    # reference never does. The alert is of a check added while running, so no start owes it.
-    machine = RetentionEquivalence()
-    try:
-        machine.append([10.0, 10.0, 10.0])
-        machine.subscribe()
-        machine.drop(note="", number=0)
-        machine.quiet(10.0)
-        machine.idle(3)
-        machine.crash_during_a_batch([10.0, 10.0, 99.0], 9, torn=False)
-        machine.the_same()
-    finally:
-        machine.teardown()
-
-
 def test_the_retention_machine_deletes_segments() -> None:
     machine = RetentionEquivalence()
     for _ in range(12):
         machine.append([99.0, 10.0, 60.0])
         machine.the_same()
-    machine.restart(2)  # a new check warms up from what is left
+    machine.restart(2)  # a new check, with nothing from before it
     machine.the_same()
     machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, torn=False)
     machine.the_same()
@@ -1484,13 +1425,8 @@ def test_churn_no_longer_makes_the_disk_limit_delete_every_segment() -> None:
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl() -> None:
     # A threshold check ignores NaN, so a check that ran throughout keeps
     # the state the 99 decided, past the TTL and past the hot tail: its
-    # snapshot section carries it. A new check's warm-up can't see that
-    # sample. Not a bug, the limit of warm-up.
-    #
-    # Before, that limit was the TTL: without retention the new check replayed
-    # the 99 and fired. Checks now warm up from the hot tail (docs/adr/0040,
-    # "The hot tail"), so the limit is the last two segments, the same with or
-    # without retention: retention never deletes them.
+    # snapshot section carries it. A new check is given no sample from before
+    # its definition, so it never knew the 99, with or without retention.
     values = [99.0, math.nan, math.nan, math.nan, math.nan, math.nan]
     states = []
     for retention in (None, Retention(ttl_ms=2)):
@@ -1585,28 +1521,3 @@ def test_the_retention_machine_deletes_compacted_segments() -> None:
     machine.compact()
     machine.the_same()
     machine.teardown()
-
-
-def test_a_check_subscribed_right_before_a_roll_is_new_at_the_next_start() -> None:
-    # A start writes its config into the active segment and never rolls; a
-    # delivery rolls it later. With a subscribe just before that delivery and
-    # nothing written between, the new snapshot sits at the log end where the
-    # subscribed check began. It has no section of that check, which no fact
-    # defines: the next start defines it, and warms it up from the hot tail.
-    # The shrunk case of the machine, run as written.
-    machine = RetentionEquivalence()
-    try:
-        machine.the_same()
-        for _ in range(4):
-            machine.deliver()
-            machine.the_same()
-        machine.restart(config=0, scrapers=0)
-        machine.the_same()
-        machine.subscribe()
-        machine.the_same()
-        machine.deliver()
-        machine.the_same()
-        machine.restart(config=5, scrapers=0)
-        machine.the_same()
-    finally:
-        machine.teardown()

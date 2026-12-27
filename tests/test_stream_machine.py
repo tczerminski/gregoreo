@@ -24,7 +24,6 @@ from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
@@ -67,7 +66,7 @@ from tests.delivering import Receiver, delivering
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
-from tests.stores import events_from, log_of, with_log
+from tests.stores import events_from, log_of, open_store_over, with_log
 
 POISON = 666.0
 SCRAPERS = ScrapersConfig(failover_timeout_ms=6)
@@ -322,7 +321,7 @@ class StreamIsABatch(RuleBasedStateMachine):
         for medium, outbox in zip(self.media, self.outboxes, strict=True):
             log = LogWriter(medium, 512, new_log_id=lambda: bytes(16))
             store = delivering(
-                ingest.open_store_over(
+                open_store_over(
                     log,
                     [Buggy(), self._sound()],
                     lambda: self.now,

@@ -43,6 +43,7 @@ from tests.stores import (
     delete_oldest,
     forget,
     locked_reader,
+    store_over,
     with_log,
     writer_of,
 )
@@ -98,7 +99,7 @@ def _store(
     log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
     checks = (_hot(),) if checks is None else checks
     return with_log(
-        delivering(TimeSeriesStore(log, checks, lambda: 1_000), receiver, lambda: 1_000),
+        delivering(store_over(log, checks, lambda: 1_000), receiver, lambda: 1_000),
         log,
         medium,
     )
@@ -313,7 +314,7 @@ WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
     "report_delivered": lambda store: store.report_delivered([]),
     "report_delivery_failed": lambda store: store.report_delivery_failed([]),
     "drop_series": lambda store: store.drop_series(HOSTS[0], "why"),
-    "subscribe": lambda store: store.subscribe(Check("late", CPU, 50.0)),
+    "subscribe": lambda store: store.subscribe(_Plain()),
     "compaction_begin": lambda store: store.compaction_begin(0),
     "compaction_write": lambda store: store.compaction_write(0, []),
     "compaction_commit": lambda store: store.compaction_commit(0, bytes(32)),
@@ -324,14 +325,13 @@ WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
 ANY_ARGUMENT: dict[str, Callable[[TimeSeriesStore], object]] = {
     "append_batch of nothing": lambda store: store.append_batch([]),
     "drop_series of an empty matcher": lambda store: store.drop_series({}, "why"),
-    "subscribe of a name taken": lambda store: store.subscribe(_hot()),
+    "subscribe of a check": lambda store: store.subscribe(_hot()),
 }
-NEITHER = {"Held", "close"}
 
 
 def test_every_public_name_of_the_store_is_known_to_answer_or_to_write() -> None:
     public = {name for name in dir(TimeSeriesStore) if not name.startswith("_")}
-    assert public == {*ANSWERS, *OF_A_WRITER, *WRITES, *NEITHER}
+    assert public == {*ANSWERS, *OF_A_WRITER, *WRITES, "close"}
 
 
 def test_no_argument_says_whether_a_store_writes() -> None:
@@ -351,13 +351,13 @@ def test_a_store_over_a_reader_answers_as_over_the_writing_log(
         starts = _starts(medium)
         before = _held(medium, tmp_path)
         log = LogWriter(medium, SIZE, new_reader=locked_reader(full_read=full_read))
-        with TimeSeriesStore(log, (_hot(),), lambda: 1_000) as store:
+        with store_over(log, (_hot(),), lambda: 1_000) as store:
             expected = {name: ask(store) for name, ask in ANSWERS.items()}
         assert _held(medium, tmp_path) == before  # nothing was due: the same log for both
 
         spy = PortSpy(medium)
         reader = LogReader(spy, full_read=full_read)
-        with TimeSeriesStore(reader, (_hot(),), lambda: 1_000) as store:
+        with store_over(reader, (_hot(),), lambda: 1_000) as store:
             assert {name: ask(store) for name, ask in ANSWERS.items()} == expected
             # And what the scenario says, whatever the writing log's store answers.
             newest = written[-2:]
@@ -382,7 +382,7 @@ def test_a_store_over_a_reader_refuses_every_write(tmp_path: Path, name: str) ->
     _write(medium, "mixed", tmp_path)
     before = files(medium)
     spy = PortSpy(medium)
-    with TimeSeriesStore(LogReader(spy), (_hot(),), lambda: 1_000) as store:
+    with store_over(LogReader(spy), (_hot(),), lambda: 1_000) as store:
         answers = {ask: ANSWERS[ask](store) for ask in ANSWERS}
         with pytest.raises(RuntimeError, match=REFUSED):
             (OF_A_WRITER | WRITES | ANY_ARGUMENT)[name](store)
@@ -406,13 +406,18 @@ def test_a_refused_batch_is_not_read(tmp_path: Path) -> None:
         asked.append("a sample")
         yield HOSTS[0], 50, 1.0
 
-    with TimeSeriesStore(
+    with store_over(
         LogReader(medium), (_hot(),), clock, retention=Retention(ttl_ms=1_000)
     ) as store:
         asked.clear()  # the read's own
         with pytest.raises(RuntimeError, match=REFUSED):
             store.append_batch(batch())
     assert asked == []
+
+
+class _Plain:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
+        pass
 
 
 class _Broken(Check):
@@ -506,13 +511,13 @@ def test_what_a_start_would_write_a_store_over_a_reader_does_not(
     # The case is real: a start of the same log writes.
     twin = copied(medium)
     log = LogWriter(twin, SIZE)
-    TimeSeriesStore(log, checks, lambda: 1_000, scrapers=scrapers).close()
+    store_over(log, checks, lambda: 1_000, scrapers=scrapers).close()
     assert files(twin) != before
 
     spy = PortSpy(medium)
     checks = tuple(type(c)(c.name, CPU, c.threshold) for c in checks)  # fresh: a check is stateful
     reader = LogReader(spy, full_read=full_read)
-    with TimeSeriesStore(reader, checks, lambda: 1_000, scrapers=scrapers) as store:
+    with store_over(reader, checks, lambda: 1_000, scrapers=scrapers) as store:
         read = {(s.timestamp, s.value) for _, _, s in store.read_series(CPU, 0, 20)}
         assert read == {(t, v) for lsn, _, t, v in written if lsn >= _starts(medium)[0]}
         with pytest.raises(RuntimeError, match=REFUSED):
@@ -525,7 +530,7 @@ def test_what_a_start_would_write_a_store_over_a_reader_does_not(
 def test_a_store_over_a_reader_of_no_log_is_refused_and_creates_none() -> None:
     medium = MemoryMedium()
     with pytest.raises(LogNotCreated):
-        TimeSeriesStore(LogReader(medium), (_hot(),))
+        store_over(LogReader(medium), (_hot(),))
     assert medium.names() == []
 
 
@@ -537,7 +542,7 @@ def test_a_store_over_a_reader_answers_as_it_read_while_the_log_goes_on(tmp_path
         with (
             _store(medium) as live,
             DiskMedium(tmp_path, base_of, read_only=True) as beside,
-            TimeSeriesStore(LogReader(beside, full_read=True), (_hot(),)) as store,
+            store_over(LogReader(beside, full_read=True), (_hot(),)) as store,
         ):
             answers = {name: ask(store) for name, ask in ANSWERS.items()}
             assert answers == {name: ask(live) for name, ask in ANSWERS.items()}

@@ -16,7 +16,6 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailed,
@@ -62,7 +61,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import Receiver
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
-from tests.stores import events_from, log_of, open_test_store, whole_records
+from tests.stores import events_from, log_of, open_store_over, open_test_store, whole_records
 from tests.traced_memory import traced_peak
 
 CPU = {"__name__": "cpu"}
@@ -297,7 +296,7 @@ def _handed_out_up_to(next_id: int) -> MemoryMedium:
     """A log whose next series gets `next_id`: the catalog's header says how many ids
     were given, and the real writer writes it when a dropped series leaves the catalog."""
     medium, now = MemoryMedium(), [1]
-    with ingest.open_store_over(
+    with open_store_over(
         _KeepsDrops(medium, 32),
         (),
         lambda: now[0],
@@ -1073,21 +1072,19 @@ def test_a_problem_that_closed_and_opened_again_is_another_problem() -> None:
         _same(_news(idle), ProblemClosed(first.problem.id), _outage(store), now_owed)
 
 
-def test_the_alerts_a_quarantine_holds_open_are_told_again_when_their_count_changes() -> None:
-    # A check added while the store runs has an alert open once its receivers were
-    # told of it. The receiver is down as it fires and as it is quarantined.
+def test_the_alerts_a_quarantine_holds_open_are_counted_told_or_not() -> None:
+    # An alert is open from when it was decided. The receiver is down as the check fires and
+    # as it is quarantined, and that it is told later changes no count.
     outbox = Outbox(down=True)
-    with _open(receiver=outbox) as store:
-        store.subscribe(Buggy())
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         stream = Stream(store)
         news = _news(stream, _labelled((_host("a"), (1, 99.0), (2, POISON))))
         owed = Owed.Summary(1, _lsn(store, _host("a"), 1))
-        _same(news, _quarantine(store, 0), _outage(store), owed)
+        _same(news, _quarantine(store, 1), _outage(store), owed)
         outage = _outage(store).problem.id
         outbox.down = False
         store.roll_and_retain()
-        # The same FACT with another count: it replaces what was told before.
-        _same(_news(stream), _quarantine(store, 1), ProblemClosed(outage), NOTHING_OWED)
+        _same(_news(stream), ProblemClosed(outage), NOTHING_OWED)
         assert _news(stream) == []
 
 

@@ -3,8 +3,8 @@
 A release that changes what `evaluate` decides, for the same parameters,
 bumps `gregoreo.facts.domain.checks.check.EVALUATION_SEMANTICS`. The number is
 in `definition()`, as `"semantics": <int>` right after `"type"`, so it is
-hashed into the version: every check gets a new identity, warms up and is
-announced as a new check, instead of meeting its own recorded decisions and
+hashed into the version: every check gets a new identity and
+begins as a new check, instead of meeting its own recorded decisions and
 being quarantined for a DecisionMismatch.
 
 The tests change the number by monkeypatching that module constant, as a
@@ -122,7 +122,7 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
 ) -> None:
     # Written under number 1: hot records nothing at 33. A release whose
     # evaluate fires at 33 bumps the number: at its start hot is a new check
-    # (its CheckDefined is of the new identity), warms up, and nothing
+    # (its CheckDefined is of the new identity), and nothing
     # is compared against what the old identity recorded.
     m = MemoryMedium()
     with open_checked(m, [double(Check)]) as s:

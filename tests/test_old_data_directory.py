@@ -85,7 +85,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
         DiskMedium(data, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=BY_NUMBER),
     ):
-        verify_log(medium, None)
+        verify_log(medium)
     assert _tree(data) == _tree(FIXTURE)
 
 
@@ -128,12 +128,12 @@ def test_a_directory_whose_snapshots_do_not_say_what_ended_is_refused_as_found(
 
 
 def test_verify_refuses_a_directory_whose_snapshots_do_not_say_what_ended(tmp_path: Path) -> None:
-    data, config = _v9(tmp_path)
+    data, _ = _v9(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=V9_BY_NUMBER),
     ):
-        verify_log(medium, config)
+        verify_log(medium)
     assert _tree(data) == _tree(V9 / "data")
 
 

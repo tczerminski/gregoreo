@@ -44,9 +44,9 @@ from tests.test_reported_deliveries import (
     grouped,
     names,
     opened,
+    owed_wide,
     owing,
     sent,
-    to_announce,
 )
 from tests.test_reported_deliveries import failed as failure
 
@@ -174,7 +174,7 @@ def test_a_sender_and_a_gateway_share_ingest(path: Path, medium: MemoryMedium) -
 def test_a_delivery_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
     path: Path, medium: MemoryMedium
 ) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a", "b"])
     with opened(medium, [grouped()]) as store, Loop(store, path) as loop:
         name = by_host(store)
         client = loop.raw(OPENING + frame_of(name["w"], name["a"], receipts=[FULL]))
@@ -195,7 +195,7 @@ def test_a_delivery_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
 def test_a_failure_too_large_for_the_log_ends_neither_ingest_nor_its_stream(
     path: Path, medium: MemoryMedium
 ) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a", "b"])
     with opened(medium, [grouped()]) as store, Loop(store, path) as loop:
         name = by_host(store)
         large = framed(DELIVERY_FAILED, body(failed(named(name["w"]), "😀" * 128, "😀" * 512)))

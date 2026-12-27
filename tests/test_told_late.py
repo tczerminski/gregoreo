@@ -2,8 +2,7 @@
 projection as it went, of every kind a log can hold.
 
 The dispatch and the warm-up choose who hears of a fact each by a rule of its own, so a kind
-may be kept from the checks by one and handed to them by the other. A check that decided by
-such a fact would then decide otherwise for having been added later. One log here holds a
+may be kept from an observer by one and handed to it by the other. One log here holds a
 fact of every kind, and the kinds are read from the audit's own list of them
 (tests/test_audit_log.py holds that list to be every event), so a new kind fails here until
 the log below has one, and then until both rules agree on it.
@@ -19,7 +18,6 @@ from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDITED
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from tests.check_facts import AT, UP
 from tests.delivering import report_all
 from tests.stores import (
@@ -27,6 +25,7 @@ from tests.stores import (
     compact_inline,
     delete_oldest,
     log_of,
+    open_memory_store,
     open_test_store,
     writer_of,
 )
@@ -37,20 +36,13 @@ from tests.test_routing import (
     QUARANTINED,
     RESTORED,
     Told,
-    ToldCheck,
-    ToldDecider,
     ToldObserver,
 )
 
 # The audit has two decisions besides, which are derived and never in the log.
 KINDS = (set(AUDITED) | DATA_EVENTS) - {AlertTransition, CheckClosing}
 
-SORTS: dict[str, Callable[[str], Told | ToldCheck]] = {
-    "plain": lambda _: Told(),
-    "observer": lambda _: ToldObserver(),
-    "check": ToldCheck,
-    "check that names no series": lambda name: ToldDecider(name, absent=True),
-}
+SORTS: dict[str, Callable[[], Told]] = {"plain": Told, "observer": ToldObserver}
 
 
 @pytest.fixture(scope="module")
@@ -80,7 +72,7 @@ def log() -> MemoryMedium:
 
 @pytest.mark.parametrize("sort", SORTS)
 def test_what_is_told_late_is_what_was_told_live(log: MemoryMedium, sort: str) -> None:
-    every, live, late = Told(), SORTS[sort]("live"), SORTS[sort]("late")
+    every, live, late = Told(), SORTS[sort](), SORTS[sort]()
     with open_memory_store(log.crash(), [every, live], scrapers=ScrapersConfig()) as store:
         store.append(CPU_B, 60, 1.0)
         store.subscribe(late)

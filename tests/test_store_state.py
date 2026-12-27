@@ -35,7 +35,7 @@ from tests import medium_tools, restart_tools
 from tests.bundle_bytes import FIRST
 from tests.definitions_kept import Kept, cpu, up
 from tests.medium_tools import segment_start, segments
-from tests.stores import copied, holds, log_of, memory_events, open_test_store, written
+from tests.stores import copied, holds, log_of, memory_events, open_test_store, store_over, written
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -133,7 +133,7 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     hot, held = _checks()
     a, b = Labels.of({"host": "a"}), Labels.of({"host": "b"})
     assert taken.lsn == 12_345
-    assert list(taken.checks) == [hot.identity, held.identity]
+    assert sorted(taken.checks) == sorted([hot.identity, held.identity])
     assert taken.owed == store.owed
     assert len(taken.owed) == 1
     assert {(i, g, s) for i, g, _, s in taken.open_alerts.decided} == {
@@ -183,9 +183,9 @@ def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium
 
 def test_the_snapshot_s_definitions_are_those_in_force_by_name(m: MemoryMedium) -> None:
     hot, held = _checks()
-    with TimeSeriesStore(LogWriter(m), [hot], clock=lambda: 41):
+    with store_over(LogWriter(m), [hot], clock=lambda: 41):
         pass
-    with TimeSeriesStore(LogWriter(m), [hot, held], clock=lambda: 42) as store:
+    with store_over(LogWriter(m), [hot, held], clock=lambda: 42) as store:
         taken = store.snapshot(0)
     assert [(name, d.event.identity, d.event.at) for name, d in taken.definitions.items()] == [
         ("held", held.identity, 42),

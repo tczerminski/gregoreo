@@ -561,7 +561,7 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
     store.close()
     with DiskMedium(data, base_of, read_only=True) as medium:
         assert read_layout(LogReader(medium)) == Layout(entries, active)
-        assert verify_log(medium, None).start == entries[0][0]
+        assert verify_log(medium).start == entries[0][0]
 
 
 # --- what a read does not read again or at all (cheap, exact) ------------------------

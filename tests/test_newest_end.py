@@ -170,7 +170,7 @@ def test_a_removal_is_the_newest_end_of_every_later_snapshot_and_past_retention(
             assert store.snapshot(1 << 40).newest_end == removal.lsn
     assert Kept.of(medium).first.lsn > removal.lsn
     assert {one.newest_end for one in _snapshots(medium)} == {removal.lsn}
-    verify_log(medium, None)
+    verify_log(medium)
     # The next removal takes its place.
     with _start(medium, clock, up()) as store:
         later = _last_removal(medium)

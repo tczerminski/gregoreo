@@ -88,6 +88,7 @@ from tests.stores import (
     memory_events,
     open_disk_store,
     quarantined_check,
+    store_over,
 )
 from tests.test_drop_series import store_on
 from tests.test_quarantine import copy_of, files_of
@@ -335,18 +336,6 @@ def test_evaluate_runs_twice_per_sample_live_once_on_replay() -> None:
 
 def _decisions(m: MemoryMedium) -> list[Any]:
     return [e.event for e in _log(m) if _is_decision(e)]
-
-
-def test_nothing_recorded_for_a_subscribed_check() -> None:
-    m = MemoryMedium()
-    with _open(m) as s:
-        check = _per_host()
-        s.subscribe(check)
-        s.append(host("a"), 1, 99.0)
-        state = check.state(SeriesId(1))
-        assert state is not None
-        assert state.firing
-    assert _decisions(m) == []
 
 
 def test_nothing_recorded_for_a_nan() -> None:
@@ -899,6 +888,35 @@ class _RaisesOn77(Check):
         super().apply(entry)
 
 
+class _OfHostA(Observer):
+    """An Observer of the series of host a that is no check: the samples it is handed."""
+
+    def __init__(self) -> None:
+        self.samples: list[int] = []
+
+    @override
+    def observes(self, labels: Labels) -> bool:
+        return dict(labels.pairs)["host"] == "a"
+
+    @override
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SampleAppended):
+            self.samples.append(entry.lsn)
+
+
+def test_subscribe_hands_an_observer_the_samples_of_its_series_alone() -> None:
+    # A check is one Observer, and comes by its definition. Another may still be subscribed, and
+    # its warm-up is what it would have been handed live.
+    m = MemoryMedium()
+    live = _OfHostA()
+    with _open(m, [live]) as s:
+        first = s.append_batch([(host("a"), 1, 1.0), (host("b"), 1, 1.0)]).lsns
+        later = _OfHostA()
+        s.subscribe(later)
+        second = s.append_batch([(host("a"), 2, 1.0), (host("b"), 2, 1.0)]).lsns
+    assert live.samples == later.samples == [first[0], second[0]]
+
+
 def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
     # Live, a recorded decision goes to a projection that is neither a check
     # nor an Observer, and never an inert one. A projection subscribed later
@@ -911,8 +929,8 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
         # bad is quarantined at the 77: its decisions there and after are inert.
         s.append_batch([(host("a"), 2, 77.0), (host("a"), 3, 10.0)])
         [stop] = s.quarantined
-        plain, watching, spy = _Plain(), _Watching(), _SpyCheck()
-        for projection in (plain, watching, spy):
+        plain, watching = _Plain(), _Watching()
+        for projection in (plain, watching):
             s.subscribe(projection)
     expected = [
         e.lsn
@@ -928,7 +946,6 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
     assert live_watching.seen == []
     assert plain.seen == expected
     assert watching.seen == []
-    assert spy.seen == []
 
 
 # --- the audit -----------------------------------------------------------------------
@@ -1093,19 +1110,6 @@ def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit() -> None:
     )
     # Derived at the drop, never written to the WAL.
     assert [e.event.to_phase for e in _log(m) if holds(e, SeriesPhaseChanged)] == [PENDING]
-
-
-def test_a_subscribed_check_s_drop_closing_stays_out_of_the_audit() -> None:
-    # A subscribed check decides, but nothing of it is recorded: not its
-    # samples' decisions, and not its closings at a drop either.
-    m = MemoryMedium()
-    with _open(m) as s:
-        s.subscribe(_per_host())
-        s.append(host("a"), 1, 99.0)  # FIRING in the subscribed check
-        s.drop_series({"host": "a"}, "gone")
-        audit = list(s.audit())
-    assert [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry)] == []
-    assert _decisions(m) == []
 
 
 def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides() -> None:
@@ -1289,8 +1293,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int
 
 def test_the_decisions_outbox_stays_empty_between_writes() -> None:
     # Every decision a check makes is taken by the store at the write that
-    # made it: on the live path, at a drop, in a subscribe's warm-up and on
-    # replay. One left behind would pile up for as long as the store runs.
+    # made it: on the live path, at a drop and on replay. One left behind would pile up for as long as the store runs.
     flapping = [(host("a"), t, 99.0 if t % 2 else 10.0) for t in range(1, 401)]
     check = Check("hot", CPU, 50.0, debounce=Samples(2))
     m = MemoryMedium()
@@ -1298,17 +1301,11 @@ def test_the_decisions_outbox_stays_empty_between_writes() -> None:
         for t in range(0, 400, 4):
             s.append_batch(flapping[t : t + 4])
             assert check.decided() == []
-        late = _per_host("late")  # subscribed: it decides, nothing of it is recorded
-        s.subscribe(late)
-        assert late.decided() == []
-        s.append_batch([(host("b"), 1_000, 99.0)])  # b PENDING in hot, FIRING in late
-        assert late.decided() == []
+        s.append_batch([(host("b"), 1_000, 99.0)])  # b PENDING
         assert check.decided() == []
-        s.drop_series({"host": "b"}, "gone")  # both end b's lifecycle
-        assert late.decided() == []
+        s.drop_series({"host": "b"}, "gone")  # ends b's lifecycle
         assert check.decided() == []
         s.append(host("a"), 2_000, 99.0)
-        assert late.decided() == []
         assert check.decided() == []
     replayed = Check("hot", CPU, 50.0, debounce=Samples(2))
     with _open(m.crash(), [replayed]):
@@ -1507,7 +1504,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
     full = LogReader(copy_of(m), full_read=True)
-    with TimeSeriesStore(full, checks(), Clock(1_000)) as s:
+    with store_over(full, checks(), Clock(1_000)) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:
@@ -1675,10 +1672,9 @@ def test_recorded_decisions_equal_a_fresh_fold(
     # The differential: a real store writes the run, over restarts that give
     # "moving" another definition (a new identity) while its windows are
     # open. Each identity's recorded decisions must be exactly what a fresh
-    # check of that definition decides, fed the log from its start, at the
-    # samples where that identity was in force; and each drop's closings in
-    # the audit exactly what it decides at the drop. One segment holds the
-    # whole run, so a warm-up is the whole log, as the fold is.
+    # check of that definition decides, begun with the series there are at the
+    # definition and fed what comes until the version ends; and each drop's
+    # closings in the audit exactly what it decides at the drop.
     definition, grouped, ops = run
     m = MemoryMedium()
     s = _open(m, _fleet(definition, grouped=grouped))
@@ -1704,13 +1700,8 @@ def test_recorded_decisions_equal_a_fresh_fold(
     for check in {
         c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped=grouped)
     }.values():
-        fold = Check(
-            check.name, CPU, 50.0,
-            **{k: getattr(check, k) for k in ("debounce", "resolve_debounce", "max_gap")},
-            independent_by=check.independent_by,
-        )  # fmt: skip
-        assert fold.identity == check.identity
-        applied = False
+        fold: Check | None = None  # in force: the check of its life
+        series: dict[SeriesId, Recorded[Any]] = {}
         recorded: dict[int | None, list[Decision]] = {}
         for entry in events:
             if _is_decision(entry) and (entry.event.check, entry.event.version) == (
@@ -1721,23 +1712,28 @@ def test_recorded_decisions_equal_a_fresh_fold(
         for entry in events:
             match entry.event:
                 case CheckDefined() as defined if defined.check == check.name:
-                    applied = defined.identity == check.identity
-                case CheckRemoved(name) if name == check.name:
-                    applied = False
+                    fold = _begun(check, series) if defined.identity == check.identity else None
+                case SeriesDefined(series_id):
+                    series[series_id] = entry
+                case SeriesDropped(series_ids):
+                    for series_id in series_ids:
+                        del series[series_id]
                 case SeriesPhaseChanged() | AlertChanged():
                     continue
                 case _:
                     pass  # every other fact is applied as it is
-            fold.apply(entry)
-            decided = fold.decided()
-            fold.drain()
+            decided = []
+            if fold is not None:
+                fold.apply(entry)
+                decided = fold.decided()
+                fold.drain()
             if isinstance(entry.event, SampleAppended):
-                expected = decided if applied else []
+                expected = decided
                 assert recorded.pop(entry.lsn, []) == expected, entry
                 for d in expected:
                     if isinstance(d, SeriesPhaseChanged):
                         seen.add(d.edge)
-            elif isinstance(entry.event, SeriesDropped) and applied:
+            elif isinstance(entry.event, SeriesDropped) and fold is not None:
                 closings = [
                     e
                     for e in audit
@@ -1758,10 +1754,34 @@ def test_recorded_decisions_equal_a_fresh_fold(
         event(f"edge {edge.name}")
 
 
+def _begun(like: Check, series: Mapping[SeriesId, Recorded[Any]]) -> Check:
+    """A new check of the same definition, told of the series there are."""
+    check = Check(
+        like.name, CPU, 50.0,
+        **{k: getattr(like, k) for k in ("debounce", "resolve_debounce", "max_gap")},
+        independent_by=like.independent_by,
+    )  # fmt: skip
+    assert check.identity == like.identity
+    for _, defined in sorted(series.items()):
+        check.apply(defined)
+    return check
+
+
 def _fold_states(m: MemoryMedium, definition: int, *, grouped: bool) -> list[SeriesPhase]:
-    """The phase of every series of "moving" at the log's end, by a fresh fold."""
+    """The phase of every series of "moving" at the log's end, by a fold of its last life."""
     [moving, _] = _fleet(definition, grouped=grouped)
+    series: dict[SeriesId, Recorded[Any]] = {}
     for entry in _log(m):
+        match entry.event:
+            case CheckDefined("moving"):
+                moving = _begun(moving, series)
+            case SeriesDefined(series_id):
+                series[series_id] = entry
+            case SeriesDropped(series_ids):
+                for series_id in series_ids:
+                    del series[series_id]
+            case _:
+                pass  # no series, and no beginning
         moving.apply(entry)
     return [state.phase for state in moving.states().values()]
 
@@ -1783,8 +1803,8 @@ def _timed(threshold: float) -> Check:
 def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> None:
     # One sample per batch, so every window spans batches. Version 1 waits
     # 30 ms to fire and 20 to resolve; mid-window (a PENDING since 80) the
-    # threshold changes: a new identity, which warms up over the same samples
-    # and fires that window at 110. Then segments roll, the old ones are
+    # threshold changes: a new identity, whose own window begins at its first
+    # sample, 100, and fires at 130. Then segments roll, the old ones are
     # compacted (decisions and all), and a restart reads them back.
     v1, v2 = _timed(50.0), _timed(60.0)
     a = 1
@@ -1798,9 +1818,12 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     m = m.crash()
     live = [_timed(60.0)]
     with _open(m, live, restart_tools.down(), segment_size=600) as s:
-        for t, value in [(100, 99.0), (110, 99.0), (120, 10.0), (130, 10.0), (140, 10.0)]:
+        for t, value in [
+            *[(100, 99.0), (110, 99.0), (120, 99.0), (130, 99.0)],
+            *[(140, 10.0), (150, 10.0), (160, 10.0)],
+        ]:
             s.append_batch([(host("a"), t, value)])
-        for t in range(150, 600, 10):  # b, below: rolls, and decides nothing
+        for t in range(170, 620, 10):  # b, below: rolls, and decides nothing
             s.append_batch([(host("b"), t, 10.0)])
         before = [(e.cause, e.event) for e in _log(m) if _is_decision(e)]
         compacted = []
@@ -1819,11 +1842,12 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
         (70, _phase(v1, a, RESOLVING, OK, 50, 3)),
         (70, _alert(v1, group, a, ALERT_FIRING, ALERT_OK)),
         (80, _phase(v1, a, OK, PENDING, 80, 1)),
-        (110, _phase(v2, a, PENDING, FIRING, 80, 4)),
-        (110, _alert(v2, group, a, ALERT_OK, ALERT_FIRING)),
-        (120, _phase(v2, a, FIRING, RESOLVING, 120, 1)),
-        (140, _phase(v2, a, RESOLVING, OK, 120, 3)),
-        (140, _alert(v2, group, a, ALERT_FIRING, ALERT_OK)),
+        (100, _phase(v2, a, OK, PENDING, 100, 1)),
+        (130, _phase(v2, a, PENDING, FIRING, 100, 4)),
+        (130, _alert(v2, group, a, ALERT_OK, ALERT_FIRING)),
+        (140, _phase(v2, a, FIRING, RESOLVING, 140, 1)),
+        (160, _phase(v2, a, RESOLVING, OK, 140, 3)),
+        (160, _alert(v2, group, a, ALERT_FIRING, ALERT_OK)),
     ]
     after = [(e.cause, e.event) for e in _log(m) if _is_decision(e)]
     assert [(times[cause], d) for cause, d in after] == expected

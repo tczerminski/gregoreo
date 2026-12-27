@@ -22,7 +22,6 @@ from typing import Any, Literal, override
 
 import pytest
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     Delivered,
     Labels,
@@ -55,7 +54,7 @@ from tests.explain_store import Receipts
 from tests.port_client import StreamOver
 from tests.serving import Exited
 from tests.serving_port import Serving, serving_port
-from tests.stores import events_from, log_of, open_test_store, with_log
+from tests.stores import events_from, log_of, open_store_over, open_test_store, store_over, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -876,9 +875,7 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
     log = LogWriter(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
         return with_log(
-            delivering(
-                TimeSeriesStore(log, checks, Clock(1_000)), restart_tools.down(), Clock(1_000)
-            ),
+            delivering(store_over(log, checks, Clock(1_000)), restart_tools.down(), Clock(1_000)),
             log,
             m,
         )
@@ -1147,7 +1144,7 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
         m = DiskMedium(root, base_of, ops=ops)
         try:
             s = delivering(
-                ingest.open_store_over(
+                open_store_over(
                     LogWriter(m, _SWEEP_SEGMENT_SIZE),
                     _sweep_checks(),
                     Clock(1_000),
