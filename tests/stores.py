@@ -456,6 +456,11 @@ class FullReplay:
     ](self, event: E) -> list[Recorded[E]]:
         return self.log.append(event)
 
+    def fits(
+        self, facts: Sequence[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]]
+    ) -> int | None:
+        return self.log.fits(facts)
+
     def append_bundle(
         self, facts: Sequence[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]], at: int
     ) -> list[Recorded[CheckDefined | CheckRemoved]]:

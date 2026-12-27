@@ -17,6 +17,7 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.bundle_bytes import BUNDLE, Told, told_by
 from tests.medium_tools import segment_start, segments
 from tests.stores import copied, holds, locked_reader
 
@@ -127,6 +128,25 @@ class Kept:
                 case _:
                     pass
         return dict(sorted(held.items()))
+
+
+def records(medium: MemoryMedium | DiskMedium) -> list[tuple[int, int, list[Told]]]:
+    """The BUNDLE records of the log's `.seg` files, each as its LSN, its AT and its facts, by
+    the layout written in tests/bundle_bytes.py."""
+    found = []
+    for name in sorted(segments(medium)):
+        if not name.endswith(".seg"):
+            continue
+        file = medium.open(name, segment_start(name))
+        try:
+            for lsn, kind, payload in file.recover():
+                if kind == BUNDLE:
+                    told = told_by(lsn, payload)
+                    assert told is not None
+                    found.append((lsn, *told))
+        finally:
+            file.close()
+    return found
 
 
 def in_force(facts: Iterable[Fact], held: InForce | None = None) -> InForce:

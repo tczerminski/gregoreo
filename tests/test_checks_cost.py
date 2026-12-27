@@ -44,8 +44,9 @@ EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
 # Of a first definition in a snapshot, which cites nothing: SIGNATURE, AT and LENGTH, before
 # its bytes.
 DEFINED = 1 + 8 + 2
-# Of one alone in its record: AT and the COUNT of facts, then KIND, SIGNATURE and LENGTH.
-ALONE = 8 + 4 + 1 + 1 + 2
+# Of a record, AT and the COUNT of its facts; of a definition in it KIND, SIGNATURE and LENGTH.
+BUNDLE = 8 + 4
+FACT = 1 + 1 + 2
 
 
 class CountsReads(FileOps):
@@ -173,7 +174,8 @@ def test_a_warm_up_on_a_shard_with_no_sample_reads_every_definition_before_it(
     ):
         read = _warm_up(store, ops, Check("up", {"__name__": "up"}, 0.5))
     head = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
-    assert list(read.values()) == [head + 3 * (RECORD + ALONE + 145)]
+    # One start, so one record of the three.
+    assert list(read.values()) == [head + RECORD + BUNDLE + 3 * (FACT + 145)] == [649]
 
 
 # --- the snapshot of many checks --------------------------------------------------------

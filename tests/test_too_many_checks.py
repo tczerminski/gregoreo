@@ -1,8 +1,8 @@
 """A config of more checks than a shard may have refuses the start while nothing is written
 (docs/adr/0086).
 
-Each definition is a record of its own, so a refusal met at the turn of the first check too
-many would come after all the others: a supervisor's next try finds a log that is full, and an
+The definitions take as many records as they fill, so a refusal met at the turn of the first
+check too many would come after all the records before its own: a supervisor's next try finds a log that is full, and an
 operator who takes checks out again finds removals in it. The limit is of the way in alone: a
 log already over it, as after the limit was lowered, is read, and starts with the checks it has.
 

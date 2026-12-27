@@ -416,7 +416,7 @@ def test_live_and_a_restart_hold_the_same_definitions_at_every_step(m: MemoryMed
         names = {"up" if t is None else "cpu_high" for t in thresholds}
         with opened(m) as store:
             if gone:
-                # Removals are written first, one a name, each alone in a record.
+                # Removals are written first, and no start here has more than one.
                 [ended] = gone
                 newest_end = end + FIRST
                 at_it = [entry.event for entry in Kept.of(m).facts if entry.lsn == newest_end]

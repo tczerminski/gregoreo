@@ -1,20 +1,20 @@
 """A start brings checks, and one of them raises as it warms up.
 
-Its definition and its quarantine are two records. Between them the check is in force, and
+Its definition and its quarantine are in two records. Between them the check is in force, and
 nothing says that it is out. If the audit has the definition by then and the process ends, the
 next start may find the check well, and what it announces at the definition's LSN comes too
 late for an audit that has that LSN: `ingest` owes an alert that nobody is told of. So the
-quarantine is written right after the definition it is about, and the audit gets the two, with
-what the definition decided, in one write.
+quarantines are written right after the record with the definitions they are about, before the
+next record, and the audit gets them all, with what the definitions decided, in one write.
 
 Each start here is cut at every write, and at every system call of a disk, and the next has
 the same checks, which no longer raise.
 """
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import override
 
@@ -38,6 +38,7 @@ from tests.definitions_kept import Kept
 from tests.disk_faults import CachingOps, Unsynced
 from tests.medium_tools import files
 from tests.owed_tools import handed_on, in_audit, in_store
+from tests.sized_checks import matcher_for
 from tests.stores import audit_writes, copied, open_test_store
 
 CPU = {"__name__": "cpu"}
@@ -54,11 +55,17 @@ class _Raises(Check):
         return super().evaluate(current, sample)
 
 
-def _checks(config: Config, raising: Iterable[str] = ()) -> list[Check]:
+def _checks(
+    config: Config, raising: Iterable[str] = (), series: Mapping[str, str] = CPU
+) -> list[Check]:
     return [
-        (_Raises if name in raising else Check)(name, CPU, threshold, independent_by=["host"])
+        (_Raises if name in raising else Check)(name, series, threshold, independent_by=["host"])
         for name, threshold in config.items()
     ]
+
+
+# What makes a definition the greatest there may be: 16,384 bytes, so a record holds three.
+WIDE = matcher_for(16_384, lambda matcher: Check("a", matcher, 0.5, independent_by=["host"]))
 
 
 def _open(medium: Medium, checks: list[Check], at: int = 7) -> TimeSeriesStore:
@@ -68,27 +75,37 @@ def _open(medium: Medium, checks: list[Check], at: int = 7) -> TimeSeriesStore:
 @dataclass(frozen=True)
 class Start:
     """A start to cut: the checks before it, those it brings, and those that raise in it. Every
-    check fires for host a, which is at 1.0, and none for host b."""
+    check fires for host a, which is at 1.0, and none for host b. `series`: what they match."""
 
     before: Config
     config: Config
     raising: frozenset[str]
+    series: Mapping[str, str] = field(default_factory=lambda: CPU)
 
     def seed(self, medium: Medium) -> None:
-        with _open(medium, _checks(self.before)) as store:
-            store.append_batch([({**CPU, "host": "a"}, 1, 1.0), ({**CPU, "host": "b"}, 1, 0.1)])
+        with _open(medium, _checks(self.before, series=self.series)) as store:
+            hosts = {"a": 1.0, "b": 0.1}
+            store.append_batch(
+                [({**self.series, "host": host}, 1, value) for host, value in hosts.items()]
+            )
 
     def run(self, medium: Medium) -> None:
-        _open(medium, _checks(self.config, self.raising)).close()
+        _open(medium, self.checks(self.raising)).close()
+
+    def checks(self, raising: Iterable[str] = ()) -> list[Check]:
+        """Those it brings, well but for the ones that raise."""
+        return _checks(self.config, raising, self.series)
 
 
 FOUR = dict.fromkeys("abcd", 0.5)
 ALL_IN_ONE = "one redefined, one new, and a removal"
+TWO_RECORDS = "the same, in two records"
 STARTS = {
     "a new one": Start({}, FOUR, frozenset("a")),
     "two new ones": Start({}, FOUR, frozenset("ac")),
     "one redefined, its alert open": Start({"a": 0.4, "b": 0.4}, FOUR, frozenset("a")),
     ALL_IN_ONE: Start({"a": 0.4, "z": 0.4}, FOUR, frozenset("ad")),
+    TWO_RECORDS: Start({"a": 0.4, "z": 0.4}, FOUR, frozenset("ad"), WIDE),
 }
 starts = pytest.mark.parametrize("start", STARTS.values(), ids=STARTS)
 
@@ -105,17 +122,17 @@ def _said(medium: MemoryMedium | DiskMedium) -> tuple[set[str], set[str]]:
 def _agree(medium: MemoryMedium | DiskMedium, start: Start, out: set[str], when: str) -> None:
     """After a start whose checks do not raise: the audit has what `ingest` owes, and that is
     the alert of each check that no fact says is out."""
-    with _open(medium, _checks(start.config), at=8) as store:
+    with _open(medium, start.checks(), at=8) as store:
         owed = in_store(store)
         read = copied(medium) if isinstance(medium, MemoryMedium) else medium
         assert in_audit(read) == handed_on(read) == owed, when
         firing = {name.identity for name in owed if name.group is not None}
-    assert firing == {check.identity for check in _checks(start.config)} - out, when
+    assert firing == {check.identity for check in start.checks()} - out, when
 
 
 def _between(start: Start, defined: set[str], out: set[str]) -> bool:
     """Whether the log has the definition of a check that raised, and not its quarantine."""
-    raised = {c.identity for c in _checks(start.config) if c.name in start.raising}
+    raised = {c.identity for c in start.checks() if c.name in start.raising}
     return bool(raised & defined - out)
 
 
@@ -197,7 +214,7 @@ def test_a_power_cut_at_any_call_and_a_check_well_again_owe_what_the_audit_says(
 def test_a_start_cut_and_begun_again_cut_too_leaves_the_two_equal(start: Start) -> None:
     """The check raises in both starts. The second finds the definition of the first in the log,
     perhaps with no quarantine and in no audit: it is a definition like those the start writes,
-    so its quarantine is due before the next one, and in one write of the audit with it."""
+    so its quarantine is due before the next record, and in one write of the audit with it."""
 
     def _cut(medium: MemoryMedium, write: int) -> tuple[MemoryMedium, bool]:
         medium.fail_after(write)
@@ -278,25 +295,51 @@ def _started(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
     return _told(data, start)
 
 
-def test_a_quarantine_is_written_and_audited_with_the_definition_it_is_about(
+def test_a_quarantine_is_written_after_the_record_of_its_definition_and_audited_with_it(
     tmp_path: Path,
 ) -> None:
     facts, writes = _started(tmp_path, STARTS[ALL_IN_ONE])
     assert facts == [
         ("removed", "z"),
         ("defined", "a"),
-        ("quarantined", "a"),
         ("defined", "b"),
         ("defined", "c"),
+        ("defined", "d"),
+        ("quarantined", "a"),
+        ("quarantined", "d"),
+    ]
+    assert writes == [
+        [
+            ("removed", "z"),
+            # The version before is closed all the same, and nothing is announced.
+            *[("defined", "a"), ("closed", "a")],
+            *[("defined", "b"), ("announced", "b")],
+            *[("defined", "c"), ("announced", "c")],
+            ("defined", "d"),
+            *[("quarantined", "a"), ("quarantined", "d")],
+        ]
+    ]
+
+
+def test_the_quarantines_of_a_record_come_before_the_next_record(tmp_path: Path) -> None:
+    facts, writes = _started(tmp_path, STARTS[TWO_RECORDS])
+    assert facts == [
+        ("removed", "z"),
+        ("defined", "a"),
+        ("defined", "b"),
+        ("defined", "c"),
+        ("quarantined", "a"),
         ("defined", "d"),
         ("quarantined", "d"),
     ]
     assert writes == [
-        [("removed", "z")],
-        # The version before is closed all the same, and nothing is announced.
-        [("defined", "a"), ("closed", "a"), ("quarantined", "a")],
-        [("defined", "b"), ("announced", "b")],
-        [("defined", "c"), ("announced", "c")],
+        [
+            ("removed", "z"),
+            *[("defined", "a"), ("closed", "a")],
+            *[("defined", "b"), ("announced", "b")],
+            *[("defined", "c"), ("announced", "c")],
+            ("quarantined", "a"),
+        ],
         [("defined", "d"), ("quarantined", "d")],
     ]
 
@@ -310,8 +353,7 @@ def test_a_check_in_force_that_raises_in_the_replay_is_quarantined_after_the_def
     facts, writes = _started(tmp_path, in_force)
     assert facts == [("defined", "b"), ("defined", "c"), ("quarantined", "a")]
     assert writes == [
-        [("defined", "b"), ("announced", "b")],
-        [("defined", "c"), ("announced", "c")],
+        [("defined", "b"), ("announced", "b"), ("defined", "c"), ("announced", "c")],
         [("quarantined", "a")],
     ]
 
@@ -324,34 +366,38 @@ def test_one_in_force_and_one_that_comes_are_each_quarantined_in_their_place(
     )
     assert facts == [
         ("defined", "b"),
-        ("quarantined", "b"),
         ("defined", "c"),
+        ("quarantined", "b"),
         ("quarantined", "a"),
     ]
     assert writes == [
-        [("defined", "b"), ("quarantined", "b")],
-        [("defined", "c"), ("announced", "c")],
+        [("defined", "b"), ("defined", "c"), ("announced", "c"), ("quarantined", "b")],
         [("quarantined", "a")],
     ]
 
 
-def test_a_definition_that_a_cut_left_alone_is_audited_with_its_quarantine(tmp_path: Path) -> None:
-    """The check raises again in the start after the cut. The audit had nothing of the
-    definition, and gets it, what it decided and the quarantine in one write, the first."""
-    start = STARTS[ALL_IN_ONE]
+def test_the_definitions_that_a_cut_left_alone_are_audited_with_their_quarantines(
+    tmp_path: Path,
+) -> None:
+    """The checks raise again in the start after the cut. The audit had nothing of the last
+    record, and gets it, what it decided and the quarantines it still lacked in one write, the
+    first. What the cut left of the quarantines is not written again."""
+    start = STARTS[TWO_RECORDS]
     seed = tmp_path / "seed"
     seed.mkdir()
     with DiskMedium(seed, base_of) as medium:
         start.seed(medium)
 
-    def _left_alone(root: Path) -> str | None:
-        """The check whose definition is the last fact of the log, and not in the audit."""
+    def _left_alone(root: Path) -> str:
+        """The log's last fact, if it is a check's and the audit lacks it; or nothing."""
         with DiskMedium(root, base_of, ops=Unsynced()) as medium:
             kept = Kept.of(medium)
         [*_, last] = kept.events
-        if isinstance(last.event, CheckDefined) and last.lsn > max(e.lsn for e in kept.audit):
-            return last.event.check
-        return None
+        if last.lsn > max(entry.lsn for entry in kept.audit) and isinstance(
+            last.event, CheckDefined | CheckQuarantined
+        ):
+            return f"{type(last.event).__name__} {last.event.identity[0]}"
+        return ""
 
     told: dict[str, tuple[_Said, list[_Said]]] = {}
     n, crashed = 0, True
@@ -367,19 +413,20 @@ def test_a_definition_that_a_cut_left_alone_is_audited_with_its_quarantine(tmp_p
         else:
             crashed = False
         root = ops.crash()
-        name = _left_alone(root)
-        if name in start.raising and name not in told:
-            told[name] = _told(root, start)
-    after_a = [("defined", "b"), ("defined", "c"), ("defined", "d"), ("quarantined", "d")]
+        left = _left_alone(root)
+        if left and left not in told:
+            told[left] = _told(root, start)
+    first = [
+        ("removed", "z"),
+        *[("defined", "a"), ("closed", "a")],
+        *[("defined", "b"), ("announced", "b")],
+        *[("defined", "c"), ("announced", "c")],
+        ("quarantined", "a"),
+    ]
+    second = [("defined", "d"), ("quarantined", "d")]
     assert told == {
-        "a": (
-            [("quarantined", "a"), *after_a],
-            [
-                [("defined", "a"), ("closed", "a"), ("quarantined", "a")],
-                [("defined", "b"), ("announced", "b")],
-                [("defined", "c"), ("announced", "c")],
-                [("defined", "d"), ("quarantined", "d")],
-            ],
-        ),
-        "d": ([("quarantined", "d")], [[("defined", "d"), ("quarantined", "d")]]),
+        "CheckDefined c": ([("quarantined", "a"), *second], [first, second]),
+        "CheckQuarantined a": (second, [first, second]),
+        "CheckDefined d": ([("quarantined", "d")], [second]),
+        "CheckQuarantined d": ([], [second]),
     }

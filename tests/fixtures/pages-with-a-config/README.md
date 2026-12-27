@@ -136,6 +136,11 @@ definitions, and 28 more after the second `hot`. The audit's writes did not chan
 Then a snapshot began to say the newest end, 8 bytes, and the log begins with a snapshot: every LSN is 8 more. A
 definition's write in the audit says the LSN of the one it replaced, 8 bytes: a place after the second `hot` is 8 more.
 
+Then the definitions that one start writes began to share a record, and a write of the audit. The log's first three do:
+the second and the third have no header, time and count of their own, 29 bytes each, so every LSN after them is 58 less.
+In the audit they have no header and flag of their own, 18 bytes each: a place after them is 36 less. The second `hot`
+is alone in its start, and nothing about it changed.
+
 ## When a page changes on purpose
 
 Then these files are no longer what the pages should be, and the comparison has done its work for that page. Delete the

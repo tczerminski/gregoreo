@@ -30,7 +30,8 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from tests.definitions_kept import Kept
+from tests.definitions_kept import Kept, records
+from tests.sized_checks import matcher_for
 from tests.stores import holds, open_test_store
 from tests.uncollected import steps_of
 
@@ -65,6 +66,12 @@ class Breaks(Check):
 
 def _checks(count: int, threshold: float = 0.5, kind: type[Check] = Check) -> list[Check]:
     return [kind(Name(f"c{n:04}"), WATCHED, threshold) for n in range(count)]
+
+
+def _greatest(count: int) -> list[Check]:
+    """Of 16,384 bytes each, so that a record holds three."""
+    matcher = matcher_for(16_384, lambda matcher: Check("c0000", matcher, 0.5))
+    return [Check(Name(f"c{n:04}"), matcher, 0.5) for n in range(count)]
 
 
 def _breaking(count: int) -> list[Check]:
@@ -119,6 +126,7 @@ def _broken_and_rolled(count: int) -> MemoryMedium:
 # What the log has before the start that is counted, and the checks of that start.
 STARTS: dict[str, tuple[Callable[[int], MemoryMedium], Callable[[int], list[Check]]]] = {
     "the first, all defined": (lambda _: MemoryMedium(), _checks),
+    "the first, in many records": (lambda _: MemoryMedium(), _greatest),
     "the definitions replayed": (_with_all, _checks),
     "the definitions in a snapshot": (
         lambda count: _rolled(_with_all(count), _checks(count)),
@@ -185,6 +193,13 @@ def test_the_starts_are_what_they_are_called() -> None:
     [small, *_] = SIZES
     heads = {name: before(small) for name, (before, _) in STARTS.items()}
     assert len(Kept.of(heads["the definitions replayed"]).facts) == small
+    for name, each in (
+        ("the first, all defined", [100]),
+        ("the first, in many records", 33 * [3] + [1]),
+    ):
+        medium = heads[name]
+        _start(medium, STARTS[name][1](small))
+        assert [len(facts) for _, _, facts in records(medium)] == each
     in_snapshot = Kept.of(heads["the definitions in a snapshot"])
     [*_, newest_closed, _] = in_snapshot.heads
     assert all(fact.lsn < newest_closed for fact in in_snapshot.facts)

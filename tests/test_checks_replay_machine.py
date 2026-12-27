@@ -35,7 +35,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.verify import verify_log
 from tests import restart_tools
-from tests.definitions_kept import Fact, Kept
+from tests.definitions_kept import Fact, Kept, records
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
@@ -66,7 +66,11 @@ REACHED = {
         for alerts in ("an alert open", "none open")
     ),
     "a start of two facts that decide",
-    "a start cut after a fact",
+    "a start's record of 1",
+    "a start's record of 2",
+    "a start's record of more than 2",
+    "a start cut before its record",
+    "a start cut after its record",
     "a batch cut with its record whole",
     "a batch cut before it",
     "a roll",
@@ -215,15 +219,22 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         self._reach(f"a check {how}, {'an alert open' if had else 'none open'}")
 
     def _take_in(self, config: Config, *, cut: bool = False) -> None:
-        """The facts of a start with these checks, held to what it was to write: all of it, or
-        a beginning if it was cut."""
+        """The facts of a start with these checks, held to what it was to write: all of it, in
+        one record, or nothing if it was cut."""
         expected = self._expected(config)
         kept = Kept.of(self.medium)
         facts = [fact for fact in kept.facts if fact.lsn > self.read_to]
         written = [(fact.event, fact.context) for fact in facts]
-        assert written == (expected[: len(facts)] if cut else expected)
-        if cut and facts:
-            self._reach("a start cut after a fact")
+        if cut and expected:
+            self._reach(f"a start cut {'after' if facts else 'before'} its record")
+        assert written == (expected if facts or not cut else [])
+        lsns = [[fact.lsn for fact in told] for _, _, told in records(self.medium)]
+        assert [each for each in lsns if each[0] > self.read_to] == (
+            [[fact.lsn for fact in facts]] if facts else []
+        )
+        if facts:
+            size = len(facts) if len(facts) <= 2 else "more than 2"
+            self._reach(f"a start's record of {size}")
         # A start never rolls, so these are the segments it warmed the checks up from.
         hot = kept.heads[-2:][0]
         for fact in facts:
@@ -332,6 +343,15 @@ class ChecksComeAndGo(RuleBasedStateMachine):
         for value in values:
             self.append({"x": value})
         self.restart({**rest, WEAK: threshold})
+
+    @rule(threshold=st.sampled_from(THRESHOLDS), then=st.none() | st.sampled_from(THRESHOLDS))
+    def out_with_an_alert_open(self, threshold: float, then: float | None) -> None:
+        """The weak check fires and then raises; the next start has another version, or none."""
+        rest = {name: held for name, held in self._config().items() if name != WEAK}
+        self.restart({**rest, WEAK: threshold})
+        self.append({"x": 0.9})
+        self.append({"x": POISON})
+        self.restart(rest if then is None else {**rest, WEAK: then})
 
     @rule(config=_CONFIGS, then=_CONFIGS, same=st.booleans(), write=st.integers(1, 9))
     def crash_in_a_start(self, config: Config, then: Config, write: int, *, same: bool) -> None:

@@ -346,19 +346,19 @@ def test_a_config_changed_under_way_loses_no_sample_and_tells_each_change_once(
 def test_an_ingest_killed_as_its_config_changes_is_put_back_and_so_is_the_config(
     running: Running,
 ) -> None:
-    """Each start with another config is killed at a drawn call that changes a file: among the
-    facts it writes, or once it serves. The next start, with the same config, ends what that one
+    """Each start with another config is killed at a drawn call that changes a file: before its
+    record, right after it, or once it serves. The next start, with the same config, ends what that one
     began, and the start after it goes back to the config before."""
     seed = 20261226
     rng = random.Random(seed)
     print(f"seed {seed}")
     shard = running.shard
     starts: list[Start] = []
-    partly = whole = 0
+    none = whole = unaudited = 0
     shard.stop("ingest")
-    # Twelve calls, no two the same. When this was written, a start was between two of its facts
-    # from the 5th to the 12th, and served from the 16th on: the samples make the calls after
-    # that. A start that came to make others is noticed below, by `partly` and `whole`.
+    # Twelve calls, no two the same. When this was written, a start wrote its record with the
+    # 4th and audited it with the 6th; the samples make the later ones. A start that came to
+    # make others is noticed below, by `none`, `whole` and `unaudited`.
     for number, call in enumerate(rng.sample(range(1, 25), 12)):
         config, start = (FIRST, TO_FIRST) if number % 2 else (SECOND, TO_SECOND)
         configure(shard.config, *config)
@@ -371,9 +371,10 @@ def test_an_ingest_killed_as_its_config_changes_is_put_back_and_so_is_the_config
         starts.append(start)
         kept = running.kept()
         left = len(kept.facts) - len(before)
-        assert 0 <= left <= len(start)
-        partly += 0 < left < len(start)
+        assert left in (0, len(start))
+        none += left == 0
         whole += left == len(start)
+        unaudited += len(kept.audited) < len(kept.facts)
 
         running.refused_more()
         shard.start("ingest")
@@ -384,9 +385,11 @@ def test_an_ingest_killed_as_its_config_changes_is_put_back_and_so_is_the_config
             running.finish()
         shard.stop("ingest")
         assert [fact for _, fact in running.facts()] == [*before, *facts_of(start)]
-    print(f"{partly} left a part of the facts, {whole} all, {running.refused} requests refused")
-    assert partly
+    print(f"{none} left no fact, {whole} all, {unaudited} of them with none in the audit")
+    print(f"{running.refused} requests refused")
+    assert none
     assert whole
+    assert unaudited
     running.told_each_once(*starts)
     running.each_sample_once()
     gregoreo("verify", "--data", shard.data, "--config", shard.config)

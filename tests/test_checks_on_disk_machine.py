@@ -47,7 +47,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.query.domain.check_lives import CheckSummary
 from gregoreo.verify import verify_log
 from tests import restart_tools
-from tests.definitions_kept import Kept
+from tests.definitions_kept import Kept, records
 from tests.disk_faults import CachingOps, Unsynced
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
@@ -112,6 +112,9 @@ REACHED = {
     "a roll",
     "a definition no longer in the log",
     "a check back as it was",
+    "a start's record of 1",
+    "a start's record of 2",
+    "a start's record of more than 2",
     "the power cut in a start",
     "the power cut in a batch",
     "the power cut in a drop",
@@ -201,8 +204,10 @@ class OnDisk(RuleBasedStateMachine):
         for one in moves:
             self.append(one)
 
-    @rule(host=st.sampled_from("ab"))
-    def drop(self, host: str) -> None:
+    # After a batch, or there would seldom be an alert open.
+    @rule(moves=_MOVES, host=st.sampled_from("ab"))
+    def drop(self, moves: dict[str, float], host: str) -> None:
+        self.append(moves)
         opened = restart_tools.snapshot_now(self.store).open_alerts.decided
         if any(g.pairs == (("host", host),) and s is Alert.State.FIRING for _, g, _, s in opened):
             self._reach("a series dropped with its alert open")
@@ -314,8 +319,13 @@ class OnDisk(RuleBasedStateMachine):
             verify_log(medium, None)
             assert handed_on(medium) == in_store(self.store)
             kept = Kept.of(medium)
+            written = [[fact.lsn for fact in facts] for _, _, facts in records(medium)]
             lives = view_of(medium).checks()
         # Nothing is forgotten in the step that writes it: a start does not roll.
+        for lsns in written:
+            if lsns[0] not in self.facts:
+                size = len(lsns) if len(lsns) <= 2 else "more than 2"
+                self._reach(f"a start's record of {size}")
         self.facts |= {fact.lsn: fact.event for fact in kept.facts}
         assert lives == self._lives()
         assert kept.in_force == kept.in_force_by_audit == live.definitions

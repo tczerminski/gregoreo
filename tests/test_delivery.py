@@ -296,7 +296,6 @@ def test_a_delivery_to_nobody_is_a_fact_also_beside_a_failure_of_its_lsn() -> No
     rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
     assert rtypes == [
         RecordType.BUNDLE,
-        RecordType.BUNDLE,
         RecordType.EVENTS,
         RecordType.DELIVERED,
         RecordType.DELIVERY_FAILED,

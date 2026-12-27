@@ -29,8 +29,9 @@ EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
 EMPTY_SEGMENT = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
 MANIFEST_ENTRY = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
 DEFINED = 1 + 8 + 2  # SIGNATURE, AT and LENGTH, before a definition in a snapshot
-# Before one alone in its record: AT and the COUNT of facts, then KIND, SIGNATURE and LENGTH.
-ALONE = 8 + 4 + 1 + 1 + 2
+# Of a record, AT and the COUNT of its facts; of a definition in it KIND, SIGNATURE and LENGTH.
+BUNDLE = 8 + 4
+FACT = 1 + 1 + 2
 SERIES_TIME = 8 + 8 + 1 + 8 + 8  # a series' id, time and flag, its newest value and that LSN
 # A check in a snapshot: its identity (`c00000@` and 16 digits) and its state, each with its
 # LENGTH. The state: a COUNT, then the one series' id, LENGTH and phase.
@@ -40,7 +41,9 @@ PAYLOAD = 65_536
 
 SEGMENT = 65_536
 SERIES = 10
-SHARDS = {"10x250": (10, 250), "5x16384": (5, 16_384)}
+# By name: the checks, the bytes of each definition, and how many records hold them: 3 of the
+# greatest fit one, 12 + 3 * 16,388 bytes, and 4 do not.
+SHARDS = {"10x250": (10, 250, 1), "5x16384": (5, 16_384, 2)}
 
 
 def _series_and_sample(size: int) -> int:
@@ -97,19 +100,20 @@ def test_a_small_run_prints_every_row(
         }
     assert once["reads"] == 2 * once["records"]
 
-    # The warm-ups meet 2, 4 and 6 definitions, each in a record of its own.
-    met = 2 + 4 + 6
-    records = 3 * 3 + met
+    # Each start defines two checks more, in one record: the warm-ups meet 1, 2 and 3 of them.
+    bundles = 1 + 2 + 3
+    records = 3 * 3 + bundles
     assert rows["F3"] == {
         "passes": 3,
         "definitions": 6,
-        "bytes_read": 3 * EMPTY_SEGMENT + met * (RECORD + ALONE + 250),
+        "bytes_read": 3 * EMPTY_SEGMENT + bundles * (RECORD + BUNDLE + 2 * (FACT + 250)),
         "reads": 2 * records,
         "records": records,
-        "definitions_decoded": met,
+        "definitions_decoded": 2 * bundles,
     }
+    assert rows["F3"]["bytes_read"] == 3_741
 
-    for name, (count, size) in SHARDS.items():
+    for name, (count, size, bundles) in SHARDS.items():
         section = EMPTY_SECTION + count * (8 + 4 + DEFINED + size)
         rest = EMPTY_SNAPSHOT - EMPTY_SECTION + SERIES_TIME + MANIFEST_ENTRY
         snapshot = rest + count * CHECK + section
@@ -123,11 +127,11 @@ def test_a_small_run_prints_every_row(
             "writes": 1 + payloads + 1,  # the segment's header, and the snapshot's end
         }
         # A restart reads each segment of the hot tail twice, and its head, up to the end of its
-        # snapshot, once more. The first has the series and its sample, then every definition;
+        # snapshot, once more. The first has the series and its sample, then the definitions;
         # the second is a head alone.
-        records = 3 + 1 + count
+        records = 3 + 1 + bundles
         head = 1 + payloads + 1
-        in_first = _series_and_sample(size) + count * (RECORD + ALONE + size)
+        in_first = _series_and_sample(size) + bundles * (RECORD + BUNDLE) + count * (FACT + size)
         second = SEGMENT_HEADER + payloads * RECORD + snapshot + SNAPSHOT_END
         assert rows[f"R {name}"] == {
             "bytes_read": 3 * EMPTY_SEGMENT + 2 * in_first + 3 * second,

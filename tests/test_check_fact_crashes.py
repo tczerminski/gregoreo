@@ -1,5 +1,6 @@
 """A crash, a failed write and a full disk at every step of a start that removes a check,
-redefines another and defines a third (docs/adr/0086).
+redefines another and defines a third (docs/adr/0086). They are one record as long as they
+fit, and two here where the definitions are the greatest there may be (docs/adr/0087).
 
 The rule: whatever the crash left, the next start with the same checks ends with the log
 and the audit of a start that met no crash, byte for byte. So no fact is written twice or is
@@ -7,15 +8,17 @@ missing, and what an alert's closing says is said once.
 """
 
 import errno
+import itertools
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain.checks import Alert, Check, CheckClosing
+from gregoreo.facts.domain.checks import Alert, Check, CheckClosing, canonical
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
@@ -25,20 +28,26 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, Simulated
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
-from tests.check_facts import AT, CPU_90, CPU_90_IDENTITY, HOT_60, HOT_65, NEW, NEW_IDENTITY, UP
+from tests.check_facts import AT, CPU_90, HOT_60, HOT_65, NEW, NEW_IDENTITY, UP
 from tests.definitions_kept import Kept, cpu, up
 from tests.disk_faults import CachingOps, Unsynced, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.log_tools import recovered
 from tests.medium_tools import files
+from tests.sized_checks import matcher_of, sized
 from tests.stores import append_reported, copied, open_test_store
 
 LATER = AT + 60_000
 CPU = {"__name__": "cpu", "job": "api"}
+GREATEST = 16_384
 
 
 def _start(medium: Medium, *checks: Check, at: int = LATER) -> TimeSeriesStore:
     return open_test_store(medium, checks, None, lambda: at)
+
+
+def _alerted(store: TimeSeriesStore) -> list[tuple[str, Alert.State]]:
+    return [(n.check, n.to_state) for n in store.owed if isinstance(n, AlertTransition)]
 
 
 # What a start finds. Each is a log a real writer made, at `AT`; the start that crashes, and
@@ -60,31 +69,61 @@ def _other_checks(medium: Medium) -> None:
     with _start(medium, _mem(), cpu(80.0), at=AT) as store:
         store.append(CPU, AT, 95.0)
         store.append(CPU, AT + 10_000, 95.0)
-        assert [(n.check, n.to_state) for n in store.owed if isinstance(n, AlertTransition)] == [
-            ("mem", Alert.State.FIRING),
-            ("cpu_high", Alert.State.FIRING),
-        ]
+        assert _alerted(store) == [("mem", Alert.State.FIRING), ("cpu_high", Alert.State.FIRING)]
 
 
+def _greatest(medium: Medium) -> None:
+    """The same of definitions so great that a record holds three: the start removes `m`,
+    redefines `b`, and defines `c`, `d` and `e`, the last in a record of its own."""
+    with _start(medium, sized("m", GREATEST), sized("b", GREATEST), at=AT) as store:
+        store.append(matcher_of(sized("m", GREATEST)), AT, 0.55)
+        assert _alerted(store) == [("b", Alert.State.FIRING), ("m", Alert.State.FIRING)]
+
+
+@dataclass(frozen=True)
+class Found:
+    """What a start finds, the checks it is given, the facts it is to write, by hand and in
+    their order, how many of them are in each record, and whose alerts it closes."""
+
+    given: Callable[[Medium], None]
+    checks: Callable[[], list[Check]]
+    facts: Sequence[CheckDefined | CheckRemoved]
+    records: list[int]
+    closed: list[str]
+
+    def finished(self, medium: Medium) -> tuple[Any, ...]:
+        """What the start tells of itself once it is done."""
+        with _start(medium, *self.checks()) as store:
+            return store.snapshot(1 << 40), store.owed, store.problems()
+
+
+def _defined(check: Check) -> CheckDefined:
+    return CheckDefined.of(canonical(check), LATER)
+
+
+_TWO = [CheckDefined.of(CPU_90, LATER), CheckDefined.of(UP, LATER)]
 _FOUND = {
-    "nothing": _nothing,
-    "other checks": _other_checks,
+    "nothing": Found(_nothing, lambda: [up(), cpu(90.0)], _TWO, [2], []),
+    "other checks": Found(
+        _other_checks,
+        lambda: [up(), cpu(90.0)],
+        [CheckRemoved("mem", _mem().version, LATER), *_TWO],
+        [3],
+        ["mem", "cpu_high"],
+    ),
+    "other checks, the greatest": Found(
+        _greatest,
+        lambda: [sized("b", GREATEST, 0.6), *(sized(name, GREATEST) for name in "edc")],
+        [
+            CheckRemoved("m", sized("m", GREATEST).version, LATER),
+            _defined(sized("b", GREATEST, 0.6)),
+            *(_defined(sized(name, GREATEST)) for name in "cde"),
+        ],
+        [4, 1],
+        ["m", "b"],
+    ),
 }
-found = pytest.mark.parametrize("given", _FOUND.values(), ids=_FOUND.keys())
-
-
-def _written(given: Callable[[Medium], None]) -> list[Any]:
-    """The facts of the start, written by hand, in their order."""
-    defined = [CheckDefined.of(CPU_90, LATER), CheckDefined.of(UP, LATER)]
-    if given is _nothing:
-        return defined
-    return [CheckRemoved("mem", _mem().version, LATER), *defined]
-
-
-def _finished(medium: Medium) -> tuple[Any, ...]:
-    """What the start tells of itself once it is done."""
-    with _start(medium, up(), cpu(90.0)) as store:
-        return store.snapshot(1 << 40), store.owed, store.problems()
+found = pytest.mark.parametrize("found", _FOUND.values(), ids=_FOUND.keys())
 
 
 def _closed(owed: Any) -> list[str]:
@@ -107,16 +146,16 @@ def _copy_into(medium: MemoryMedium, seed: MemoryMedium) -> None:
 
 @found
 def test_a_crash_at_any_write_of_a_defining_start_recovers(
-    given: Callable[[Medium], None],
+    found: Found,
 ) -> None:
-    seed = _seeded(given)
+    seed = _seeded(found.given)
     known = len(Kept.of(seed).facts) if seed.names() else 0
     whole = copied(seed)
-    told = _finished(whole)
+    told = found.finished(whole)
     kept = Kept.of(whole)
-    assert [entry.event for entry in kept.facts[known:]] == _written(given)
-    assert _closed(told[1]) == (["mem", "cpu_high"] if given is _other_checks else [])
-    if given is _other_checks:
+    assert [entry.event for entry in kept.facts[known:]] == found.facts
+    assert _closed(told[1]) == found.closed
+    if found.given is _other_checks:
         # Beside its closing, the redefined check is announced by its later rule: one LSN.
         [removal, redefinition, _] = kept.facts[known:]
         assert [(n.check, n.lsn) for n in told[1] if n.lsn >= removal.lsn] == [
@@ -128,7 +167,7 @@ def test_a_crash_at_any_write_of_a_defining_start_recovers(
 
     def scenario(medium: MemoryMedium) -> None:
         _copy_into(medium, seed)
-        _finished(medium)
+        found.finished(medium)
 
     def check(medium: MemoryMedium) -> None:
         left = Kept.of(medium)
@@ -136,7 +175,7 @@ def test_a_crash_at_any_write_of_a_defining_start_recovers(
         assert left.facts == kept.facts[: len(left.facts)]
         assert left.audited == kept.audited[: len(left.audited)]
         partly.add((len(left.facts) - known, len(left.audited) - known))
-        assert _finished(medium) == told
+        assert found.finished(medium) == told
         again = Kept.of(medium)
         assert (again.facts, again.audit) == (kept.facts, kept.audit)
         if seed.names():  # a log begun anew has an id of its own
@@ -145,21 +184,21 @@ def test_a_crash_at_any_write_of_a_defining_start_recovers(
         assert verify_log(medium, None).segments == 1
 
     writes = for_each_failure(scenario, check)
-    # A write in the log and one in the audit for every fact, and a crash after each.
-    facts = len(_written(given))
-    assert writes >= 2 * facts
-    assert partly == {(n, n) for n in range(facts + 1)} | {(n + 1, n) for n in range(facts)}
+    # A write in the log and one in the audit for every record, and a crash after each.
+    assert writes >= 2 * len(found.records)
+    ends = [0, *itertools.accumulate(found.records)]
+    assert partly == {(n, n) for n in ends} | {(n, m) for m, n in itertools.pairwise(ends)}
 
 
 @found
 def test_a_start_without_checks_after_a_crash_has_no_definition_in_force(
-    given: Callable[[Medium], None],
+    found: Found,
 ) -> None:
-    seed = _seeded(given)
+    seed = _seeded(found.given)
 
     def scenario(medium: MemoryMedium) -> None:
         _copy_into(medium, seed)
-        _finished(medium)
+        found.finished(medium)
 
     def check(medium: MemoryMedium) -> None:
         with _start(medium, at=LATER + 1) as store:
@@ -167,71 +206,61 @@ def test_a_start_without_checks_after_a_crash_has_no_definition_in_force(
         kept = Kept.of(medium)
         assert kept.in_force == kept.in_force_by_audit == {}
         # And with the checks again: each is defined, whatever is left of the crash.
-        with _start(medium, up(), cpu(90.0), at=LATER + 2) as store:
+        checks = found.checks()
+        with _start(medium, *checks, at=LATER + 2) as store:
             in_force = store.snapshot(1 << 40).definitions
         kept = Kept.of(medium)
-        assert list(in_force) == ["cpu_high", "up"]
+        assert list(in_force) == sorted(check.name for check in checks)
         assert in_force == kept.in_force == kept.in_force_by_audit
         verify_log(medium, None)
 
     assert for_each_failure(scenario, check) > 0
 
 
-def test_a_crash_between_two_definitions_writes_only_the_second_next_time() -> None:
-    # Two writes a definition, the log's and the audit's: the third is the second one's.
+def test_a_crash_after_a_record_and_then_a_config_without_its_checks_removes_them() -> None:
     medium = copied(_seeded(lambda m: _start(m, at=AT).close()))
+    # A write of the log and one of the audit for the first three, then the log's of `d`.
     medium.fail_after(3)
     with pytest.raises(SimulatedCrash):
-        _start(medium, up(), cpu(90.0))
-    medium = medium.crash()
-    [first] = Kept.of(medium).facts
-    assert first.event == CheckDefined.of(CPU_90, LATER)
-    with _start(medium, up(), cpu(90.0), at=LATER + 1) as store:
-        in_force = store.snapshot(1 << 40).definitions
-    kept = Kept.of(medium)
-    assert kept.facts[0] == first
-    assert [entry.event for entry in kept.facts[1:]] == [CheckDefined.of(UP, LATER + 1)]
-    assert in_force == {"cpu_high": first, "up": kept.facts[1]}
-    assert kept.audited == kept.said
-
-
-def test_a_crash_after_a_definition_and_then_a_config_without_it_removes_the_check() -> None:
-    medium = copied(_seeded(lambda m: _start(m, at=AT).close()))
-    medium.fail_after(3)
-    with pytest.raises(SimulatedCrash):
-        _start(medium, up(), cpu(90.0))
+        _start(medium, *(sized(name, GREATEST) for name in "abcd"))
     medium = medium.crash()
     _start(medium, up(), at=LATER + 1).close()
     kept = Kept.of(medium)
-    [lone, removal, defined] = kept.facts
-    assert [entry.event for entry in kept.facts] == [
-        CheckDefined.of(CPU_90, LATER),
-        CheckRemoved("cpu_high", CPU_90_IDENTITY.partition("@")[2], LATER + 1),
-        CheckDefined.of(UP, LATER + 1),
+    alone, gone, [defined] = kept.facts[:3], kept.facts[3:6], kept.facts[6:]
+    checks = [sized(name, GREATEST) for name in "abc"]
+    assert [entry.event for entry in alone] == [_defined(check) for check in checks]
+    assert [entry.event for entry in gone] == [
+        CheckRemoved(check.name, check.version, LATER + 1) for check in checks
     ]
-    assert removal.context == (lone.lsn,)
-    assert kept.ended == [(removal.lsn, CPU_90_IDENTITY)]
+    assert defined.event == CheckDefined.of(UP, LATER + 1)
+    assert [entry.context for entry in gone] == [(entry.lsn,) for entry in alone]
+    assert kept.ended == [
+        (entry.lsn, check.identity) for entry, check in zip(gone, checks, strict=True)
+    ]
     assert kept.in_force == kept.in_force_by_audit == {"up": defined}
     verify_log(medium, None)
 
 
-def test_a_second_crash_at_any_write_of_the_start_after_one_recovers() -> None:
+@pytest.mark.parametrize(
+    "found", [_FOUND["other checks"], _FOUND["other checks, the greatest"]], ids=["one", "two"]
+)
+def test_a_second_crash_at_any_write_of_the_start_after_one_recovers(found: Found) -> None:
     # The start after a crash is a start that writes too, so it is cut in its turn.
-    seed = _seeded(_other_checks)
+    seed = _seeded(found.given)
     whole = copied(seed)
-    told = _finished(whole)
+    told = found.finished(whole)
 
     def left_by(write: int, *, torn: bool) -> MemoryMedium | None:
         medium = copied(seed)
         medium.fail_after(write, torn=torn)
         try:
-            _finished(medium)
+            found.finished(medium)
         except SimulatedCrash:
             return medium.crash()
         return None
 
     def check(medium: MemoryMedium) -> None:
-        assert _finished(medium) == told
+        assert found.finished(medium) == told
         assert files(medium) == files(whole)
 
     crashes = 0
@@ -241,12 +270,13 @@ def test_a_second_crash_at_any_write_of_the_start_after_one_recovers() -> None:
 
             def scenario(medium: MemoryMedium, left: MemoryMedium = left) -> None:
                 _copy_into(medium, left)
-                _finished(medium)
+                found.finished(medium)
 
             for_each_failure(scenario, check)
             write += 1
             crashes += 1
-    assert crashes >= 12  # six writes, clean and torn
+    # Two writes a record, clean and torn.
+    assert crashes == 4 * len(found.records)
 
 
 # --- a power cut at every system call, and a disk that fails ------------------------------------
@@ -260,9 +290,9 @@ def _seed_directory(given: Callable[[Medium], None], root: Path) -> Path:
     return root
 
 
-def _start_on(ops: CachingOps) -> None:
+def _start_on(found: Found, ops: CachingOps) -> None:
     with DiskMedium(ops.root, base_of, ops=ops) as medium:
-        _finished(medium)
+        found.finished(medium)
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -273,10 +303,10 @@ def _tree(root: Path) -> dict[str, bytes]:
     }
 
 
-def _on_disk(root: Path) -> tuple[tuple[Any, ...], Kept]:
+def _on_disk(found: Found, root: Path) -> tuple[tuple[Any, ...], Kept]:
     """The next start on the files as they are, and what it leaves."""
     with DiskMedium(root, base_of, ops=Unsynced()) as medium:
-        told = _finished(medium)
+        told = found.finished(medium)
     with DiskMedium(root, base_of, read_only=True) as medium:
         verify_log(medium, None)
     with DiskMedium(root, base_of, ops=Unsynced()) as medium:
@@ -285,25 +315,27 @@ def _on_disk(root: Path) -> tuple[tuple[Any, ...], Kept]:
 
 @found
 def test_a_crash_at_any_write_or_sync_of_a_defining_start_recovers(
-    given: Callable[[Medium], None], tmp_path: Path
+    found: Found, tmp_path: Path
 ) -> None:
-    seed = _seed_directory(given, tmp_path / "seed")
+    seed = _seed_directory(found.given, tmp_path / "seed")
     whole = tmp_path / "whole"
     shutil.copytree(seed, whole)
-    told, kept = _on_disk(whole)
-    facts = _written(given)
+    told, kept = _on_disk(found, whole)
+    facts = found.facts
     assert [entry.event for entry in kept.facts[-len(facts) :]] == facts
     bytes_after = _tree(whole)
 
     def check(root: Path) -> None:
-        now, again = _on_disk(root)
+        now, again = _on_disk(found, root)
         assert now == told
         assert (again.facts, again.audit) == (kept.facts, kept.audit)
-        if given is not _nothing:  # a log begun anew has an id of its own
+        if found.given is not _nothing:  # a log begun anew has an id of its own
             assert _tree(root) == bytes_after
 
-    calls = for_each_syscall_failure(_start_on, check, ops=partial(CachingOps, seed=seed))
-    assert calls > 4 * len(facts)  # a write and a sync, in the log and in the audit
+    calls = for_each_syscall_failure(
+        partial(_start_on, found), check, ops=partial(CachingOps, seed=seed)
+    )
+    assert calls > 4 * len(found.records)  # a write and a sync, in the log and in the audit
 
 
 @pytest.mark.parametrize(
@@ -318,7 +350,7 @@ def test_a_crash_at_any_write_or_sync_of_a_defining_start_recovers(
 )
 @found
 def test_a_write_that_fails_or_is_short_or_meets_a_full_disk_writes_no_half_definition(
-    given: Callable[[Medium], None],
+    found: Found,
     tmp_path: Path,
     call: str,
     code: int | None,
@@ -328,38 +360,43 @@ def test_a_write_that_fails_or_is_short_or_meets_a_full_disk_writes_no_half_defi
     # The process lives on, unlike after a power cut, and so does the page cache: the
     # start raises, and the next one is on the files as they stand, or as a power cut
     # after it leaves them.
-    seed = _seed_directory(given, tmp_path / "seed")
+    seed = _seed_directory(found.given, tmp_path / "seed")
     probe = CachingOps(tmp_path / "probe", seed=seed)
-    _start_on(probe)
+    _start_on(found, probe)
     whole = probe.crash()
-    told, kept = _on_disk(whole)
+    told, kept = _on_disk(found, whole)
     after = _tree(whole)
     failing = [n for n, name in enumerate(probe.calls, 1) if name == call]
-    assert len(failing) >= 2 * len(_written(given))
+    assert len(failing) >= 2 * len(found.records)
     for n in failing:
         for powered in (True, False):
             ops = CachingOps(tmp_path / f"run-{n}-{powered}", seed=seed)
             ops.fail_after(n, torn=partly, dies=False)
             with pytest.raises(OSError, match=r"injected at|short write") as raised:
-                _start_on(ops)
+                _start_on(found, ops)
             assert not ops.failure_pending
             if code is not None:
                 assert raised.value.errno == code
             root = ops.crash(writeback=powered)
-            now, again = _on_disk(root)
+            now, again = _on_disk(found, root)
             assert now == told
             assert (again.facts, again.audit) == (kept.facts, kept.audit)
-            if given is not _nothing:
+            if found.given is not _nothing:
                 assert _tree(root) == after
             shutil.rmtree(root)
 
 
 @pytest.mark.parametrize(
     ("before", "after", "size"),
-    [((), (up,), 17 + 12 + 149), ((up,), (), 17 + 12 + 32)],
-    ids=["a definition", "a removal"],
+    [
+        ((), (up,), 17 + 12 + 149),
+        ((up,), (), 17 + 12 + 32),
+        # `mem`, 33 bytes; `cpu_high` in the place of one at 80; and `up`.
+        ((_mem, partial(cpu, 80.0)), (up, partial(cpu, 90.0)), 17 + 12 + 33 + 168 + 149),
+    ],
+    ids=["a definition", "a removal", "one of each and a redefinition"],
 )
-def test_a_fact_cut_at_any_byte_is_written_again(
+def test_a_start_s_record_cut_at_any_byte_is_written_again(
     tmp_path: Path,
     before: tuple[Callable[[], Check], ...],
     after: tuple[Callable[[], Check], ...],
