@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, override
 import pytest
 
 from gregoreo.facts.domain import DomainEvent, Recorded, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -34,8 +35,10 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from tests.check_facts import UP
 from tests.delivering import delivering, report_all
 from tests.medium_tools import PortSpy, files
+from tests.reported_kinds import define
 from tests.restart_tools import Receiver, down
 from tests.stores import (
     compact_inline,
@@ -290,6 +293,7 @@ ANSWERS: dict[str, Callable[[TimeSeriesStore], object]] = {
     "quarantined": lambda store: store.quarantined,
     "problems": lambda store: store.problems(),
     "audit": lambda store: list(store.audit()),
+    "defined": lambda store: store.defined(),
     "series_labels": lambda store: store.series_labels(1),
     "scrapers": lambda store: store.scrapers,
 }
@@ -313,6 +317,7 @@ WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
     "roll_and_retain": lambda store: store.roll_and_retain(),
     "report_delivered": lambda store: store.report_delivered([]),
     "report_delivery_failed": lambda store: store.report_delivery_failed([]),
+    "report_bundle": lambda store: store.report_bundle(Bundle(LOG, 0, (define(UP),))),
     "drop_series": lambda store: store.drop_series(HOSTS[0], "why"),
     "subscribe": lambda store: store.subscribe(_Plain()),
     "compaction_begin": lambda store: store.compaction_begin(0),
@@ -325,6 +330,7 @@ WRITES: dict[str, Callable[[TimeSeriesStore], object]] = {
 ANY_ARGUMENT: dict[str, Callable[[TimeSeriesStore], object]] = {
     "append_batch of nothing": lambda store: store.append_batch([]),
     "drop_series of an empty matcher": lambda store: store.drop_series({}, "why"),
+    "report_bundle of nothing": lambda store: store.report_bundle(Bundle(LOG, 0, ())),
     "subscribe of a check": lambda store: store.subscribe(_hot()),
 }
 

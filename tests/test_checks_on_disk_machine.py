@@ -1,7 +1,8 @@
 """A shard's whole life on the disk model: everything that a definition meets, in one machine.
 
-Checks with a debounce and checks that raise are defined, redefined and removed while series
-are dropped, two scrapers' replicas take over from each other under a config that changes too,
+Checks with a debounce and checks that raise are defined, redefined and removed, by the config
+of a start or by a bundle that a client reports to the store as it runs, while series are
+dropped, two scrapers' replicas take over from each other under a config that changes too,
 notifications go out, the log rolls and forgets, and the power is cut at any system call of
 any of it. The other machines have each a part, over records that are written whole or torn;
 here a file, its name and its bytes are durable only once synced (tests/disk_faults.py).
@@ -11,7 +12,8 @@ holds after each step is what any history keeps:
 
 - a power cut now would lose nothing: a start from the synced bytes alone is the live store,
   and writes nothing;
-- the definitions in force are the config's, by the log and by the audit;
+- the definitions in force are the config's, as the bundles since left them, by the log and by
+  the audit;
 - the lives of the checks that `query` folds from the audit are those that the log's
   definitions and removals say, kept here as they are written, for the log forgets them;
 - an alert open or owed is of a definition in force, and a check that is out is configured;
@@ -34,25 +36,31 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, run_state_machine_as_test
 
 from gregoreo.facts.domain import Sample
-from gregoreo.facts.domain.checks import Alert, Check, Duration
-from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Alert, Check, Duration, canonical
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, check_of
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import ReportedDelivery
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_store_over
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query.domain.check_lives import CheckSummary
 from gregoreo.verify import verify_log
 from tests import restart_tools
+from tests.bundling import accepted, bundle_of, in_force
 from tests.definitions_kept import Kept, records
 from tests.disk_faults import CachingOps, Unsynced
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
 from tests.owed_tools import handed_on, in_store, view_of
-from tests.stores import log_of, open_test_store, quarantined_check
+from tests.reported_kinds import define, remove
+from tests.shard_starts import made
+from tests.stores import log_of, quarantined_check, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -77,6 +85,11 @@ def _check(name: str, threshold: float) -> Check:
         wait = Duration(2)
         return Check(name, CPU, threshold, debounce=wait, resolve_debounce=wait, independent_by=by)
     return (Fragile if name == "weak" else Check)(name, CPU, threshold, independent_by=by)
+
+
+def _built(definition: bytes) -> Check:
+    check = check_of(definition)
+    return made(Fragile, definition) if check.name == "weak" else check
 
 
 type Config = tuple[tuple[str, float], ...]
@@ -118,6 +131,12 @@ REACHED = {
     "a start's record of 1",
     "a start's record of 2",
     "a start's record of more than 2",
+    "a bundle's record of 1",
+    "a bundle's record of 2",
+    "a bundle's record of more than 2",
+    "a bundle of nothing new",
+    "a bundle with a series' alert open",
+    "the power cut in a bundle",
     "the power cut in a start",
     "the power cut in a batch",
     "the power cut in a drop",
@@ -138,6 +157,10 @@ class OnDisk(RuleBasedStateMachine):
         # Not none: what then holds of no check would be all that some examples meet.
         self.config: Config = (("hot", 0.4),)
         self.scrapers = SCRAPERS[0]
+        # Whether a start is told of the config, or runs what the log says.
+        self.told = True
+        # Whether the store took a bundle since the last look at the records.
+        self.bundled = False
         # Every definition and removal there was, by LSN.
         self.facts: dict[int, CheckDefined | CheckRemoved] = {}
         self._start()
@@ -152,15 +175,18 @@ class OnDisk(RuleBasedStateMachine):
         return Path(self.directory.name) / str(self.boots)
 
     def _opened(self, medium: DiskMedium) -> TimeSeriesStore:
-        return open_test_store(
-            medium,
-            [_check(name, threshold) for name, threshold in self.config],
-            None,
+        log = LogWriter(medium, 700)
+        wanted = {name: canonical(_check(name, threshold)) for name, threshold in self.config}
+        store = open_store_over(
+            log,
+            (),
             self.clock,
-            segment_size=700,
             retention=Retention(TTL),
             scrapers=self.scrapers,
+            definitions=wanted if self.told else None,
+            check_of=_built,
         )
+        return with_log(store, log, medium)
 
     def _start(self) -> None:
         self.medium = DiskMedium(self.ops.root, base_of, ops=self.ops)
@@ -285,6 +311,46 @@ class OnDisk(RuleBasedStateMachine):
             self.append({"a": value})
         self.restart(self._with("slow", then), self.scrapers)
 
+    def _reports(self, config: Config) -> list[Bundle.Report]:
+        """What a client reports that wants these checks."""
+        held = in_force(self.store)
+        gone = [remove(name, lsn) for name, lsn in held.items() if name not in dict(config)]
+        # A repeat of one that is in force already, too.
+        return gone + [
+            define(canonical(_check(name, threshold)), held.get(name, 0))
+            for name, threshold in config
+        ]
+
+    @rule(config=_CONFIGS)
+    def report(self, config: Config) -> None:
+        self._reach_of_a_change(config, self.scrapers)
+        if self.config == config:
+            self._reach("a bundle of nothing new")
+        if restart_tools.snapshot_now(self.store).open_alerts.decided:
+            self._reach("a bundle with a series' alert open")
+        accepted(self.store, *self._reports(config))
+        self.config, self.bundled = config, True
+
+    @rule(config=_CONFIGS, moves=st.lists(_MOVES, min_size=1, max_size=4))
+    def report_between_batches(self, config: Config, moves: list[dict[str, float]]) -> None:
+        self.go_on(moves)
+        self.report(config)
+        self.go_on(moves)
+
+    @rule(config=_CONFIGS, cut=_CUTS_OF_A_REPORT)
+    def cut_in_a_bundle(self, config: Config, cut: tuple[int, bool, bool]) -> None:
+        """The record is there or it is not, and the next start is told nothing of the checks
+        but what the log says; it is the config of the starts after it."""
+        if config == self.config:  # it would write nothing, so there is nothing to cut
+            config = self._with("hot", None if "hot" in dict(config) else 0.4)
+        before, bundle = self.config, bundle_of(self.store, *self._reports(config))
+        self.told, self.bundled = False, True
+        self._cut("a bundle", cut, lambda: self.store.report_bundle(bundle))
+        self.told = True
+        there = {entry.event.identity for entry in self.store.defined()}
+        after = {_check(name, threshold).identity for name, threshold in config}
+        self.config = config if there == after else before
+
     @rule(config=_CONFIGS, scrapers=st.sampled_from(SCRAPERS), cut=_CUTS)
     def cut_in_a_start(
         self, config: Config, scrapers: ScrapersConfig, cut: tuple[int, bool, bool]
@@ -333,6 +399,13 @@ class OnDisk(RuleBasedStateMachine):
 
     def _change(self, config: Config, scrapers: ScrapersConfig) -> None:
         """The shard stops, and its files get another config."""
+        self._reach_of_a_change(config, scrapers)
+        self.store.close()
+        self.medium.close()
+        self.clock.now += 1
+        self.config, self.scrapers = config, scrapers
+
+    def _reach_of_a_change(self, config: Config, scrapers: ScrapersConfig) -> None:
         before, after = dict(self.config), dict(config)
         if "weak" in {quarantined_check(q).name for q in self.store.quarantined}:
             if "weak" not in after:
@@ -343,10 +416,6 @@ class OnDisk(RuleBasedStateMachine):
             self._reach("a debounce running at a change")
         if scrapers != self.scrapers and after != before:
             self._reach("the scrapers' config and a check changed at once")
-        self.store.close()
-        self.medium.close()
-        self.clock.now += 1
-        self.config, self.scrapers = config, scrapers
 
     def _waiting(self) -> bool:
         """Whether `slow` has seen a value over its threshold and has not fired."""
@@ -395,7 +464,8 @@ class OnDisk(RuleBasedStateMachine):
         for lsns in written:
             if lsns[0] not in self.facts:
                 size = len(lsns) if len(lsns) <= 2 else "more than 2"
-                self._reach(f"a start's record of {size}")
+                self._reach(f"a {'bundle' if self.bundled else 'start'}'s record of {size}")
+        self.bundled = False
         self.facts |= {fact.lsn: fact.event for fact in kept.facts}
         assert lives == self._lives()
         assert kept.in_force == kept.in_force_by_audit == live.definitions

@@ -1,4 +1,5 @@
-"""`python -m bench checks-cost`: what the snapshots and restarts of many checks cost.
+"""`python -m bench checks-cost`: what the snapshots and restarts of many checks cost, and the
+bundles that define them.
 
 Run here at sizes that a test affords. The full sizes are its defaults, for a run by hand.
 What is expected is worked out from the layouts, never from what gregoreo writes: a record is
@@ -6,8 +7,9 @@ a header of 17 bytes and its payload, and is read in two reads, the header and t
 
 The rows, by name: `S <count>x<bytes>`, the snapshot of a shard with that many checks, each
 defined in that many bytes, whose one series all of them match and whose one sample is under
-every threshold; `R <count>x<bytes>`, a restart of that shard. A check that begins reads nothing
-of the log (tests/test_checks_from_the_log.py), so there is no row for it.
+every threshold; `R <count>x<bytes>`, a restart of that shard. And one bundle reported to a store
+that has `--series` series, each with a sample: `D1`, one check that takes them all; `D257`, 257
+checks that take one series each; `D-all`, 257 checks that each take them all.
 """
 
 import json
@@ -43,6 +45,11 @@ PAYLOAD = 65_536
 # greatest fit one, 12 + 3 * 16,388 bytes, and 4 do not.
 SHARDS = {"10x250": (10, 250, 1), "5x16384": (5, 16_384, 2)}
 
+SERIES = 300
+# By name: the pairs of a new check and a series it takes. A check that begins is told of each
+# of them once, and of nothing else; and nothing of the log is read for it.
+BUNDLES = {"D1": SERIES, "D257": 257, "D-all": 257 * SERIES}
+
 
 def _series_and_sample(size: int) -> int:
     """The record of a shard's series and its one sample. The series has the labels a definition
@@ -59,12 +66,16 @@ def _series_and_sample(size: int) -> int:
 
 def _rows(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     """What a small run prints, without its times."""
-    # A row of a check that reads the log took minutes at its full size: its options are gone.
     monkeypatch.setattr(sys, "argv", ["bench", "checks-cost", "--help"])
     with pytest.raises(SystemExit):
         cli.main()
-    assert set(re.findall(r"--[a-z-]+", capsys.readouterr().out)) == {"--help", "--shards"}
-    monkeypatch.setattr(sys, "argv", ["bench", "checks-cost", "--shards", *SHARDS])
+    assert set(re.findall(r"--[a-z-]+", capsys.readouterr().out)) == {
+        "--help",
+        "--shards",
+        "--series",
+    }
+    small = ["--series", str(SERIES), "--shards", *SHARDS]
+    monkeypatch.setattr(sys, "argv", ["bench", "checks-cost", *small])
     cli.main()
     rows: dict[str, dict[str, Any]] = json.loads(capsys.readouterr().out)
     # Beside the counts, and only there: a time holds on one machine alone.
@@ -79,7 +90,9 @@ def test_a_small_run_prints_every_row(
     rows = _rows(monkeypatch, capsys)
     assert not list(tmp_path.iterdir())  # the shards are gone
     shards = {"S 10x250", "R 10x250", "S 5x16384", "R 5x16384"}
-    assert set(rows) == shards
+    assert set(rows) == shards | BUNDLES.keys()
+    for name, pairs in BUNDLES.items():
+        assert rows[name] == {"pairs": pairs, "apply_calls": pairs, "reads": 0}
 
     for name, (count, size, bundles) in SHARDS.items():
         section = EMPTY_SECTION + count * (8 + 4 + DEFINED + size)

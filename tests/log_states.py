@@ -195,6 +195,7 @@ READS: dict[str, tuple[Callable[[LogWriter], object], Callable[[], object]]] = {
         lambda log: [(e.start, e.end) for e in log.manifest()],
         lambda: list(itertools.pairwise(starts())),
     ),
+    "end": (lambda log: log.end(), lambda: _ends()[-1]),
     "hot_tail_start": (lambda log: log.hot_tail_start(), lambda: starts()[-2]),
     "compactable": (lambda log: log.compactable(), lambda: 0),
     "size": (

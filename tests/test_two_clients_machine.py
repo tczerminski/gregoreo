@@ -20,6 +20,7 @@ definitions have one identity.
 """
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, NamedTuple
 
@@ -70,10 +71,14 @@ class Written(NamedTuple):
 
 
 class Model:
-    """The facts written, and what the rule says of them. It shares no code with the subject."""
+    """The facts written, and what the rule says of them. It shares no code with the subject.
 
-    def __init__(self) -> None:
+    `name_of`: the check that a report of these tests is about, None for content that names none.
+    """
+
+    def __init__(self, name_of: Callable[[Bundle.Report], str | None] = name_of) -> None:
         self.facts: list[Written] = []
+        self._name_of = name_of
 
     def in_force(self, up_to: int) -> dict[str, Written]:
         newest = {fact.name: fact for fact in self.facts if fact.lsn <= up_to}
@@ -94,14 +99,14 @@ class Model:
             return [(1, 19, self.newest_end())], []
         refusals, answers = [], list[object]()
         for place, report in enumerate(bundle.reports, 1):
-            name, ends = name_of(report), report.kind is not DEFINED
+            name, ends = self._name_of(report), report.kind is not DEFINED
             now = self.in_force(end).get(name or "")
             lsn = now.lsn if now else 0
             twin = now is not None and {now.content, report.content} == set(OF_ONE_IDENTITY)
             code, said, answer = 0, 0, None
             if name is None or (ends and not report.replaces):
                 code = 16
-            elif name in [name_of(before) for before in bundle.reports[: place - 1]]:
+            elif name in [self._name_of(before) for before in bundle.reports[: place - 1]]:
                 code = 17
             elif report.replaces > end:
                 code, said = 15, lsn

@@ -1,0 +1,72 @@
+"""Bundles reported to a store by a client that has read all of its log."""
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest.application import TimeSeriesStore
+from tests.bundle_bytes import Told
+from tests.definitions_kept import records
+from tests.reported_kinds import define, remove
+from tests.stores import log_of
+
+
+def end_of(store: TimeSeriesStore) -> int:
+    """The LSN at which the next record will begin."""
+    return log_of(store).segments()[-1].end
+
+
+def in_force(store: TimeSeriesStore) -> dict[str, int]:
+    """By name, the LSN of each definition in force."""
+    return {entry.event.check: entry.lsn for entry in store.defined()}
+
+
+def bundle_of(
+    store: TimeSeriesStore,
+    *reports: Bundle.Report,
+    read_up_to: int | None = None,
+    log_id: bytes | None = None,
+) -> Bundle:
+    return Bundle(
+        store.log_id if log_id is None else log_id,
+        end_of(store) if read_up_to is None else read_up_to,
+        reports,
+    )
+
+
+def accepted(store: TimeSeriesStore, *reports: Bundle.Report) -> tuple[int, ...]:
+    """The LSN of each report of a bundle that passes."""
+    answer = store.report_bundle(bundle_of(store, *reports))
+    assert len(answer) == len(reports)
+    lsns = tuple(one for one in answer if not isinstance(one, BundleRefusal))
+    assert len(lsns) == len(answer), f"refused: {answer}"
+    return lsns
+
+
+def changes(store: TimeSeriesStore, wanted: Mapping[str, bytes | None]) -> list[Bundle.Report]:
+    """In this order: the definition of each name, or for None its removal. Each cites what is
+    in force now."""
+    held = in_force(store)
+    return [
+        remove(name, held[name]) if definition is None else define(definition, held.get(name, 0))
+        for name, definition in wanted.items()
+    ]
+
+
+def change(store: TimeSeriesStore, wanted: Mapping[str, bytes | None]) -> tuple[int, ...]:
+    return accepted(store, *changes(store, wanted))
+
+
+def on_disk(data: Path) -> dict[str, bytes]:
+    """Every file of a data directory, byte for byte."""
+    return {
+        str(path.relative_to(data)): path.read_bytes() for path in data.rglob("*") if path.is_file()
+    }
+
+
+def records_of(data: Path) -> list[tuple[int, int, list[Told]]]:
+    """The BUNDLE records of a data directory: LSN, AT and facts."""
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        return records(medium)
