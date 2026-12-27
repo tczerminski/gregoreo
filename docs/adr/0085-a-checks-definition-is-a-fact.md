@@ -233,7 +233,8 @@ A projection that decides and is no `Check` (a test's double) gets no definition
 
 Retention deletes the segment a definition was written in, so the snapshot at the start of each
 segment has a section with the definitions in force: the LSN of each fact and its payload, in
-the order of the names, each name once. No two have one LSN, as no two records do. An identity
+the order of the names, each name once. No two have one LSN, as each fact has its own, in a
+record shared with others too. An identity
 must be there if the snapshot also has a
 section with the check's state, as nothing in the log contradicts the oldest snapshot retained.
 These rules are held by the writer and by the reader. The snapshot's version is 9.

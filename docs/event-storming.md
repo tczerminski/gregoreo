@@ -494,8 +494,8 @@ segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
 retention, then the scrapers' config, the removals and the definitions that the
-config asks for (a check that raised as it came is quarantined right after its
-definition; one whose definition the audit still lacks, before that catch-up), then
+config asks for, as many to a record as fit (a check that raised as it came is quarantined
+after the record with its definition, before the next record; one whose definition the audit still lacks, before that catch-up), then
 the missing quarantines of the checks in force, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
@@ -513,7 +513,7 @@ flowchart LR
   settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
   scrapersconfig --> removed[CheckRemoved, for each name in force that the config does not have]:::event
   removed --> defined[CheckDefined, for each configured check whose definition is not in force]:::event
-  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined before the next definition, one audit write for the two"}}:::policy
+  defined --> raised{{"it raised in its warm-up → append its CheckQuarantined after the record with its definition, before the next record; one audit of the record and its quarantines"}}:::policy
   raised --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command

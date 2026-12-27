@@ -961,7 +961,7 @@ class TimeSeriesStore:
             record = writer.append_bundle(changes[:fitting], now)
             del changes[:fitting]
             made = [decision for fact in record for decision in _change(fact)]
-            _write_missing(f.event.identity for f in record if isinstance(f.event, CheckDefined))
+            _write_missing(fact.event.identity for fact in record)
             self._audit([self._fact(fact) for fact in record], made)
             decided += made
 
