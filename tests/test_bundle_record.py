@@ -380,7 +380,7 @@ def test_what_fits_a_record(case: str) -> None:
     from gregoreo.facts.infrastructure.bundle_codec import fits
 
     facts, size = FITTING[case][0](), FITTING[case][1]
-    assert fits(facts) is None
+    assert fits(facts) is LogWriter.fits(facts) is None
     payload = encoded(*facts)
     assert len(payload) == size
     assert [(entry.event, entry.context) for entry in decoded(payload)] == facts
@@ -391,7 +391,7 @@ def test_what_does_not_fit_is_refused_by_the_first_fact_that_does_not(case: str)
     from gregoreo.facts.infrastructure.bundle_codec import fits
 
     facts, place = TOO_LARGE[case][0](), TOO_LARGE[case][1]
-    assert fits(facts) == place - 1
+    assert fits(facts) == LogWriter.fits(facts) == place - 1
     with pytest.raises(TooLargeForTheLog, match=rf"\bfact {place}\b"):
         encoded(*facts)
 
@@ -715,6 +715,8 @@ def test_the_log_that_keeps_nothing_answers_for_a_bundle_too() -> None:
         Recorded(1, defined(UP_07), context=(0,)),
         Recorded(2, defined(HOT_60)),
     ]
+    # It has no records, so nothing is too much for one.
+    assert log.fits(_many(4, 16_384)) is None
 
 
 def _cpu_removed() -> CheckRemoved:

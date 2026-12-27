@@ -241,6 +241,26 @@ def test_a_small_fact_does_not_go_before_a_great_one_that_did_not_fit() -> None:
     assert _facts_in_each(medium) == [["a", "b", "c"], ["d", "e"]]
 
 
+@pytest.mark.parametrize(
+    ("sizes", "each"),
+    [
+        # `d` takes 16,388 of the 65,524 bytes, which leaves room for all five small ones.
+        ([16_384] * 4 + [250] * 5, [3, 6]),
+        # 257 small ones leave 246 bytes. Then the greatest go by three.
+        ([250] * 257 + [16_384] * 4, [257, 3, 1]),
+    ],
+    ids=["the great ones first", "the small ones first"],
+)
+def test_each_record_takes_what_fits_it_and_not_what_fitted_the_one_before(
+    sizes: list[int], each: list[int]
+) -> None:
+    medium = MemoryMedium()
+    _start(medium, *(sized(f"c{n:04}", size) for n, size in enumerate(sizes)))
+    names = _facts_in_each(medium)
+    assert [len(record) for record in names] == each
+    assert [name for record in names for name in record] == [f"c{n:04}" for n in range(len(sizes))]
+
+
 @pytest.mark.parametrize(("count", "each"), [(250, [250]), (251, [250, 1])])
 def test_a_definition_that_replaces_another_takes_eight_bytes_more(
     count: int, each: list[int]
