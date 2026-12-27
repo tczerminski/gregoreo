@@ -294,6 +294,11 @@ RESOLVED: dict[str, tuple[Runs, str]] = {
         [([HIGH], [0.1, 0.95, 0.85]), ([LOW], [0.84, 0.1])],
         "0.95 FIRE ● | 0.85 OK ○",
     ),
+    # The definition closes the next alert, and 0.85 is above the old threshold alone.
+    "raised under the next alert": (
+        [([LOW], [0.1, 0.95, 0.1, 0.96]), ([HIGH], [0.85, 0.86])],
+        "0.95 FIRE ● | 0.1 OK ○ | 0.96 FIRE ●",
+    ),
     "a start with the same check": (
         [([LOW], [0.1, 0.95, 0.1]), ([LOW], [0.2, 0.3, 0.4])],
         "0.95 FIRE ● | 0.1 OK ○ | 0.2 OK . | 0.3 OK .",
@@ -307,6 +312,20 @@ def test_the_resolvings_diagram_ends_where_the_check_changed(tmp_path: Path, sto
     _run(tmp_path / "data", *runs)
     section, _ = alerts_of(tmp_path / "data")[0]
     assert columns_in(section, "resolve") == columns
+
+
+def test_a_diagram_ends_at_the_alerts_own_closing_when_no_other_decision_is_given(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    _run(data, ([LOW], [0.1, 0.85]), ([HIGH], [0.86, 0.87]))
+    [(_, found)] = alerts_of(data)
+    points = [(1_000, 0.1), (2_000, 0.85), (3_000, 0.86), (4_000, 0.87)]
+    with query_of(data) as live:
+        answer = caught_up(live).alert("hot", KEY, found["opened"]["lsn"])
+    assert answer is not None
+    section = tree(diagrams(answer, points, {}, ()))
+    assert columns_in(section, "open") == "0.1 OK . | 0.85 FIRE ●"
 
 
 @pytest.mark.parametrize(

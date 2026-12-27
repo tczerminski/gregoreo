@@ -651,9 +651,26 @@ def test_an_alert_under_a_lost_definition_says_that_it_is_not_recorded(
     assert evidence["definition"] is None
     for shown in (told.page, page):
         assert f"{_cut(lost)} definition not recorded" in shown.text()
+    # The title says where a definition is from, and this one is from nowhere.
+    [row] = page.by_id("definitions").having("data-identity", lost)
+    assert [one.attrs["title"] for one in row.having("title")] == [lost]
     text = explained(capsys, shard.data, "hot", "--group", "host=a")
     assert f"  {lost}  definition not recorded" in text
     assert text.count(f"under {lost}: definition not recorded") == 2  # opened, closed
+
+
+def test_a_removed_check_whose_last_definition_is_lost_is_not_said_to_watch_by_the_one_before(
+    tmp_path: Path,
+) -> None:
+    """Its removal names the identity that ran, and what that one asked for is not recorded."""
+    shard = Shard(tmp_path / "data", "by ingest")
+    shard.define("hot", 0.9)
+    lost = shard.define("hot", 0.8)
+    shard.remove("hot")
+    unrecorded(shard.data, lost)
+    with query_of(shard.data) as live:
+        page = Told(live).page
+    assert [n.text() for n in page.having("class", "sub") if n.text().startswith(">")] == []
 
 
 # --- a check that raises as it begins -------------------------------------------------------

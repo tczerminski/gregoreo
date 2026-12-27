@@ -33,8 +33,11 @@ def _up(threshold: float) -> bytes:
     return canonical(Check("up", {"__name__": "up"}, threshold, independent_by=["host"]))
 
 
-def _write(store: TimeSeriesStore, one: Write) -> None:
-    if isinstance(one, float):
+def _write(store: TimeSeriesStore, one: Write | None) -> None:
+    """None: a drop of core 1."""
+    if one is None:
+        store.drop_series({"core": "1"}, "the core is gone")
+    elif isinstance(one, float):
         change(store, {"up": _up(one)})
     else:
         core, minute, value = one
@@ -49,7 +52,7 @@ def _end(store: TimeSeriesStore, ends: str) -> None:
         change(store, {"up": _up(0.95) if ends == "check defined" else None})
 
 
-def _written(data: Path, writes: Sequence[Write], ends: str, *, rolled: bool) -> None:
+def _written(data: Path, writes: Sequence[Write | None], ends: str, *, rolled: bool) -> None:
     """The writes, and what closes the alert. `rolled`: each in a segment of its own."""
     with open_disk_store(data, [], Receipts(), lambda: WALL, segment_size=1) as store:
         for one in writes:
@@ -183,3 +186,67 @@ def test_a_reader_that_follows_and_a_fresh_one_end_it_at_one_place(
             _placed(4, SAMPLE)
         kept.forget()  # the segment of minute 4
         _placed(3, FACT)
+
+
+# One record of samples, and the minutes that the alert opened and ended at.
+RECORDS: dict[str, tuple[list[tuple[int, int, float]], tuple[int, int]]] = {
+    "ahead, before the one that opened it": ([(1, 9, 0.1), (0, 3, 0.86), (0, 4, 0.86)], (3, 4)),
+    "ahead, after the one that opened it": ([(0, 3, 0.86), (1, 9, 0.1), (0, 4, 0.86)], (3, 9)),
+}
+
+
+@pytest.mark.parametrize("ends", ENDS)
+@pytest.mark.parametrize("record", RECORDS)
+def test_the_samples_of_one_record_are_the_alerts_from_the_one_that_opened_it(
+    tmp_path: Path, record: str, ends: str
+) -> None:
+    samples, (opened, place) = RECORDS[record]
+    data = tmp_path / "data"
+    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
+        _write(store, 0.8)
+        store.append_batch(
+            [
+                ({"__name__": "up", "host": "a", "core": str(core)}, minute * MINUTE, value)
+                for core, minute, value in samples
+            ]
+        )
+        _end(store, ends)
+    drawn, _ = _newest_alert(data)
+    _stands(drawn, opened, place, ends, SAMPLE)
+
+
+# Core 1 is dropped and comes back with an earlier clock. Its two lives are two series.
+RETURNS: dict[str, tuple[list[Write | None], tuple[int, int, str]]] = {
+    "back in the alert": (
+        [0.8, (1, 9, 0.1), None, (0, 3, 0.86), (0, 4, 0.86), (1, 5, 0.1)],
+        (3, 5, SAMPLE),
+    ),
+    "back in the alert, at the time it had": (
+        [0.8, (1, 9, 0.1), None, (0, 3, 0.86), (0, 4, 0.86), (1, 9, 0.1)],
+        (3, 9, SAMPLE),
+    ),
+    "back before the alert": (
+        [0.8, (1, 9, 0.1), None, (1, 7, 0.1), (0, 3, 0.86), (0, 4, 0.86)],
+        (3, 4, SAMPLE),
+    ),
+    "dropped in the alert and back in it": (
+        [0.8, (1, 9, 0.1), (0, 3, 0.86), None, (0, 4, 0.86), (1, 5, 0.1)],
+        (3, 5, SAMPLE),
+    ),
+    "not back": (
+        [0.8, (1, 9, 0.1), None, (0, 3, 0.86), (0, 4, 0.86)],
+        (3, 4, SAMPLE),
+    ),
+}
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["one segment", "a segment for each"])
+@pytest.mark.parametrize("ends", ENDS)
+@pytest.mark.parametrize("story", RETURNS)
+def test_a_series_that_came_back_counts_by_its_own_samples(
+    tmp_path: Path, story: str, ends: str, *, rolled: bool
+) -> None:
+    writes, (opened, place, note) = RETURNS[story]
+    _written(tmp_path / "data", writes, ends, rolled=rolled)
+    drawn, _ = _newest_alert(tmp_path / "data")
+    _stands(drawn, opened, place, ends, note)

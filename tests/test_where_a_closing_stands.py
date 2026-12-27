@@ -32,7 +32,7 @@ from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
 from gregoreo.query.application.placing import placed
 from gregoreo.query.application.strips import state_spans
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
-from tests.check_lives import MINUTE, Form, Shard, check_of, forms
+from tests.check_lives import MINUTE, Form, Shard, check_of, forms, unrecorded
 from tests.explain_store import WALL, Receipts, shard_config
 from tests.readers import answer_of, caught_up, open_live_shard, page_of, query_of
 from tests.stores import open_disk_store
@@ -357,6 +357,24 @@ def test_a_closing_by_a_definition_that_is_not_recorded_has_the_same_place(tmp_p
         assert drawn.after == ["ok"]
         assert drawn.thresholds == [(0.55, 2, 4)]
         assert _mark(drawn, "delivered ok")[0] == 4
+
+
+def test_with_the_alerts_definition_not_recorded_a_closing_stands_at_the_fact_before_it(
+    tmp_path: Path,
+) -> None:
+    """Which series the check took is not known, so no sample is known to be the alert's: the one
+    at minute 3 might be of a series that it never saw."""
+    shard = Shard(tmp_path / "data", "by ingest")
+    lost = shard.define("hot", 0.55)
+    shard.samples(0.1, 0.6, 0.62)
+    shard.remove("hot")
+    unrecorded(shard.data, lost)
+    pages, answer = _page(shard.data)
+    assert (answer["definition"], answer["closed"]["cause"]) == (None, "removed check")
+    for drawn in pages:
+        assert drawn.region == (2, 2)
+        assert drawn.thresholds == []
+        assert _mark(drawn, "check removed") == (2, FACT)
 
 
 @forms

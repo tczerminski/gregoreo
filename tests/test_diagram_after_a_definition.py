@@ -238,13 +238,24 @@ LIVES: dict[str, tuple[list[Life], str]] = {
 }
 
 
-@pytest.mark.parametrize("story", LIVES)
-def test_what_a_definition_saw_of_a_series_that_came_back_is_told_by_its_own_clock(
-    tmp_path: Path, story: str
-) -> None:
-    """The times of the life before say nothing of the one that the alert is of."""
-    steps, columns = LIVES[story]
-    data = tmp_path / "data"
+# The chart begins 5 minutes before the opening. What is before that is read for the diagram alone.
+TIMES: dict[str, tuple[list[Life], str]] = {
+    "the sample before the definition at the time 0": (
+        [_up(0.9, 3), (0, 0.85), _up(0.8, 3), (5, 0.86), (6, 0.86), (7, 0.86)],
+        WAITED,
+    ),
+    "the samples before the definition before the chart too": (
+        [
+            *(_up(0.9, 3), (60_000, 0.1), (120_000, 0.85), _up(0.8, 3)),
+            *((240_000, 0.86), (420_000, 0.86), (600_000, 0.86)),
+        ],
+        WAITED,
+    ),
+}
+
+
+def _lived(data: Path, steps: list[Life]) -> Node:
+    """What was done to one series, and the diagrams of the newest alert."""
     labels = {**MATCHER, "host": "a"}
     with open_disk_store(data, [], Receipts(), lambda: 0) as store:
         for step in steps:
@@ -254,9 +265,26 @@ def test_what_a_definition_saw_of_a_series_that_came_back_is_told_by_its_own_clo
                 change(store, {"up": step})
             else:
                 assert store.append(labels, *step) is not None
-    section = _last_alert(data)
+    return _last_alert(data)
+
+
+@pytest.mark.parametrize("story", LIVES)
+def test_what_a_definition_saw_of_a_series_that_came_back_is_told_by_its_own_clock(
+    tmp_path: Path, story: str
+) -> None:
+    """The times of the life before say nothing of the one that the alert is of."""
+    steps, columns = LIVES[story]
+    section = _lived(tmp_path / "data", steps)
     assert withheld_in(section) == []
     assert _opening(section) == columns
+
+
+@pytest.mark.parametrize("story", TIMES)
+def test_a_sample_from_before_the_definition_is_left_out_at_any_time(
+    tmp_path: Path, story: str
+) -> None:
+    steps, columns = TIMES[story]
+    assert _opening(_lived(tmp_path / "data", steps)) == columns
 
 
 def test_a_resolvings_diagram_begins_inside_its_alert(history: History) -> None:
@@ -314,7 +342,7 @@ def test_a_diagram_whose_beginning_is_not_known_is_not_drawn_from_an_older_sampl
         section = tree(page()).by_id("marbles")
         if drawn_in(section, "open") is None:
             [why] = withheld_in(section)
-            assert why
+            assert "samples" in why
         else:
             assert _opening(section) == "0.86 . FIRE ●"
         segment.write_bytes(whole)

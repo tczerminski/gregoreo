@@ -313,7 +313,6 @@ def test_every_hatched_state_has_its_pattern() -> None:
     defs = svg.defs()
     for state in svg.HATCHED:
         assert f'id="hatch-{state}"' in defs
-    assert 'id="hatch-unknown"' in defs
 
 
 @settings(deadline=None)

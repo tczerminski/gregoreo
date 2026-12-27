@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.board_tools import tree
 from tests.check_facts import HOT_60, HOT_60_IDENTITY, HOT_65, HOT_65_IDENTITY, UP, UP_IDENTITY
-from tests.readers import query_of
+from tests.readers import page_of, query_of
 from tests.reported_kinds import OF_ONE_IDENTITY, ONE_IDENTITY
 from tests.told_of_a_check import History, Told, explained, threshold_of
 
@@ -60,6 +61,25 @@ def test_a_redefinition_under_a_firing_alert_reads_as_two_episodes(history: Hist
     listing = explained(history.data, "hot").splitlines()
     assert not [line for line in listing if "by defined check," in line]
     assert len([line for line in listing if line.endswith("by defined check")]) == 1
+
+
+def test_the_card_of_an_alert_that_a_definition_closed_leads_to_that_fact_on_its_page(
+    history: History,
+) -> None:
+    history.define(HOT_60)
+    history.sample(66.0, "temp")
+    closed = history.define(HOT_65)
+    with query_of(history.data) as live:
+        [alert] = Told(live, history.data, "hot").alerts()
+        where = f"/alerts/hot/{alert['group_key']}/{alert['opened']['lsn']}"
+        page = tree(page_of(live, where))
+    links = [link for said in page.having("class", "evidence") for link in said.tagged("a")]
+    to = {link.attrs["href"] for link in links if link.text() == f"LSN {closed}"}
+    assert to
+    for href in to:
+        address, _, fact = href.partition("#")
+        assert address == where
+        assert page.having("id", fact)
 
 
 # --- two definitions of one identity ----------------------------------------------------
@@ -125,6 +145,22 @@ def test_an_alert_is_told_by_its_own_definition_and_not_by_another_of_its_identi
                     (ONE_IDENTITY, second, pair[1]),
                 ]
                 assert told.rule() == threshold_of(pair[1])
+
+
+def test_a_check_watches_by_the_newest_of_two_definitions_and_lists_them_as_they_came(
+    history: History,
+) -> None:
+    """0.3 comes back after 0.6. It keeps its place in the list, with the LSN of its newest fact,
+    so the last of the list is not the one that runs."""
+    history.define(UP_03)
+    history.remove()
+    other = history.define(UP_06)
+    history.remove()
+    back = history.define(UP_03)
+    with query_of(history.data) as live:
+        told = Told(live, history.data, "up")
+        assert [entry["lsn"] for entry in told.answer["definitions"]] == [back, other]
+        assert told.rule() == threshold_of(UP_03)
 
 
 def test_a_check_is_defined_again_by_the_same_bytes_only(history: History) -> None:
