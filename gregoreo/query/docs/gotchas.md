@@ -826,6 +826,20 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `tests/test_live_stream.py`
   (`test_fifty_writes_within_the_window_arrive_as_one_event`).
 
+### A test beside the poller waits, it does not tick
+
+- **You might expect:** `while live.tick(): pass` folds the whole audit, also
+  while `serve_query` runs.
+- **What happens:** its poller ticks the same shard. A tick reads the audit
+  before it takes the lock and folds after, so a second one between the two
+  reads nothing, folds nothing and answers that nothing is behind: a page asked
+  then is a 404.
+- **What to do:** inside `serving` (`tests/test_query_http.py`), wait until
+  `shard()["reader"]["caught_up"]`, which is false before the first fold. For
+  what is written while it serves, wait for its LSN as well.
+- **Where:** `tests/test_diagrams_of_what_is_left.py`; `LiveShard.tick` in
+  `gregoreo/query/application/live_shard.py`.
+
 ### The `-m js` suite needs node
 
 - **What happens:** `uv run pytest -m js --no-cov` runs the page's script

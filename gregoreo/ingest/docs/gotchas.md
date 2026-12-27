@@ -499,8 +499,12 @@ recorded. A gotcha that spans packages stays in the root
   sample anyone wanted is lost. The cost is disk, a `.seg`'s size instead of
   a `.col`'s, bounded by the TTL. Choosing a younger segment would leave a
   `.seg` among the `.col`s.
+- **Testing lesson:** a test that needs a `.col` pauses its sender, as
+  retention runs with a batch. The last batch before the pause may still have
+  deleted all there was to compact, and then no wait is long enough: the test
+  sends more and pauses again.
 - **Where:** `LogWriter.compactable`, `Compactor.step`; `tests/test_kill9.py`
-  pauses its sender for this reason; ADR
+  and `tests/test_processes_killed.py` pause their senders for this reason; ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Compaction under a
   sustained overload").
 
