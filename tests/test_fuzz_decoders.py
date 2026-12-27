@@ -4351,6 +4351,11 @@ class _DrawnFact(NamedTuple):
     version: str
     before: tuple[int, ...]  # how many bytes before its record what it cites begins
 
+    @property
+    def name(self) -> str:
+        """The check it is about."""
+        return bundle_bytes.name_of(self.definition or (self.check, self.version))
+
     def backs(self, into: int) -> tuple[int, ...]:
         """The distances of the fact that begins `into` bytes into its record."""
         return tuple(min(into + one, 2**64 - 1) for one in self.before)
@@ -4379,7 +4384,14 @@ def _drawn_facts(draw: st.DrawFn, before: st.SearchStrategy[int] | None) -> _Dra
     return _DrawnFact(draw(st.just(_LEAST) | _STORED), "", "", cited)
 
 
-@given(st.lists(_drawn_facts(_BEFORE), min_size=1, max_size=5), _I64)
+def _bundles(
+    before: st.SearchStrategy[int] | None, max_size: int
+) -> st.SearchStrategy[list[_DrawnFact]]:
+    """Facts of one record: each about a check of its own."""
+    return st.lists(_drawn_facts(before), min_size=1, max_size=max_size, unique_by=lambda f: f.name)
+
+
+@given(_bundles(_BEFORE, 5), _I64)
 def test_a_bundle_record_decodes_to_what_was_encoded(drawn: list[_DrawnFact], at: int) -> None:
     from gregoreo.facts.infrastructure.bundle_codec import encode_bundle
 
@@ -4402,6 +4414,7 @@ def test_a_bundle_record_decodes_to_what_was_encoded(drawn: list[_DrawnFact], at
 
 _FAULTS_OF_A_BUNDLE = [
     "no fact",
+    "a check twice",
     "the greatest count",
     "a count one over",
     "a count one under",
@@ -4436,7 +4449,12 @@ def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
     if how == "random":
         return how, lsn, draw(st.binary(max_size=80))
     before = st.just(1) | st.integers(1, lsn) if lsn else None  # before LSN 0 is nothing
-    drawn = draw(st.lists(_drawn_facts(before), min_size=1, max_size=4))
+    drawn = draw(_bundles(before, 4))
+    if how == "a check twice":
+        twin = draw(st.sampled_from(drawn))
+        if before is not None and (twin.definition is None or draw(st.booleans())):
+            twin = _DrawnFact(None, twin.name, draw(_TEXT), (draw(before),))
+        drawn.insert(draw(st.integers(0, len(drawn))), twin)
     laid = _laid(drawn)
     facts = [raw for _, raw in laid]
     place = draw(st.integers(0, len(facts) - 1))
@@ -4515,6 +4533,7 @@ def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
 
 _ALWAYS_REFUSED_BUNDLES = {
     "no fact",
+    "a check twice",
     "the greatest count",
     "a count one over",
     "a count one under",

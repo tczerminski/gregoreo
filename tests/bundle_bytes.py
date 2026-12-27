@@ -11,6 +11,8 @@ and a decoder that agree on another one fail. A record's payload:
         the content is DEFINITION (u16 length, bytes)
     KIND 2, a removal: SIGNATURE 0 (reported: `defined`); the content is CHECK, VERSION (str)
 
+A record has at most one fact about an entity: about a check, by its name.
+
 A fact's LSN is that of its first byte. A distance counts back from it to the LSN cited,
 which lies before the fact's own record and never before the log's first byte. A str is its length as a u16 and its UTF-8
 bytes. In a record of the log: CRC u32 | LENGTH u32 | LSN u64 | TYPE u8 | payload, the CRC
@@ -22,6 +24,7 @@ distance, below its own. The audit's entry of a removal is AT i64 | CHECK str | 
 entry of the audit is SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body. Every number is little-endian.
 """
 
+import json
 import struct
 import zlib
 from collections.abc import Iterator
@@ -106,6 +109,12 @@ def _text(data: bytes, at: int) -> tuple[str, int] | None:
         return None
 
 
+def name_of(content: bytes | tuple[str, str]) -> str:
+    """The check that a definition or a removal is about."""
+    name: str = json.loads(content)["name"] if isinstance(content, bytes) else content[0]
+    return name
+
+
 def told_by(lsn: int, payload: bytes) -> tuple[int, list[Told]] | None:
     """The AT and the facts of a record at `lsn`; None if it is no BUNDLE record."""
     count = int.from_bytes(payload[8:12], "little")
@@ -135,6 +144,8 @@ def told_by(lsn: int, payload: bytes) -> tuple[int, list[Told]] | None:
             content, at = (name[0], of[0]), of[1]
         facts.append(Told(own, content, cited))
     if at != len(payload) or len(facts) != count:
+        return None
+    if len({name_of(fact.content) for fact in facts}) != count:
         return None
     return int.from_bytes(payload[:8], "little", signed=True), facts
 

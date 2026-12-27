@@ -8,6 +8,9 @@ So the bytes are pinned by hand (tests/check_facts.py, tests/bundle_bytes.py) an
 is swept, not drawn. A payload is read back exactly or refused with WALCorrupted, and which
 of the two is told by a judge that shares no code with the decoder (`told_by`).
 
+A record has at most one fact about a check, by its name: it is one decision, and two facts
+would be two, whose order nobody reads.
+
 A wrong cause is refused at three levels: in the payload alone (a distance of 0, into the
 fact's own record or past the log's first byte, a signature nobody knows, a role too few or
 too many), before the write (a cause that lies in no earlier record), and in the log (an LSN where no such definition begins). Whether
@@ -19,10 +22,14 @@ is beyond retention (tests/test_verify.py).
 """
 
 import contextlib
+import itertools
+import string
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError
+from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, override
 
 import pytest
 
@@ -83,11 +90,13 @@ from tests.check_facts import (
 )
 from tests.definition_faults import LATER, NO_DEFINITIONS, NO_NUMBERS
 from tests.definitions_in_force import defined
+from tests.definitions_kept import cpu
 from tests.deliver_runs import tree
 from tests.drawn_definitions import KEYS, TOKENS, up_of_size, up_with
 from tests.log_tools import recovered, refused_as_found, segment_file, verify_refuses
 from tests.medium_tools import append_record, files
 from tests.stores import append_reported, locked_reader, open_test_store
+from tests.uncollected import steps_of
 
 type Cited = tuple[int, ...]
 
@@ -209,9 +218,9 @@ def test_the_order_of_the_facts_is_kept() -> None:
 
 @pytest.mark.parametrize("at", [-(2**63), -1, 0, 1, 2**32, 2**63 - 1])
 def test_every_time_an_i64_holds_is_kept_once_for_the_record(at: int) -> None:
-    payload = payload_of(definition_of(UP), removal_of(300), at=at)
+    payload = payload_of(definition_of(UP), removal_of(300, check="hot"), at=at)
     own = LSN + FIRST + UP_SIZE
-    assert encoded((defined(UP, at), ()), (removed(at=at), (own - 300,)), at=at) == payload
+    assert encoded((defined(UP, at), ()), (removed("hot", at=at), (own - 300,)), at=at) == payload
     assert [entry.event.at for entry in decoded(payload)] == [at, at]
     assert _held(payload)
 
@@ -237,13 +246,13 @@ def test_a_distance_reaches_the_record_before_and_no_nearer() -> None:
             assert entry.context == (OWN - back,)
             assert encoded((entry.event, entry.context)) == payload_of(fact)
     # The second fact of a record is no nearer to it, however far its own LSN is.
-    for own, first in ((OWN, ()), (OWN + UP_SIZE, (definition_of(UP),))):
+    for own, first in ((OWN, ()), (OWN + 153, (definition_of(HOT_60),))):
         event_of: list[tuple[Callable[[int], bytes], BundleFact, str]] = [
             (lambda back: definition_of(UP_07, back), defined(UP_07), "replaced"),
             (removal_of, removed(), "defined"),
         ]
         for write, event, role in event_of:
-            before: list[tuple[BundleFact, Cited]] = [(defined(UP), ())] if first else []
+            before: list[tuple[BundleFact, Cited]] = [(defined(HOT_60), ())] if first else []
             for cited in {LSN, LSN + 1, OWN - 1, OWN, own - 1}:
                 payload = payload_of(*first, write(own - cited))
                 assert not _held(payload)
@@ -282,10 +291,10 @@ def test_a_distance_reaches_the_log_s_first_byte_and_no_further() -> None:
 )
 def test_a_definition_of_any_size_and_semantics_is_kept(definition: bytes) -> None:
     # 255 and 256 are on either side of LENGTH's second byte, 16,384 is the most there is.
-    own = LSN + FIRST + 4 + len(definition)
-    payload = payload_of(definition_of(definition), definition_of(definition, own - 500))
-    assert encoded((defined(definition), ()), (defined(definition), (500,))) == payload
-    assert _held(payload)
+    first, replacing = definition_of(definition), definition_of(definition, OWN - 500)
+    for fact, cited in ((first, ()), (replacing, (500,))):
+        assert encoded((defined(definition), cited)) == payload_of(fact)
+        assert _held(payload_of(fact))
 
 
 def test_a_name_and_a_version_of_any_length_are_kept_whole() -> None:
@@ -310,8 +319,8 @@ REFUSED: dict[str, Callable[[], list[tuple[BundleFact, Cited]]]] = {
     # A cause is of an earlier record: no fact of its own, none that comes after, not itself.
     "a definition of its own record": lambda: [(defined(UP), (LSN,))],
     "a removal of its own record": lambda: [(removed(), (LSN,))],
-    "a definition of the fact before it": lambda: [(defined(UP), ()), (defined(UP_07), (OWN,))],
-    "a removal of the fact before it": lambda: [(defined(UP), ()), (removed(), (OWN,))],
+    "a definition of the fact before it": lambda: [(defined(HOT_60), ()), (defined(UP), (OWN,))],
+    "a removal of the fact before it": lambda: [(defined(HOT_60), ()), (removed(), (OWN,))],
     "a definition of itself": lambda: [(defined(UP), (OWN,))],
     "a removal of itself": lambda: [(removed(), (OWN,))],
     "a definition of a later fact": lambda: [(defined(UP), (OWN + 1,))],
@@ -348,11 +357,169 @@ def test_the_encoder_refuses_a_distance_past_a_u64() -> None:
             encoded((fact, (0,)), lsn=2**64 - FIRST)
 
 
+# --- one fact about a check --------------------------------------------------------------
+
+
+def _forged(lsn: int, facts: list[tuple[BundleFact, Cited]]) -> bytes:
+    """The payload of the record at `lsn` with these facts, whatever they are, by hand."""
+    own, written = lsn + FIRST, []
+    for event, cited in facts:
+        back = [own - one for one in cited]
+        written.append(
+            definition_of(event.definition, *back)
+            if isinstance(event, CheckDefined)
+            else removal_of(*back, check=event.check, version=event.version)
+        )
+        own += len(written[-1])
+    return payload_of(*written)
+
+
+TWICE: dict[str, Callable[[int], list[tuple[BundleFact, Cited]]]] = {
+    "a removal, then a definition": lambda up: [(removed(), (up,)), (defined(UP_07), ())],
+    "a definition, then a removal": lambda up: [(defined(UP_07), (up,)), (removed(), (up,))],
+    "a definition, then its removal": lambda up: [
+        (defined(UP_07), (up,)),
+        (removed("up", "9ade02251a2fff72"), (up,)),
+    ],
+    "two definitions": lambda up: [(defined(UP_07), (up,)), (defined(OTHER_SEMANTICS), (up,))],
+    "a definition twice": lambda up: [(defined(UP_07), (up,))] * 2,
+    "a removal twice": lambda up: [(removed(), (up,))] * 2,
+    "the first and the last of many": lambda up: [
+        (removed(), (up,)),
+        *_many(200, 250),
+        (defined(UP_07), ()),
+    ],
+    "two in the middle of many": lambda up: [
+        *_many(100, 250),
+        (removed(), (up,)),
+        (defined(UP_07), ()),
+        *_many(100, 250, first=100),
+    ],
+}
+"""Two facts about `up`, which is in force since the LSN given.
+
+A removal and then a definition would be a redefinition that says it replaced nothing, and moves
+the newest end, which a redefinition does not. The rest the replay refused, but one order of the
+two is no better than the other: a record is one decision about each of its checks."""
+
+
+@pytest.mark.parametrize("case", TWICE)
+def test_two_facts_about_one_check_are_not_written(case: str) -> None:
+    m, at = _log()
+    log = recovered(m)
+    before = files(m)
+    facts = TWICE[case](at.up)
+    with pytest.raises(ValueError, match=r"can't be encoded.*\bup\b") as raised:
+        encoded(*facts, lsn=at.end)
+    assert not isinstance(raised.value, TooLargeForTheLog)
+    with pytest.raises(ValueError, match=r"can't be encoded.*\bup\b"):
+        log.append_bundle(facts, AT)
+    assert files(m) == before
+    # Refused, not broken: one of the two is written where they would have been.
+    [recorded] = log.append_bundle([(defined(UP_07), (at.up,))], AT)
+    assert recorded.lsn == at.end + FIRST
+    log.close()
+
+
+@pytest.mark.parametrize("case", TWICE)
+def test_two_facts_about_one_check_in_a_record_are_damage(case: str) -> None:
+    m, at = _log()
+    payload = _forged(at.end, TWICE[case](at.up))
+    assert told_by(at.end, payload) is None  # and so says the judge
+    for read in (
+        lambda: decoded(payload, at.end),
+        lambda: list(decode_record(at.end, 31, payload)),
+    ):
+        with pytest.raises(WALCorrupted, match=r"\bup\b"):
+            read()
+    assert append_record(m, segment_file(0), BUNDLE, payload) == at.end
+    refused_as_found(m, r"\bup\b")
+    refused_as_found(m, r"\bup\b", full_read=True)
+    verify_refuses(m, r"\bup\b")
+    before = files(m)
+    for checks in ([], [Check("up", {"__name__": "up"}, 0.7)]):
+        with pytest.raises(WALCorrupted, match=r"\bup\b"):
+            open_test_store(m, checks)
+        assert files(m) == before
+
+
+def test_facts_about_checks_of_other_names_share_a_record() -> None:
+    # A name that begins as another does, one of other case, and one that is an identity.
+    names = ["up", "u", "up ", "Up", UP_IDENTITY]
+    facts: list[tuple[BundleFact, Cited]] = [(removed(name), (500,)) for name in names]
+    payload = _forged(LSN, facts)
+    assert encoded(*facts) == payload
+    assert _held(payload)
+
+
+def test_facts_about_one_check_are_a_record_each() -> None:
+    # What the record above would have said, said right: the name ends, and begins anew.
+    m, at = _log()
+    log = recovered(m)
+    [removal] = log.append_bundle([(removed(), (at.up,))], AT)
+    [definition] = log.append_bundle([(defined(UP_07), ())], AT)
+    log.close()
+    for full_read in (False, True):
+        assert _read(m, full_read=full_read)[-2:] == [removal, definition]
+    with open_test_store(m, [cpu(90.0), Check("up", {"__name__": "up"}, 0.7)]) as store:
+        found = store.snapshot(1 << 40)
+    assert found.definitions["up"] == definition
+    assert found.newest_end == removal.lsn
+
+
+class _Compared(str):
+    """A name that counts how often it is compared with another."""
+
+    __slots__ = ()
+    comparisons = 0
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        _Compared.comparisons += 1
+        return str.__eq__(self, other)
+
+    @override
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+
+def test_a_full_record_costs_steps_by_its_facts_and_not_by_their_pairs() -> None:
+    """2,113 definitions of 27 bytes, the most there are of names of two letters: 12 + 31 each.
+    To hold each against those before it would be 2.2 million steps."""
+    most = (65_536 - 12) // 31
+    names = ["".join(pair) for pair in itertools.product(string.ascii_letters, repeat=2)]
+    facts: list[tuple[BundleFact, Cited]] = [
+        (defined(b'{"name":"%s","semantics":2}' % name.encode()), ()) for name in names[:most]
+    ]
+    assert (most, len(encoded(*facts))) == (2_113, 65_515)
+
+    def _steps(work: Callable[[], object]) -> int:
+        events = sys.monitoring.events
+        return steps_of(work, events.JUMP, events.PY_START, events.PY_RESUME)
+
+    half = facts[: most // 2]
+    for write in (True, False):
+        few, many = (
+            _steps(partial(encoded, *some) if write else partial(decoded, encoded(*some)))
+            for some in (half, facts)
+        )
+        assert many < 2.1 * few
+    # What a step does not show: a search of a list is one call in C.
+    _Compared.comparisons = 0
+    removals = [(removed(_Compared(name)), (500,)) for name in names[:2_000]]
+    encoded(*removals)
+    assert _Compared.comparisons <= 2_000
+
+
 # --- what fits -------------------------------------------------------------------------
 
 
-def _many(count: int, size: int, *cited: int) -> list[tuple[BundleFact, Cited]]:
-    return [(defined(up_of_size(size)), cited)] * count
+def _many(count: int, size: int, *cited: int, first: int = 0) -> list[tuple[BundleFact, Cited]]:
+    """Definitions of one size, each of a check of its own: `n000`, `n001`, ..."""
+    return [
+        (defined(up_of_size(size - 2).replace(b'"name":"up"', b'"name":"n%03d"' % n)), cited)
+        for n in range(first, first + count)
+    ]
 
 
 FITTING: dict[str, tuple[Callable[[], list[tuple[BundleFact, Cited]]], int]] = {
@@ -360,9 +527,9 @@ FITTING: dict[str, tuple[Callable[[], list[tuple[BundleFact, Cited]]], int]] = {
     "257 of 250 bytes": (lambda: _many(257, 250), 65_290),
     "3 of the greatest": (lambda: _many(3, 16_384), 49_176),
     "439 of 145": (lambda: _many(439, 145), 65_423),
-    "to the last byte": (lambda: [*_many(3, 16_384), *_many(1, 16_356)], 65_536),
+    "to the last byte": (lambda: [*_many(3, 16_384), *_many(1, 16_356, first=3)], 65_536),
     "to the last byte, a cause among it": (
-        lambda: [*_many(3, 16_384), *_many(1, 16_348, 500)],
+        lambda: [*_many(3, 16_384), *_many(1, 16_348, 500, first=3)],
         65_536,
     ),
     "to the last byte, a removal": (
@@ -374,8 +541,11 @@ TOO_LARGE: dict[str, tuple[Callable[[], list[tuple[BundleFact, Cited]]], int]] =
     "258 of 250 bytes": (lambda: _many(258, 250), 258),
     "4 of the greatest": (lambda: _many(4, 16_384), 4),
     "440 of 145": (lambda: _many(440, 145), 440),
-    "a byte over": (lambda: [*_many(3, 16_384), *_many(1, 16_357)], 4),
-    "a byte over, a cause among it": (lambda: [*_many(3, 16_384), *_many(1, 16_349, 500)], 4),
+    "a byte over": (lambda: [*_many(3, 16_384), *_many(1, 16_357, first=3)], 4),
+    "a byte over, a cause among it": (
+        lambda: [*_many(3, 16_384), *_many(1, 16_349, 500, first=3)],
+        4,
+    ),
     "a byte over, a removal": (
         lambda: [*_many(3, 16_384), (removed("n" * 255, "v" * 16_092), (500,))],
         4,
@@ -486,8 +656,8 @@ def test_the_record_with_any_byte_inserted_anywhere() -> None:
     # Short facts of both kinds, so that each place of a record is tried with each byte.
     payload = payload_of(
         definition_of(LATER["the least there is"]),
-        definition_of(LATER["the least there is"], 300),
-        removal_of(300),
+        definition_of(LATER["the least there is"].replace(b"up", b"hi"), 300),
+        removal_of(300, check="no"),
     )
     assert _held(payload)
     held = [_held(longer) for longer in bytes_inserted(payload)]
@@ -609,7 +779,7 @@ def test_a_replacing_definition_that_is_none_is_refused(case: str) -> None:
 
 
 def test_a_distance_is_counted_from_the_fact_and_not_from_its_record() -> None:
-    payload = payload_of(definition_of(UP), removal_of(OWN + UP_SIZE))
+    payload = payload_of(definition_of(UP), removal_of(OWN + UP_SIZE, check="hot"))
     assert _held(payload)  # to the log's first byte, further than the record is from it
     assert decoded(payload)[1].context == (0,)
 
