@@ -23,7 +23,8 @@ delay an alert.
   `series_feed.py`), a chart's rule (`chart.py`, over the `SeriesLog`
   port), the live shard a `query` process serves (`live_shard.py`,
   `LiveShard`), the watch that says when what is owed is overdue
-  (`board_watch.py`, `BoardWatch`, over the facts' `OwedWatch`), and the page: fragments, pages, cards, strips, marble
+  (`board_watch.py`, `BoardWatch`, over the facts' `OwedWatch`), which samples an alert's check judged
+  (`judged_samples.py`), and the page: fragments, pages, cards, strips, marble
   diagrams and SVG.
 - `infrastructure/`: the log followed read-only for the series cache
   (`series_follower.py`, `LogFollower`) and read fresh as the cache's

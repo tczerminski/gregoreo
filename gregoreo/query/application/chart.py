@@ -383,7 +383,9 @@ def chart_window(
     - an open episode ends at `newest_ms`, the newest sample time the log
       holds (the shard's data-time "now"; `SeriesCache.newest`), and no
       earlier than 5 minutes past the newest data time its facts reach;
-    - one closed by a sample, 5 minutes past that sample's time;
+    - one closed by a sample, 5 minutes past that sample's time, or past the
+      opening's when that is later: a group's series may have clocks apart, and
+      the one that closed the alert may be behind the one that opened it;
     - one closed in wall time (a definition, a drop, a removal), 5 minutes past
       the newest data time its facts reach or are placed at (`places`:
       placing.py, `sample_places`), so the closing is on the chart, where the
@@ -420,7 +422,7 @@ def chart_window(
         return start, newest if newest_ms is None else max(newest, newest_ms + 1)
     # A closing in data time has a time (a sample's); `at` is typed for all.
     if closed["clock"] == "data" and closed["at"] is not None:
-        return start, closed["at"] + DEFAULT_SPAN_MS
+        return start, max(opened["at"], closed["at"]) + DEFAULT_SPAN_MS
     return start, newest
 
 
@@ -450,11 +452,11 @@ def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]
 
     Why: the chart reaches back one debounce's span before the opening, so a
     `Duration` debounce's window starts one sample into the wait, and the
-    diagram must start at the sample before it (marble_fold.py, `_start`).
+    diagram must start at the sample before it (marble_fold.py, `known_from`).
     Options were widening the chart's own window (its answer, an API, would
     change for the diagram's sake) or reading this one more window for the
     page (this): one more read of the same size, and a diagram whose wait
-    began earlier still is not drawn (marbles.py, the honesty guard)."""
+    began earlier still is not drawn (judged_samples.py, `JudgedSamples.whole`)."""
     return chart["start"] - _lead(evidence), chart["start"]
 
 

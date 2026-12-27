@@ -187,11 +187,8 @@ def esc(value: object) -> str:
 
 
 def defs() -> str:
-    """The hatches: one per hatched state, and a neutral one. Each page that draws a
-    strip writes them once."""
-    patterns = [hatch(f"hatch-{state}", STATE_COLOURS[state]) for state in sorted(HATCHED)] + [
-        hatch("hatch-unknown", MUTED)
-    ]
+    """The hatches, one per hatched state. Each page that draws a strip writes them once."""
+    patterns = [hatch(f"hatch-{state}", STATE_COLOURS[state]) for state in sorted(HATCHED)]
     return f"<defs>{''.join(patterns)}</defs>"
 
 

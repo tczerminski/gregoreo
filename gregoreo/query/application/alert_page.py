@@ -13,7 +13,7 @@ check page, and `episode_page` and the chart sizes are imported from
 here.
 """
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 
 from gregoreo.query.application.alert_cards import (
     episode_badges,
@@ -24,10 +24,11 @@ from gregoreo.query.application.alert_cards import (
     who_knows,
     why,
 )
-from gregoreo.query.application.chart import ChartAnswer, Point
+from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.evidence import EvidenceAnswer, judged_by
 from gregoreo.query.application.fact_text import title, words
 from gregoreo.query.application.fragments import stream_url
+from gregoreo.query.application.judged_samples import JudgedSamples
 from gregoreo.query.application.marbles import Decision, diagrams
 from gregoreo.query.application.page_parts import (
     BARE,
@@ -79,16 +80,18 @@ def fitted(
         return chart["start"], chart["end"]
     now = chart["end"] - 1 if newest is None else newest
     until = now if closed is None else closed["at"]
-    lasted = until - opened
+    # The series that closed the alert may have a clock behind the one that opened it.
+    first, last = min(opened, until), max(opened, until)
+    lasted = last - first
     threshold = opening_threshold(evidence)
     waits = [
         t
         for t, v in chart["points"]
         if t < opened and isinstance(v, int | float) and threshold is not None and v <= threshold
     ]
-    lead = max([lasted // 2, 1_000] + [opened - t for t in waits[-1:]])
-    end = now + 1 if closed is None else min(until + max(lasted // 2, 1_000), chart["end"])
-    return max(opened - lead, chart["start"]), end
+    start = min([first - max(lasted // 2, 1_000), *waits[-1:]])
+    end = last + 1 if closed is None else min(last + max(lasted // 2, 1_000), chart["end"])
+    return max(start, chart["start"]), end
 
 
 def episode_page(
@@ -99,7 +102,7 @@ def episode_page(
     decisions: Mapping[int, Decision] = {},
     unsent: Collection[int],
     newest: int | None = None,
-    folded: Sequence[Point] | None = None,
+    samples: JudgedSamples | None = None,
     places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
@@ -111,8 +114,8 @@ def episode_page(
     (`LiveShard.AlertPage`), its other episodes' too, each marked so;
     `newest`, the newest sample time the log holds, where an
     open episode's chart ends (left out: the chart answer's own end, which
-    may reach past the log's newest sample, `fitted`); `folded`, the series'
-    samples that the diagrams fold (`LiveShard.folded`). Left out, the chart's;
+    may reach past the log's newest sample, `fitted`); `samples`, those
+    that the diagrams fold (judged_samples.py). Left out, the chart's;
     a diagram whose wait began before them is then not
     drawn (marbles.py, the honesty guard). `places`: where the group's samples put the
     wall-time facts (placing.py, `sample_places`). `stream`: the stream position
@@ -281,6 +284,7 @@ def episode_page(
     # follower) or this.
     listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
+    points, whole, lsns = samples or JudgedSamples(chart["points"], whole=False)
     facts = placed(evidence, places)
     body = (
         as_of_header(assets, evidence["lsn"], newer)
@@ -294,7 +298,7 @@ def episode_page(
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, chart['points'] if folded is None else folded, decisions, unsent)}"
+        f"{diagrams(evidence, points, decisions, unsent, whole=whole, lsns=lsns)}"
         f"</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
         f'<div class="column">{judged(evidence)}</div></div></main>{listener}'

@@ -231,7 +231,7 @@ def judged(evidence: EvidenceAnswer) -> str:
         else definition_html(entry["definition"], entry["note"])
     )
     return (
-        '<section id="definitions"><h2>definitions · 1</h2><ul class="defs">'
+        '<section id="definitions"><h2>definition</h2><ul class="defs">'
         f'<li data-identity="{esc(identity)}">'
         f'<div title="{esc(identity_title(identity, source))}">{icon("settings")}'
         f"{esc(screen_text(identity))}</div>{shown}</li></ul></section>"

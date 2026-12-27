@@ -36,8 +36,8 @@ The notify row is the audit's, not the fold's: the decision recorded at the
 sample's time, if any. So a diagram can't show a notification that nobody
 got, and the fold's first sample, whose own decision the fold can't see the
 cause of, needs no rule of its own. The samples after the edge are drawn
-only while the alert's definition decided them, for the fold is that one's
-(`diagrams`): past an edit of the check it would tell what did not happen.
+only while the alert's definition judged them (judged_samples.py), for the fold is
+that one's: past an edit of the check it would tell what did not happen.
 
 Decisions link to their facts (`#d-LSN`, on the episode's page, or on the
 neighbour episode's for a decision before or after it) and every marble
@@ -49,6 +49,7 @@ replay (static/chart.js) only reveals what is written here, step by step
 
 import itertools
 import math
+import sys
 from collections.abc import Collection, Mapping, Sequence
 from typing import NamedTuple
 
@@ -63,7 +64,7 @@ from gregoreo.query.application.evidence import (
     Opened,
     judged_by,
 )
-from gregoreo.query.application.facts import DEFINED_CHECK, REMOVED_CHECK
+from gregoreo.query.application.facts import DEFINED_CHECK, REMOVED_CHECK, LabelsObject
 from gregoreo.query.application.marble_fold import PHASES, Column, fold
 from gregoreo.query.application.page_parts import alert_href, icon
 from gregoreo.query.application.svg import (
@@ -164,34 +165,28 @@ class Decision(NamedTuple):
     at: int
     """The data time of the last sample folded when it was made."""
     mark: str
-    """● it opened an alert, ○ it closed one, "." nothing to draw: a definition or a
-    removal closed it."""
+    """● it opened an alert, ○ it closed one."""
     opening: int
     """Its alert's opening LSN: the page its fact is on."""
-    changed: bool
-    """Whether a definition or a removal made it: the samples after `at` are not
-    judged by the alert's definition."""
+    series: LabelsObject
+    """The labels of the series that decided it: a scrape gives one time to every series of
+    a target, so a time alone does not say whose sample it is."""
 
 
 def _decisions(opened: Opened, closed: Closed | None) -> dict[int, Decision]:
-    """One alert's opening and closing, by LSN. A closing by a definition or a
-    removal is in wall time, which no sample has: the opening's stands in, the
-    last one known to be judged by the alert's definition (cost: samples between the two are
-    not drawn). A drop's closing is in wall time too, and changes no version, so
-    it is left out."""
+    """One alert's opening and closing, by LSN. A closing by a definition, a
+    removal or a drop is no sample's, so no column can carry it: left out."""
     lsn = opened["lsn"]
-    found = {lsn: Decision(opened["at"], "●", lsn, changed=False)}
-    if closed is not None and closed["cause"] in (DEFINED_CHECK, REMOVED_CHECK):
-        found[closed["lsn"]] = Decision(opened["at"], ".", lsn, changed=True)
-    elif closed is not None and closed["clock"] == "data":
-        found[closed["lsn"]] = Decision(closed["at"], "○", lsn, changed=False)
+    found = {lsn: Decision(opened["at"], "●", lsn, opened["inputs"][0]["labels"])}
+    if closed is not None and closed["clock"] == "data":
+        found[closed["lsn"]] = Decision(closed["at"], "○", lsn, closed["inputs"][0]["labels"])
     return found
 
 
 def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, Decision]:
     """Each decision of one group of a check, by LSN (evidence.py's `check`
     answer): what a diagram shows of the alerts before and after its own. By
-    LSN, not by data time: a closing by a definition stands at its opening's time."""
+    LSN, not by data time, which decisions of two series may share."""
     found: dict[int, Decision] = {}
     for e in check_answer["episodes"]:
         if e["group_key"] == group_key:
@@ -209,38 +204,35 @@ def diagrams(
     points: Sequence[Point],
     known: Mapping[int, Decision],
     unsent: Collection[int],
+    *,
+    whole: bool = False,
+    lsns: range = range(sys.maxsize),
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state, with the reason, for an edge
     that can't be drawn (`_rule`, and the honesty guard below).
-    `points`: the series' samples ([t, value]) from before the edge's wait, none from
-    before the alert's definition (`LiveShard.folded`);
+    `points`: the series' samples ([t, value]) that the alert's definition judged, and
+    `whole`, whether the first is the first it judged, and `lsns`, where they lie in the log
+    (judged_samples.py);
     `known`: the decisions of the episode's group (`decisions_of`), the
     episode's own added here; `unsent`: the LSNs of those not sent.
 
-    The honesty guard: a fold that starts inside the wait (the samples given
-    begin after it) puts the edge where the machine had not yet decided it,
-    PEND where the audit says FIRING. Such a diagram would contradict the
-    page's own facts, so it is not drawn, and the section says why. Options
-    were drawing it anyway (a picture that disagrees with the audit) or
-    seeding the fold from the facts (marble_fold.py: they hold the
-    edges, not the count in between).
+    The honesty guard: where a fold would start inside the wait (the samples given
+    begin after it) its counts would be too low, and the edge may come later than the
+    audit has it. Such a diagram would contradict the page's own facts, so it is not
+    drawn, and the section says why. Options were drawing it anyway (a picture that
+    disagrees with the audit) or seeding the fold from the facts (marble_fold.py: they
+    hold the edges, not the count in between).
 
-    One rule for what follows the edge: no sample is drawn that another version
-    decided. A sample is another version's when it is later than the last one
-    folded before a definition changed the check (the audit has that time where the
-    change ended an alert), or when the fold notifies and the
-    audit does not, or the other way round (a change while no alert was open
-    leaves no time). Such a disagreement has two more causes: another series of
-    the group, which keeps the alert on when the one drawn falls, and a damaged
-    log, which `verify` tells and a page can't tell from an edit. Cost: a
-    change that leaves neither, whose samples decide the same under both
-    versions, is not seen. Options were no samples after the edge (what the
-    machine did next is half of the explanation) or the new version's fold from
-    there on (two rules in one diagram).
+    What follows the edge ends where the fold notifies and the audit does not, or the
+    other way round. Two causes are left, as no sample here is another definition's:
+    another series of the group, which keeps the alert on when the one drawn falls, and a
+    damaged log, which `verify` tells. The option was no samples after the edge: what the
+    machine did next is half of the explanation.
     """
 
     opened, closed = evidence["opened"], evidence["closed"]
+    series = opened["inputs"][0]["labels"]
 
     def _rule(decision: Opened | Closed) -> Check.Definition | str:
         """The definition a decision's diagram is drawn by, or why it can't be
@@ -252,9 +244,11 @@ def diagrams(
         if entry is not None and entry["note"] is not None:
             return entry["note"]
         definition = judged_by(evidence)
-        if definition is None or not points:
-            return "no threshold definition recorded, or no samples"
-        if opened["inputs"][0]["labels"] != decision["inputs"][0]["labels"]:
+        if definition is None:
+            return "no threshold definition recorded"
+        if not points:
+            return "none of the samples that the check judged is retained, or they can't be read"
+        if decision["lsn"] not in lsns or decision["inputs"][0]["labels"] != series:
             return "another series of the group decided it"
         if all(t != decision["at"] for t, _ in points):
             return "the series drawn has no retained sample at the time of the decision"
@@ -400,14 +394,18 @@ def diagrams(
 
     group = (evidence["check"], evidence["group_key"])
     own = _decisions(opened, closed)
-    # The episode's own last: at one data time its decision is the one drawn.
+    # Of the series drawn alone: a mark belongs to a sample, and another series of the group may
+    # have one at the same time. The episode's own last: at one time its decision is the one drawn.
     told: dict[int, tuple[int | None, str, str | None]] = {
         d.at: (lsn, d.mark, alert_href(*group, d.opening))
         for lsn, d in [*known.items(), *own.items()]
-        if d.mark != "."
+        if lsn in lsns and d.series == series
     }
-    # Where a definition changed the check or a removal ended it, by LSN.
-    changes = sorted((lsn, d.at) for lsn, d in {**known, **own}.items() if d.changed)
+    # A definition or a removal that closed the alert has no data time, so no column can carry
+    # it. The diagram then ends at the opening, the last decision that has one: samples after it
+    # would show an alert that is still on. Cost: those judged before that fact are not drawn.
+    changed = closed is not None and closed["cause"] in (DEFINED_CHECK, REMOVED_CHECK)
+    last = opened["at"] if changed else math.inf
     edges: list[tuple[str, Opened | Closed, int, SeriesPhase, str]] = [
         ("open", opened, opened["at"], SeriesPhase.OK, "firing")
     ]
@@ -421,31 +419,28 @@ def diagrams(
     # by side where the screen holds both (shard.css, `.columns`).
     out: list[str] = []
     drawn: list[str] = []
-    for (name, decision, at, phase, after), rule in zip(edges, rules, strict=True):
+    for (name, _, at, phase, after), rule in zip(edges, rules, strict=True):
         said = "opening" if name == "open" else "resolving"
         if isinstance(rule, str):
             out.append(f'<p class="none" data-empty="">no {said} diagram: {esc(rule)}</p>')
             continue
-        last = next((t for lsn, t in changes if lsn > decision["lsn"]), math.inf)
         columns: list[Column] = []
-        for column in fold(rule, points, at, phase):
+        for column in fold(rule, points, at, phase, whole=whole):
             lsn, mark, href = told.get(column["t"], (None, ".", None))
             if column["t"] > at and (column["t"] > last or column["notify"] != mark):
                 break
             column["lsn"], column["href"] = lsn, href
             column["notify"] = "✗" if lsn in unsent else mark
             columns.append(column)
-        edge = [c["t"] for c in columns].index(at)
-        # The phase alone: the edge's own sample is in the points (`_rule`), no
-        # column up to it is left out above, and a fold that reaches the
-        # edge's phase there decided what the audit has, sent or not. A fold started inside
-        # the wait reaches it later, or not at all.
-        if columns[edge]["phase"] != EXPECTED[name]:
+        # No column (`fold`), or an edge that the fold does not reach: the audit has it, so the
+        # points given are not all that the check judged of the wait.
+        if [c["phase"] for c in columns if c["t"] == at] != [EXPECTED[name]]:
             out.append(
                 f'<p class="none" data-empty="">no {said} diagram: samples read start'
                 " after its wait</p>"
             )
             continue
+        edge = [c["t"] for c in columns].index(at)
         figures: list[str] = []
         for phone, most in ((False, MAX_COLUMNS), (True, PHONE_COLUMNS)):
             ident = f"marbles-{name}" + ("-phone" if phone else "")

@@ -105,13 +105,9 @@ from gregoreo.query.application.board_watch import BoardWatch, still_overdue
 from gregoreo.query.application.chart import (
     LogMoved,
     LogRefused,
-    Point,
     Selector,
     SeriesAnswer,
-    SeriesLog,
-    chart_series,
     episode_chart,
-    lead_window,
 )
 from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.evidence import (
@@ -128,6 +124,7 @@ from gregoreo.query.application.evidence import (
 )
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.facts import NOT_FACT_ROWS
+from gregoreo.query.application.judged_samples import JudgedSamples, PlacingLog, judged_samples
 from gregoreo.query.application.placing import sample_places
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
@@ -227,7 +224,7 @@ class ReadShardAnswer(ShardAnswer):
     reader: Reader
 
 
-class PolledLog(SeriesLog, Protocol):
+class PolledLog(PlacingLog, Protocol):
     """The series cache as the poller sees it: a log to read, polled."""
 
     @property
@@ -237,8 +234,6 @@ class PolledLog(SeriesLog, Protocol):
     def doubt(self) -> str | None: ...
 
     def poll(self) -> None: ...
-
-    def last_sample(self, selector: Selector, lsn: int, since: int | None = None) -> int | None: ...
 
     @property
     def newest(self) -> int | None: ...
@@ -634,27 +629,9 @@ class LiveShard:
 
         return sample_places(evidence, _last)
 
-    def folded(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
-        """The samples that the alert page's marble diagrams fold: the chart's, and those
-        just before its window (chart.py, `lead_window`), where the wait may have begun.
-        None written before the alert's definition: its check has not seen them
-        (docs/adr/0089), and folded they would begin a wait that nobody waited.
-
-        Before, by the log's order: a sample has its sender's clock and a definition the
-        store's. A segment is read for it, once for a definition and a series
-        (`last_sample`). Empty when the log can't say, and the page then draws no
-        diagram: one with samples that may not belong there could be wrong."""
-        definition = evidence["definition"]
-        if definition is None:
-            return []  # and nothing to fold them by
-        selector, _ = chart_series(evidence)
-        try:
-            before = self._series.last_sample(selector, definition["lsn"])
-        except LogMoved, LogRefused:
-            return []
-        window = lead_window(evidence, chart)
-        lead = episode_chart(self._series, evidence, None, window, places={})["points"]
-        return [p for p in (*lead, *chart["points"]) if before is None or p[0] > before]
+    def judged(self, page: LiveShard.AlertPage, chart: SeriesAnswer) -> JudgedSamples:
+        """The samples that the page's marble diagrams fold (judged_samples.py)."""
+        return judged_samples(self._series, page.evidence, page.check, chart)
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the

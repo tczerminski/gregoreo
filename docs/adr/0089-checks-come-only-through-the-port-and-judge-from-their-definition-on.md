@@ -96,6 +96,8 @@ An alert whose definition the audit does not hold is shown with none, and the pa
 
 The diagrams of an alert's page fold its samples again, and they take none that was written before
 the definition. Its check has seen none of them: folded, they would begin a wait that nobody waited.
+They take none from after the definition's end either, nor from while the check was out (ADR
+[0045](0045-query-process-and-explain.md)).
 What was before is told by the order of the log, at the cost of one segment read for each definition and
 series shown. The option was the wall time of the definition against the samples' own: a sender's
 clock may be hours off.

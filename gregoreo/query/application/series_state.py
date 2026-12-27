@@ -162,6 +162,20 @@ class State:
             as_of_lsn,
         )
 
+    def life(self, selector: Selector, as_of: int) -> range:
+        """The LSNs from the definition to the drop of the one series selected at `as_of`."""
+        found = self.selected(selector, as_of)
+        if len(found) != 1:
+            return range(0)
+        [(series_id, _)] = found
+        hot = self.hot.values()
+        definitions = itertools.chain(self.catalog_definitions, *(h.definitions for h in hot))
+        drops = itertools.chain(self.catalog_drops, *(h.drops for h in hot))
+        return range(
+            min(lsn for lsn, defined, _ in definitions if defined == series_id),
+            min((lsn for lsn, ids in drops if series_id in ids), default=sys.maxsize),
+        )
+
     # What `apply` takes: every change but a Reset, which the cache answers
     # with a new state instead (SeriesCache.poll).
     type Applied = Rolled | Cataloged | Recorded[DomainEvent]

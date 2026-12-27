@@ -1,0 +1,122 @@
+"""Which samples an alert's check has judged: the one place that says it, for every picture of
+what the check did (marbles.py).
+
+A diagram folds samples again, by the definition that the alert opened under. A sample which that
+definition never judged would be shown with a count and a phase that nobody had. The log holds
+such samples, and the chart rightly shows them. What the check judged of the series drawn is:
+
+- **from the alert's definition on**: a check begins at its definition (docs/adr/0089);
+- **until the first fact that ended its judging**: another definition of the check, its removal,
+  or the fact it raised on. A quarantine names that one (`failed_lsn`) and is written later:
+  nothing between the two was judged either;
+- **of the series' own life**: one dropped and written again is another series, whose clock may be
+  behind the first one's (docs/adr/0030). The life is the one that opened the alert. A
+  decision by another life is another series' (`JudgedSamples.lsns`).
+
+Before and after are told by the log's order, not by time: a sample has its sender's clock and
+these facts the store's. So each of the two ends is a read of one segment (`last_sample`), kept
+for the next page. Options were a rule for each case where a diagram drew too much (the cases are
+many, and one is met only after it misled somebody) or this.
+
+The cost: the evidence is as of the audit's last poll and the samples as of the log's, which may
+be a moment ahead. For that moment a page may show a sample that a definition not read yet judged.
+"""
+
+import sys
+from typing import NamedTuple, Protocol
+
+from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.query.application.chart import (
+    ChartAnswer,
+    LogMoved,
+    LogRefused,
+    Point,
+    Selector,
+    SeriesLog,
+    chart_series,
+    episode_chart,
+    lead_window,
+)
+from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer, judged_by
+from gregoreo.query.application.marble_fold import known_from
+
+
+class PlacingLog(SeriesLog, Protocol):
+    """A series log that also tells what is where by the log's order: the time of the last
+    sample before a fact, and the LSNs that a series lived at."""
+
+    def last_sample(
+        self,
+        selector: Selector,
+        lsn: int,
+        since: int | None = None,
+        *,
+        as_of: int | None = None,
+    ) -> int | None: ...
+
+    def life(self, selector: Selector, as_of: int) -> range: ...
+
+
+class JudgedSamples(NamedTuple):
+    """Samples of the series drawn, [t, value], that the alert's definition judged."""
+
+    points: list[Point]
+    whole: bool
+    """Whether the first is known to be the first it judged. Else a wait may have begun before."""
+    lsns: range = range(sys.maxsize)
+    """Where the samples that it judged lie in the log. A decision at another LSN is by none of
+    them, even with the same labels and time."""
+
+
+_NONE = JudgedSamples([], whole=False, lsns=range(0))
+
+
+def judged_samples(
+    log: PlacingLog, evidence: EvidenceAnswer, check: CheckAnswer, chart: ChartAnswer
+) -> JudgedSamples:
+    """Those in the chart's window and in the one before it, where the wait may have begun
+    (chart.py, `lead_window`). `check`: the check's answer as of the same moment, whose facts
+    say what ended the judging, also after the alert closed. None when the log can't say: a
+    diagram of samples that may not belong there could be wrong."""
+    entry, definition = evidence["definition"], judged_by(evidence)
+    if entry is None or definition is None:
+        return _NONE  # and nothing to fold them by
+    begun = entry["lsn"]
+    ends = [
+        row["failed_lsn"] if row["kind"] == "check_quarantined" else row["lsn"]
+        for row in check["facts"]
+        if row["kind"] in ("check_defined", "check_removed", "check_quarantined")
+    ]
+    ended = min((lsn for lsn in ends if lsn > begun), default=None)
+    selector, opening = chart_series(evidence)
+    try:
+        before = log.last_sample(selector, begun, as_of=opening)
+        last = None if ended is None else log.last_sample(selector, ended, as_of=opening)
+        life = log.life(selector, opening)
+    except LogMoved, LogRefused:
+        return _NONE
+    if ended is not None and last is None:
+        return _NONE  # retention deleted every one
+    lsns = range(max(begun, life.start), life.stop if ended is None else min(ended, life.stop))
+    first = 0 if before is None else before + 1
+    start, end = lead_window(evidence, chart)
+    lead = episode_chart(log, evidence, None, (start, end), places={})
+    points = [
+        point
+        for point in (*lead["points"], *chart["points"])
+        if point[0] >= first and (last is None or point[0] <= last)
+    ]
+    if known_from(definition, points, evidence["opened"]["at"], SeriesPhase.OK) is not None:
+        # The wait began among them: what is older is not asked for.
+        return JudgedSamples(points, whole=False, lsns=lsns)
+    # Read only for an alert whose samples here are all above the threshold: everything that the
+    # log has of the series since the definition. Options were withholding each such diagram (a
+    # series whose first samples are above it would never have one) or this.
+    older = episode_chart(log, evidence, None, (first, start), places={})
+    whole = (
+        lead["note"] is None
+        and older["note"] is None
+        and not older["points"]
+        and not older["beyond_retention"]
+    )
+    return JudgedSamples(points, whole, lsns)

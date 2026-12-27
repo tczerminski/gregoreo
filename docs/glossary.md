@@ -1257,6 +1257,13 @@ for what is to be written (`TOO_LARGE`). Judging writes nothing and changes noth
 → `ingest/domain/entities.py`, `ingest/application/bundles.py`, [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
+**Judged samples (`judged_samples`, `JudgedSamples`).** On an alert's page, the samples of the
+series drawn that its check judged by the alert's definition: written from that definition on, before
+the first fact that ended its judging (another definition, the removal, or the fact it raised on), in
+the life of the series that opened the alert. The chart shows the others too, a *marble diagram* none
+of them. → `query/application/judged_samples.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice (`DuplicateLabelName`), or no `__name__` (`NoMetricName`), is
@@ -1416,8 +1423,8 @@ the diagram claims something the check does not do. →
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the `evaluate` of the
-check's version that made the decision, over the chart's samples
-(`query/application/marbles.py`), and ended where a definition changed the check;
+check's version that made the decision, over the *judged samples* alone
+(`query/application/marbles.py`);
 `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
@@ -2319,7 +2326,7 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the *scrapers' config*, the scraping leaders, open
 problems, the manifest of closed segments, the *newest end* and the *definitions in force*
-(codec version 10).
+(codec version 11).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),

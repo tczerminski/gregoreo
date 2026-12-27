@@ -54,7 +54,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   don't count; and where the audit does not hold the alert's definition, nothing
   says which series it matched.
 - **The first page of such an alert is slow:** its place is read by the log's order, one segment up
-  to the closing and one up to the opening. The answer is kept for the pages after it.
+  to the closing and one up to the opening. The answer is kept for the pages after it. An alert that
+  was both quarantined and closed in wall time has the one up to its opening read twice, as one time
+  is kept for each fact and not one for each series of the group.
 - **Where:** `sample_places` in `gregoreo/query/application/placing.py`, `last_sample` in
   `gregoreo/query/application/series_cache.py`, `last_before` in
   `gregoreo/query/infrastructure/series_follower.py`.
@@ -144,51 +146,54 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   (firing) with no window. That sample's own notification is the decision
   recorded at its time, if any: on a flapping series it is the closing of
   the episode before, linked to its fact. A test holds the rows equal to
-  the engine's over the series' every sample.
+  the engine's over the series' every sample. With no such sample before the opening it folds from the
+  first one that the check judged of the series, if the page has read that one.
 - **Under a `Duration` debounce** the chart's answer reaches back only the
   debounce's span, which starts one sample into the wait: the page reads
   one more window as long before it (`chart.lead_window`,
-  `LiveShard.folded`) for the diagram, and the chart's answer stays as it
-  is. A fold that still starts inside the wait (the samples read begin
-  after it) is not drawn at all: its edge would say PEND where the audit
-  says firing, and the section says "no opening diagram" instead.
+  `judged_samples`) for the diagram, and the chart's answer stays as it
+  is. A fold that would still start inside the wait (the samples read begin
+  after it) is not drawn at all, also where it would reach the edge: its counts would
+  be too low. The section says "samples read start after its wait" instead.
+- **The cost of knowing it:** an alert whose samples on the page are all above the threshold has the
+  series read from its definition to the page's first sample, to see whether there was an older one.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
 - **Where:** `fold` in `gregoreo/query/application/marble_fold.py`, `diagrams`
   (the honesty guard) in `gregoreo/query/application/marbles.py`.
 
-### An opening's diagram leaves out samples that its chart shows
+### A diagram leaves out samples that its chart shows
 
-- **You might expect:** the diagram to begin a wait at the first sample over the threshold on the chart.
-- **What happens:** it folds only samples written after the alert's definition. With 0.85, 0.85
+- **You might expect:** the diagram to begin a wait at the first sample over the threshold on the chart,
+  and to show two samples after its edge when the series has them.
+- **What happens:** it folds only samples that the check judged by the alert's definition: written
+  after it, and before the first of the check's next definition, its removal and the fact it raised
+  on. The sample that broke the check is not drawn, nor any while it was quarantined. Those of an older or a later
+  life of the series are another series'. With 0.85, 0.85
   before a change to `threshold 0.8, debounce 3` and 0.86, 0.86, 0.86 after it, the wait counts the
   last three. Before and after are told by the order of the log, since a sample has its sender's clock.
   While the log can't be read no diagram is drawn.
-- **Why:** a check judges from its definition on (ADR
+- **Why:** a diagram shows what the check did, and a check judges from its definition on (ADR
   [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
   The chart shows a series, the diagram what the check made of it.
-- **Cost:** one segment read up to the definition, once for each definition and series.
-- **Where:** `LiveShard.folded` in `gregoreo/query/application/live_shard.py`,
-  `tests/test_diagram_after_a_definition.py`.
+- **Cost:** one segment read up to the definition and one up to what ended the judging, each once for a
+  series.
+- **Where:** `gregoreo/query/application/judged_samples.py`, `tests/test_diagram_after_a_definition.py`,
+  `tests/test_a_diagram_shows_what_the_check_did.py`.
 
 ### A marble diagram may end at its edge
 
 - **You might expect:** every diagram to show two samples after its edge, when
   the series has them.
-- **What happens:** it ends where a definition changed the check, or a removal ended
-  it. The samples between the opening and that fact are not drawn either: the
-  fact has no data time.
-- **Why:** a diagram folds one version's rule. Past the change that rule would
-  tell of a notification that nobody got.
-- **Not seen:** a change while no alert was open leaves no data time. The
-  diagram then ends at the first sample where its fold and the audit disagree
-  on a notification; until one does, it goes on by the old rule.
+- **What happens:** the opening's ends at its edge when a definition or a removal closed the alert.
+  The check judged the samples between the two, and they are not drawn: the fact that closed the
+  alert has no data time, so no column can show it, and the diagram would end with an alert that is
+  still on. Any diagram ends before the first sample that the check did not judge (above).
 - **With no edit at all** a diagram can end early too, and the page does not
   say why:
   - in a group of several series the diagram draws one. When it falls and
     another keeps the alert on, its fold says ○ and the audit does not;
-  - a damaged log or audit disagrees with the fold the same way. The page
-    can't tell damage from an edit: `verify` does.
+  - a damaged log or audit disagrees with the fold the same way: `verify` tells it.
 - **Where:** `diagrams` and `Decision` in
   `gregoreo/query/application/marbles.py`.
 
@@ -206,8 +211,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   left would be marked as a decision that it did not make.
 - **Known limit:** the phase row is folded again from the samples, by the
   recorded definition, and not read from the audit's phase entries, which hold
-  each phase the check was in. So it needs a sample at which the phase is known,
-  and an end where the version changed. Reading the phase entries is the repair.
+  each phase the check was in. So it needs a sample at which the phase is known.
+  Reading the phase entries is the repair.
 - **Where:** `_rule` in `gregoreo/query/application/marbles.py`.
 
 ### A row's history strip shows each column's worst state, not every flap

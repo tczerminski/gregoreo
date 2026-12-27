@@ -310,7 +310,7 @@ shape.
   `dropped series`, `removed check`.
 - **`inputs`, a list**, on every decision: the samples that decided, each
   `labels`, `value`, `timestamp`. One today for a sample's decision, none
-  for a config's announcement or a drop's closing; an aggregate operator
+  for a closing by a drop, a definition or a removal; an aggregate operator
   or a debounce window will list several here, without a new key.
 - **Times carry their clock**: `"clock": "data"` (sample time) or
   `"wall"` (a config, a delivery, a drop's closing). NaN is the string
@@ -533,7 +533,7 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `marbles.py`, `marble_fold.py`, `strips.py`, `svg_parts.py`,
+`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `judged_samples.py`, `marbles.py`, `marble_fold.py`, `strips.py`, `svg_parts.py`,
 `svg.py`) from the same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can
@@ -885,16 +885,20 @@ phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
 ✗ a decision not sent). Both diagrams are drawn by the definition the alert
 opened under, as a definition of another version closes it. An alert whose
 definition is not recorded, or is of other semantics, has no diagram, and the section says why. The
-notifications are the audit's decisions, never the fold's own, and of the up
-to two samples after the edge only those that its definition decided are drawn:
-the diagram ends where a definition changed the check. That is after the last
-sample folded before the change, where the audit has its time (the change
-ended an alert), or at the first sample where the fold and
-the audit disagree on a notification. A change that leaves neither is not
-seen. A group of several series can end a diagram with no change (the series
-drawn falls, another keeps the alert on), and so can a damaged log, which
-`verify` tells. Of two decisions at one data time only the alert's own is
-drawn. A diagram is withheld, with the reason, when the series drawn has no
+notifications are the audit's decisions, never the fold's own, each marked at the sample that made
+it: its series and its time, as a scrape gives one time to every series of a target.
+
+**A diagram shows what the check did**, so it folds only the samples that the check judged
+(`judged_samples.py`, the one place that says which): those of the series' life that opened the
+alert, written from the alert's definition on and before the first fact that ended its judging. That
+is another definition, the removal, or the fact that the check raised on (a quarantine's
+`failed_lsn`). Before and after are told by the log's order, for one segment read at each of the two
+ends, kept for the next page. Where the alert itself was closed by a definition or a removal, the
+diagram ends at its opening: that fact has no data time, so no column could show it. A diagram also ends at the first
+sample where the fold and the audit disagree on a notification: in a group of several series the
+one drawn falls and another keeps the alert on, or the log is damaged, which `verify` tells. Options
+were to end a diagram at such a disagreement alone (a change whose samples decide the same under both
+definitions was not seen, nor a check that was out) or this. A diagram is withheld, with the reason, when the series drawn has no
 sample at the decision's time (retention deleted it: the audit is kept, the
 samples are not) or when another series of the group decided: the nearest
 sample would be marked as a decision that it did not make. Known limit: the phase row is folded again from
@@ -906,16 +910,16 @@ lost) or the new version's fold from the change on (two rules in one
 diagram). The page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
-opening, the last one above it before a resolving), and a test holds the
+opening, the last one above it before a resolving), or else from the first
+sample that the check judged of the series, and a test holds the
 rows equal to the docs' engine over the series' every sample. The chart
 reaches back one debounce's span, which under a `Duration` debounce starts
 one sample into the wait; so the page reads one more window as long
-before it (`chart.lead_window`), and the chart's answer stays as it is. No
-sample written before the alert's definition is folded, as its check has seen
-none of them (ADR 0089). A
-fold that still starts inside the wait would put the edge where the
-machine had not decided it yet (PEND where the audit says FIRING): such a
-diagram is not drawn, and the section says why (the honesty guard). A
+before it (`chart.lead_window`), and the chart's answer stays as it is. A
+fold that would still start inside the wait is not drawn, and the section
+says why (the honesty guard). To reach the edge's phase proves nothing: with a wait
+of 20 s and samples above the threshold at 540, 545, 555 and 585 s, a fold from 545 s fires at the
+right sample and shows counts one too low. A
 wait longer than the diagram's columns is cut after its first two, one
 marble counting what it skips; a gap between two samples past the
 check's `max_gap` breaks the input line there. A replay

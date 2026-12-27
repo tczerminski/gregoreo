@@ -321,8 +321,9 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
   before it in the log**, or at the data-time fact before it when that is later. A quarantine on no
   sample does too. (Amended 2026-12-27: only a sample from the alert's opening on counts, by the log's
   order. An older one of a series whose clock is ahead kept the alert on, on the page, past its last
-  sample. It takes one more read of a segment, up to the opening, and the answer kept is a time for each
-  series of the group and no longer one.) An alert that fires steadily has no fact for as long as it does: by the facts alone
+  sample. It takes one more read of a segment, up to the opening. The answer kept is still one time: one for each
+  series of the group took 0.9 MB for each fact at 10,000 series. So a segment is read again when two
+  facts ask what was before the same opening.) An alert that fires steadily has no fact for as long as it does: by the facts alone
   it ended where it opened. Options: the fact's own time (another clock), an LSN kept with every
   sample in memory (half as much again for the hot tail), or a read of one segment by the log's order
   when the page is asked for, its answer kept (chosen). Cost: the picture changes when retention
