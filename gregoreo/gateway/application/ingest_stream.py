@@ -161,8 +161,8 @@ class IngestStream:
                         self._problems.pop(fact, None)
                     case Owed.Summary():
                         self._owed = heard
-                    case _:  # an answer to a BUNDLE: the gateway sends none
-                        pass
+                    case _:  # ACCEPTED or REFUSED, no answer to samples: a bug on one side
+                        return Unsettled("ingest answered a bundle that it was not sent")
             # Each of these is a bug on one side. A frame that did not go out whole cannot
             # be settled, and "none owed" would be made up here if OWED was never told.
             if (

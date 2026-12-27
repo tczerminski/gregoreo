@@ -314,7 +314,8 @@ the next one that is owed then takes its place.
 ### BUNDLE (5)
 
 > The reference defines this kind and its two answers, and its `ingest` does not take the kind yet:
-> it ends the stream with code 2, as for a kind it does not know, and writes nothing.
+> it ends the stream with code 2, as for a kind it does not know, and writes nothing. The frame is
+> decoded first, so a malformed one gets its own code, 4, or 2 for an unknown FACT_KIND.
 
 Decisions that pass together or not at all: checks defined and checks removed.
 
@@ -358,6 +359,10 @@ data directory (ADR [0031](../../../docs/adr/0031-audit-log.md)):
   taken from ACCEPTED**: the LSN of a client's own fact does not say that the client has seen what
   others ended before it.
 - REPLACES is the LSN of the check's definition in force after that same read, 0 when it has none.
+  An entry of kind 14 is a [definition](formats.md#a-definition-in-the-audit-and-in-a-snapshot), and
+  its SOURCE_LSN is that LSN. One of kind 1 is a [removed
+  check](formats.md#a-removed-check-in-the-audit), and ends it, unless a definition of the same name
+  has the same SOURCE_LSN: then that one is in force.
 
 All three are of one read. The audit is written after the WAL, and a large bundle in several parts,
 so a read may be behind or show a part of a bundle. That is safe: what was decided on too little is
@@ -498,8 +503,9 @@ of the WAL, with the checks' decisions made and the audit written, but for what 
 | | 4 bytes | 0 |
 | LSNS | COUNT times `u64` | of each fact, in the order of the bundle |
 
-A client compares COUNT with the bytes left divided by 8, or works out the size in 64 bits: in 32
-bits 2^29 times 8 is 0.
+COUNT has no bound but LENGTH. A client compares it with the bytes left divided by 8, or works out
+the size in 64 bits: in 32 bits 2^29 times 8 is 0. Then it compares it with the number of facts it
+sent, and closes the connection if they differ.
 
 An LSN is that of the fact written now, or of an earlier one when the same was in force already. It
 is 0 for the removal of a check that had nothing in force. A client may use an LSN that is not 0 as
@@ -676,7 +682,8 @@ check. The client reads again.
   - There is none: the client may by itself report the same decisions as a new bundle, with the
     LOG_ID, READ_UP_TO and REPLACES of the new reading. Three times at most, then a person looks. If
     the audit does not yet reach the LSN in the refusal, it is behind; reading it again a little
-    later helps.
+    later helps. With 15 and LSN 0 there is no LSN to wait for: the client reads again, and stops
+    after its three tries.
   - There is one: somebody else decided about that check since. A person decides what holds. A
     client that took over the new LSN by itself would undo that decision, which is what the
     rules are there to prevent. It is not enough that the same is in force as before: `new` above

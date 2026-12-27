@@ -183,25 +183,16 @@ class ProblemClosed:
     fact: int
 
 
+# What a client may report. A plain assignment, not `type` as below: the readers ask it with
+# `isinstance`, which takes a union and not a `type` alias.
+FromClient = Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle
+
+# What `ingest` may say. A client's own frames are none of it.
 # OWED carries an `Owed.Summary`, and has no class of its own here: the count and the
 # oldest fact are the machine's to say, and a frame called `Owed` would be a second thing
 # of that name.
-type Frame = (
-    Samples
-    | LabelledSamples
-    | ReportedDelivered
-    | ReportedDeliveryFailed
-    | Bundle
-    | Acknowledged
-    | Accepted
-    | Refused
-    | StreamEnded
-    | ProblemOpen
-    | ProblemClosed
-    | Owed.Summary
-)
-
-# What `ingest` may say. A client's own frames are none of it.
 type FromIngest = (
     Acknowledged | Accepted | Refused | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary
 )
+
+type Frame = FromClient | FromIngest

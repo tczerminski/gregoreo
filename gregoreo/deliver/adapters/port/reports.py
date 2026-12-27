@@ -9,6 +9,7 @@ gateway's about ids (docs/adr/0083).
 from collections.abc import Callable
 
 from gregoreo.deliver.application.ports import Blamed
+from gregoreo.facts.domain.bundle import Accepted, Refused
 from gregoreo.facts.domain.port import (
     BLAMING_CODES,
     Acknowledged,
@@ -46,7 +47,8 @@ class PortReports:
             # and may be that this frame is to blame. So it is read all the same.
             self._connection.send(frame)
             while not isinstance(heard := self._connection.receive(), Acknowledged):
-                if heard is None:
+                # The answers to a bundle are none to this frame: a bug on one side.
+                if heard is None or isinstance(heard, Accepted | Refused):
                     return False
                 if isinstance(heard, StreamEnded):
                     if heard.code in BLAMING_CODES:

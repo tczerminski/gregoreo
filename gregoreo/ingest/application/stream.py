@@ -14,6 +14,7 @@ from gregoreo.facts.domain.port import (
     Block,
     EndCode,
     Frame,
+    FromClient,
     LabelledSamples,
     LabelledSeries,
     ProblemClosed,
@@ -61,10 +62,7 @@ class Stream:
         self._problems: dict[int, ProblemOpen] = {}
         self._owed: Owed.Summary | None = None
 
-    def take(
-        self,
-        frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle,
-    ) -> list[Frame]:
+    def take(self, frame: FromClient) -> list[Frame]:
         """Settle the facts of `frame`; returns what changed in the store's state since
         this client was last told, then the frame's one `Acknowledged`.
 

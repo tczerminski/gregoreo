@@ -51,6 +51,7 @@ from gregoreo.facts.domain.port import (
     Block,
     EndCode,
     Frame,
+    FromClient,
     FromIngest,
     LabelledSamples,
     LabelledSeries,
@@ -74,6 +75,8 @@ OPENING = b"GREG\x01\0\0\0"
 MAX_TEXT_BYTES = 256
 MAX_TEXTS = 100
 
+# LOG_ID. The log has its own (`event_log.LOG_ID_SIZE`), and this one is not imported from there:
+# a change of the log's format must not change a frame, for the reason the strings are here (above).
 _LOG_ID_SIZE = 16
 
 
@@ -377,9 +380,7 @@ def decode(head: Head, rest: bytes) -> Frame:
     return frame
 
 
-def decode_reported(
-    head: Head, rest: bytes
-) -> Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle:
+def decode_reported(head: Head, rest: bytes) -> FromClient:
     """`decode` for `ingest`, which takes only what a client reports; BadFrame (code 2)
     for any other kind, whatever its body. `head` refuses those before the rest is read;
     here the type says so too."""
@@ -387,7 +388,7 @@ def decode_reported(
     # never false once the kind is a client's.
     if head.kind in _FROM_CLIENT and isinstance(
         frame := decode(head, rest),
-        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle,
+        FromClient,
     ):
         return frame
     raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
@@ -399,7 +400,7 @@ def decode_told(head: Head, rest: bytes) -> FromIngest | None:
     # The `isinstance` is for the type checker, as in `decode_reported`.
     if head.kind in _FROM_INGEST and not isinstance(
         frame := decode(head, rest),
-        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed | Bundle,
+        FromClient,
     ):
         return frame
     return None
@@ -412,8 +413,8 @@ def encode(frame: Frame) -> bytes:
     columns of two lengths, a number out of its field, a string over 65,535 bytes,
     a check's name or version over 255, more than 16 receipts, a BODY over the limit,
     a problem of kind "unknown", a bundle of more than 4,096 facts, a REFUSED that refuses
-    nothing). That is a bug of the
-    caller, and sending the bytes would end a stream that other facts share.
+    nothing). That is a bug of the caller, and sending the bytes would end a stream that
+    other facts share.
 
     Not checked: how the fields agree with each other or with the stream (the places
     of refusals, a REPLICA with ID 0). That is the caller's.

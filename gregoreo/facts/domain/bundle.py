@@ -22,8 +22,8 @@ from gregoreo.facts.domain.checks.definition import (
 )
 
 # The most facts of a bundle. It bounds the answer: with every fact refused, REFUSED is
-# 91,148 bytes, and fits a frame. A record holds 2,113 of the smallest facts, so a larger
-# bundle could only be one whose facts are mostly in force already.
+# 91,148 bytes, and fits a frame. A record holds 2,113 of the smallest facts, so
+# of 4,097 at least 1,984 would be facts that need no write.
 MAX_BUNDLE_FACTS = 4_096
 
 type BundleFact = CheckDefined | CheckRemoved
