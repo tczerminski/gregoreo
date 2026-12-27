@@ -13,6 +13,7 @@ differential below), and changes no byte.
 import dataclasses
 import errno
 import functools
+import itertools
 import os
 import pathlib
 import re
@@ -78,6 +79,7 @@ from tests.stores import (
     append_reported,
     compact_inline,
     copied,
+    delete_oldest,
     locked_reader,
     log_of,
     memory_events,
@@ -871,7 +873,8 @@ class _Shared:
     `on_open(name, medium)` runs before each open and `on_names(medium)`
     before each listing. `full` says whether the log opening it is a full read
     (verify's pass) or a local one (its read of the manifest), as the
-    `full_reads` fixture marks it; `read` holds the names recovered (read)
+    `full_reads` fixture marks it, `full_reads` how many full ones began, and `since_full` how many
+    local ones since the last of them; `read` holds the names recovered (read)
     since it was cleared. Triggers keyed on these, not on how many times a
     file was opened: the order of opens is the log's business."""
 
@@ -882,9 +885,10 @@ class _Shared:
         on_names: Callable[[_Shared], None] | None = None,
     ) -> None:
         self._medium = medium
-        self._on_open = on_open or (lambda _name, _medium: None)
+        self.on_open = on_open or (lambda _name, _medium: None)
         self._on_names = on_names or (lambda _medium: None)
         self.full: bool | None = None
+        self.full_reads = self.since_full = 0
         self.read: set[str] = set()
 
     def names(self) -> list[str]:
@@ -892,7 +896,7 @@ class _Shared:
         return self._medium.names()
 
     def open(self, name: str, base: int = 0) -> _Watched:
-        self._on_open(name, self)
+        self.on_open(name, self)
         if name not in self._medium.names():
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(self._medium.open(name, base), name, self.read)
@@ -947,6 +951,8 @@ def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
         def __init__(self, medium: Medium, *, full_read: bool = False, **kwargs: Any) -> None:
             if isinstance(medium, _Shared):
                 medium.full = full_read
+                medium.full_reads += full_read
+                medium.since_full = 0 if full_read else medium.since_full + 1
             super().__init__(medium, full_read=full_read, **kwargs)
 
     monkeypatch.setattr("gregoreo.verify.LogReader", MarkingReader)
@@ -1057,17 +1063,113 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     store.close()
 
 
-def test_a_segment_that_retention_takes_at_any_moment_is_no_damage() -> None:
+def _in_each_full_read(
+    m: MemoryMedium, store: TimeSeriesStore, goes: Callable[[], object]
+) -> _Shared:
+    """`m`, the medium of `store`, on which `goes` is done once in each full read: when that has read
+    every segment, and looks which files are there."""
+
+    done = 0  # the full reads in which it was
+
+    def on_names(medium: _Shared) -> None:
+        nonlocal done
+        every = {one.name for one in writer_of(store).segments()}
+        if medium.full and done < medium.full_reads and every <= medium.read:
+            done += 1
+            medium.read.clear()
+            goes()
+
+    return _Shared(m, on_names=on_names)
+
+
+@pytest.mark.usefixtures("full_reads")
+@pytest.mark.parametrize("lies", [False, True], ids=["sound", "a section missing"])
+@pytest.mark.parametrize("how", ["quiet", "compaction", "retention"])
+def test_verify_reads_as_a_start_does_beside_an_ingest_that_never_rests(
+    how: str, *, lies: bool
+) -> None:
+    """A read of a long log takes longer than the hour between two compactions, so some file goes
+    in every full read there is. A fact explains it, and the read stands. What only a start would
+    find is to be found all the same."""
+    m = MemoryMedium()
+    store = memory_store(m, Clock(1))
+    log = writer_of(store)
+    roll = log.roll
+
+    def forgets(lsn: int) -> Snapshot:
+        return dataclasses.replace(store.snapshot(lsn), checks={})
+
+    # Nine segments, of which a start reads the last two: the lie is in the older one of them.
+    vars(log)["roll"] = lambda snapshot: roll(
+        forgets if lies and len(log.segments()) == 7 else snapshot
+    )
+    at = itertools.count(1)
+    while len(log.segments()) < 9:
+        store.append(CPU, next(at), 1.0)
+    first_of_a_start = log.segments()[-2].start
+    went: list[str] = []
+
+    def goes() -> None:
+        before = set(m.names())
+        if how == "compaction":
+            assert compact_inline(store) is not None
+        elif how == "retention":
+            delete_oldest(log)
+        went.extend(before - set(m.names()))
+
+    shared = _in_each_full_read(m, store, goes)
+    for run in (1, 2):
+        if lies:
+            said = rf"^as a start reads it: .*segment {first_of_a_start}'s section of hot@"
+            with pytest.raises(WALCorrupted, match=said):
+                verify_log(shared)
+        else:
+            assert verify_log(shared).quarantined == ()
+        assert len(went) == (0 if how == "quiet" else run)  # one full read was enough
+    assert log.segments()[-2].start == first_of_a_start
+    store.close()
+
+
+@pytest.mark.usefixtures("full_reads")
+@pytest.mark.parametrize("busy", [False, True], ids=["after a quiet read", "after a busy one"])
+def test_a_file_that_goes_under_each_read_of_a_start_makes_verify_give_up(*, busy: bool) -> None:
+    """That read stands no better on a log that moves than the full one: the pass is made again,
+    as often as `retries` says. After a busy full read it is the second local one, as the
+    manifest is read again before it."""
+    m, store, clock = _serving()
+    moved = 0
+
+    def under(_name: str, medium: _Shared) -> None:
+        nonlocal moved
+        if medium.since_full == 1 + busy and moved < medium.full_reads:
+            moved += 1
+            _goes(store, clock)
+
+    shared = _in_each_full_read(m, store, lambda: busy and compact_inline(store))
+    shared.on_open = under
+    with pytest.raises(LogKeptMoving, match="the log changed under verify 2 times"):
+        verify_log(shared, retries=2)
+    assert shared.full_reads == moved == 2
+    store.close()
+
+
+@pytest.mark.usefixtures("full_reads")
+@pytest.mark.parametrize("busy", [False, True], ids=["quiet", "a compaction too"])
+def test_a_segment_that_retention_takes_at_any_moment_is_no_damage(*, busy: bool) -> None:
     """`verify` reads the log more than once, and each time as a file or a listing is asked for
-    the log may move. Here it moves once, at each of these moments in turn."""
+    the log may move. Here it moves once, at each of these moments in turn: beside an `ingest`
+    that did nothing else, or that compacted a segment during the first full read."""
     for moment in range(1, 1_000):
         m, store, clock = _serving()
         oldest = [one.start for one in writer_of(store).segments()[:2]]
-        asked = 0
+        asked, compacts = 0, busy
 
-        def moves(_medium: _Shared) -> None:
-            nonlocal asked
+        def moves(medium: _Shared) -> None:
+            nonlocal asked, compacts
             asked += 1
+            if compacts and medium.full and writer_of(store).segments()[-1].name in medium.read:  # noqa: B023
+                compacts = False
+                compact_inline(store)  # noqa: B023
             if asked == moment:  # noqa: B023 - called before the loop goes on
                 _goes(store, clock)  # noqa: B023
 
