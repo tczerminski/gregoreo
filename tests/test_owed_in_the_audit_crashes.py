@@ -6,7 +6,7 @@ start that follows writes what is missing, before anything is acknowledged. So o
 is open, what it owes and what the audit says is owed are the same names.
 
 Three writes are swept, each a step that changes what is owed: a batch that fires and
-resolves, a start's config that removes a check and announces another, and a report of
+resolves, a start's config that removes a check and defines another, and a report of
 deliveries. First every write on a `MemoryMedium`, then every system call on a disk with a
 page cache, where the sweep also says which file each failure was in.
 """
@@ -75,8 +75,8 @@ class Step:
 STEPS = {
     # a and b fired, c too; a resolves, and b and c, which are up already, stay so.
     "a batch": Step(_batch, cpu, 4),
-    # The closing of `cpu`, and the three alerts of `also`.
-    "a config": Step(_config, also, 4),
+    # The closing of `cpu`: `also` says nothing before its first sample.
+    "a config": Step(_config, also, 1),
     "a report": Step(_report, cpu, 1),
 }
 

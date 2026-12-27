@@ -3,10 +3,9 @@
 `ingest` keeps what it owes in `Owed`, from the facts of the WAL. `query` and `deliver` fold
 the same `Owed` from the audit. tests/test_owed_in_the_audit_machine.py holds the two equal
 over random histories, and tests/test_owed_in_the_audit_crashes.py after every crash. Here
-are the three exceptions, and a delivery cut in two. Two are of a check: one given to a
-running store, and one that replays otherwise without raising. The third is of the starts: a
-definition that one start leaves and the next audits without its check, as the config has
-another by then. It is an expected failure, with the reason in it.
+are three cases that could part them: a check that replays otherwise, a definition that one
+start leaves and the next audits with another config, and a delivery cut in two. None does: a
+definition announces nothing, so every alert owed is a decision that the log or a drop has.
 """
 
 from contextlib import suppress
@@ -16,68 +15,39 @@ import pytest
 from gregoreo.facts.domain import CheckDefined, Labels, Receipt
 from gregoreo.facts.domain.audit import CheckDefinedEntry, DeliveredEntry
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from tests.owed_tools import decided_in_audit, entries_of, handed_on, in_audit, in_store, view_of
 from tests.stores import copied, holds, memory_events
 from tests.test_decision_mismatch import Numb77, double, hot
-from tests.test_reported_deliveries import ALICE, host, opened, owing, sent
+from tests.test_reported_deliveries import host, opened, owing, sent
 
 
-def test_a_subscribed_check_s_decision_is_owed_live_and_is_not_in_the_audit() -> None:
-    # A check given while the store runs is in no config, and the audit has only what a
-    # config's checks decide. `ingest` sends its alerts all the same.
+def test_a_check_that_replays_otherwise_owes_the_same_to_both() -> None:
+    # What it decided is in the log, with its sample, so a replay that decides otherwise is
+    # found. The check is out from that sample on, for the store and by the fact in the audit,
+    # so neither owes what it decided there.
     medium = MemoryMedium()
-    probe = Check("probe", {"__name__": "cpu"}, 0.5, independent_by=["host"])
-    with opened(medium) as store:
-        store.subscribe(probe)
-        [a] = owing(store, "a")
-        told = NotificationName("probe", probe.version, Labels.of({"host": "a"}), a.lsn)
-        assert in_store(store) == [a, told]
-        assert in_audit(copied(medium)) == decided_in_audit(copied(medium)) == [a]
-        # Its delivery is in the audit, as every delivery is, and names what is not owed there.
-        assert store.report_delivered([sent(told, ALICE)]) == []
-        assert in_store(store) == in_audit(copied(medium)) == [a]
-        assert view_of(copied(medium)).owed() == 1
-        assert handed_on(copied(medium)) == [a]
-
-
-@pytest.mark.parametrize("numb_first", [False, True], ids=["loses-it", "finds-it"])
-def test_a_check_that_replays_otherwise_without_raising_owes_two_things(
-    *, numb_first: bool
-) -> None:
-    # A definition announces an alert that the samples before it raised. That decision is in the
-    # audit but not in the WAL, where a replay decides it anew, so nothing there can say
-    # that the check now decides otherwise. The contract forbids it; no quarantine sees it.
-    first, then = (hot(), double(Numb77))[:: -1 if numb_first else 1]
-    medium = MemoryMedium()
-    with opened(medium, []) as store:
-        store.append(host("a"), 1, 77.0)
-    with opened(medium := medium.crash(), [first]) as store:
-        [*_, at] = [r.lsn for r in memory_events(copied(medium)) if holds(r, CheckDefined)]
+    with opened(medium, [hot()]) as store:
+        at = store.append(host("a"), 1, 77.0)
+        assert at is not None
         fired = [NotificationName("hot", hot().version, Labels.of({"host": "a"}), at)]
-        assert in_store(store) == in_audit(copied(medium)) == ([] if numb_first else fired)
+        assert in_store(store) == in_audit(copied(medium)) == fired
     for _ in range(2):  # a start changes nothing of it, however many there are
-        with opened(medium := medium.crash(), [then]) as store:
-            assert store.quarantined == ()
-            assert in_store(store) == (fired if numb_first else [])
-            assert in_audit(copied(medium)) == ([] if numb_first else fired)
+        with opened(medium := medium.crash(), [double(Numb77)]) as store:
+            assert [q.lsn for q in store.quarantined] == [at]
+            assert in_store(store) == in_audit(copied(medium)) == []
 
 
-@pytest.mark.xfail(
-    raises=AssertionError,
-    strict=True,
-    reason="a start audits a definition that a cut left with what the checks of its own config "
-    "decide, and without the defined check that is no announcement; it goes when a start builds "
-    "its checks from the log and not from the config",
-)
 @pytest.mark.parametrize("meanwhile", [0.7, None], ids=["redefined", "removed"])
-def test_a_definition_audited_by_a_start_with_another_config_owes_its_alert_to_both(
+def test_a_definition_audited_by_a_start_with_another_config_announces_to_neither(
     meanwhile: float | None,
 ) -> None:
     # No check raises. The first start is cut before it audits the definition of `b`, and the
     # second, whose config has another `b` or none, once it did and before its own fact. The
-    # third has the first one's again: it announces at that LSN, which the audit has passed.
+    # third has the first one's again. What a definition decides comes from it, never from the
+    # config of the start that audits it: nothing here, as nothing was in force before it.
     def _checks(threshold: float | None) -> list[Check]:
         if threshold is None:
             return []
@@ -91,8 +61,7 @@ def test_a_definition_audited_by_a_start_with_another_config_owes_its_alert_to_b
         )
 
     def _cut(medium: MemoryMedium, threshold: float | None, at: tuple[int, int]) -> MemoryMedium:
-        """After a start cut at its first write that leaves so many. A LookupError, which is no
-        expected failure, where there is none."""
+        """After a start cut at its first write that leaves so many."""
         for write in range(1, 20):
             cut = copied(medium)
             cut.fail_after(write)
@@ -108,8 +77,20 @@ def test_a_definition_audited_by_a_start_with_another_config_owes_its_alert_to_b
     medium = _cut(medium.crash(), 0.5, (1, 0))
     medium = _cut(medium, meanwhile, (1, 1))
     opened(medium, _checks(0.5)).close()
+    [check] = _checks(0.5)
     with opened(medium := medium.crash(), _checks(0.5)) as store:  # and so at every start
-        assert in_store(store) == in_audit(copied(medium))
+        assert in_store(store) == in_audit(copied(medium)) == []
+        [entry] = entries_of(copied(medium))
+        assert isinstance(entry, CheckDefinedEntry)
+        assert entry.defined.identity == check.identity
+        # The next sample opens the alert, in the log with it and in the audit.
+        at = store.append(host("a"), 2, 1.0)
+        assert at is not None
+        told = NotificationName("b", check.version, Labels.of({"host": "a"}), at)
+        assert in_store(store) == in_audit(copied(medium)) == [told]
+        assert decided_in_audit(copied(medium)) == [told]
+        of_it = [e.event for e in memory_events(copied(medium)) if e.cause == at]
+        assert [type(event) for event in of_it] == [SeriesPhaseChanged, AlertChanged]
 
 
 def test_a_delivery_cut_by_a_crash_between_its_two_records_leaves_it_owed() -> None:

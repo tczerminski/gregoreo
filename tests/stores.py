@@ -4,9 +4,11 @@ Every test that runs on files runs on the one write path, `LogWriter` over a
 `DiskMedium` in the test's directory (ADR 0039).
 """
 
+import copy
 import os
 import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, TypeIs, override
 
@@ -26,7 +28,9 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import DecidingProjection
+from gregoreo.facts.domain.checks.definition import check_of
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -40,7 +44,7 @@ from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, segment_name
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.ports import Log, Segment
+from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.application.store import Quarantine
 from gregoreo.ingest.infrastructure.compaction import Compaction
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
@@ -93,6 +97,115 @@ def medium_of(store: TimeSeriesStore) -> Medium:
     return _MEDIA[store]
 
 
+@dataclass(frozen=True)
+class Given:
+    """What a test gives an opener, as a store takes it. A store has no check of anybody's
+    making: it is told the definitions, and builds a check for each life of one, through
+    `check_of`. A test may still hand its checks over as objects."""
+
+    projections: tuple[Projection, ...]
+    definitions: dict[str, bytes]
+    check_of: Callable[[bytes], Check]
+
+    @classmethod
+    def of(
+        cls, given: Iterable[Projection], check_of: Callable[[bytes], Check] = check_of
+    ) -> Given:
+        """`given` is checks and plain projections, in any order. A check handed over is
+        the one its first life is, so the test sees what the store feeds it. A life after
+        that has a copy, taken before the first began. What was not handed over is built by
+        `check_of`: a double that has several lives, or that a definition in the log needs
+        and this start's config lacks, is made there."""
+        checks = [one for one in given if isinstance(one, Check)]
+        names = [check.name for check in checks]
+        assert len(set(names)) == len(names), f"two checks of one name: {names}"
+        definitions = {check.name: canonical(check) for check in checks}
+        first = {canonical(check): check for check in checks}
+        # Of a plain check none: `check_of` makes its equal, and a test may hand over many.
+        doubles = {
+            canonical(check): copy.deepcopy(check) for check in checks if type(check) is not Check
+        }
+
+        def build(definition: bytes) -> Check:
+            if (check := first.pop(definition, None)) is not None:
+                return check
+            if (double := doubles.get(definition)) is not None:
+                return copy.deepcopy(double)
+            return check_of(definition)
+
+        plain = tuple(one for one in given if not isinstance(one, Check))
+        return cls(plain, definitions, build)
+
+
+def open_memory_store(
+    medium: MemoryMedium,
+    projections: Iterable[Projection] = (),
+    clock: Callable[[], int] | None = None,
+    *,
+    segment_size: int = 64 << 20,
+    retention: Retention | None = None,
+    scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
+) -> TimeSeriesStore:
+    """`ingest.open_memory_store`, with checks handed over as objects (`Given`)."""
+    given = Given.of(list(projections), check_of)
+    return ingest.open_memory_store(
+        medium,
+        given.projections,
+        clock,
+        segment_size=segment_size,
+        retention=retention,
+        scrapers=scrapers,
+        definitions=given.definitions,
+        check_of=given.check_of,
+    )
+
+
+def store_over[Encoded](
+    log: EventLog[Encoded] | ReadableLog,
+    projections: Iterable[Projection] = (),
+    clock: Callable[[], int] | None = None,
+    *,
+    retention: Retention | None = None,
+    scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
+) -> TimeSeriesStore:
+    """A `TimeSeriesStore` over a log the test made, with checks handed over as objects
+    (`Given`): what the constructor raises comes as it is, and the log stays open."""
+    given = Given.of(list(projections), check_of)
+    build = TimeSeriesStore if clock is None else partial(TimeSeriesStore, clock=clock)
+    return build(
+        log,
+        given.projections,
+        retention=retention,
+        scrapers=scrapers,
+        definitions=given.definitions,
+        check_of=given.check_of,
+    )
+
+
+def open_store_over(
+    log: LogWriter,
+    projections: Iterable[Projection],
+    clock: Callable[[], int] | None,
+    *,
+    retention: Retention | None = None,
+    scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
+) -> TimeSeriesStore:
+    """`ingest.open_store_over`, with checks handed over as objects (`Given`)."""
+    given = Given.of(list(projections), check_of)
+    return ingest.open_store_over(
+        log,
+        given.projections,
+        clock,
+        retention=retention,
+        scrapers=scrapers,
+        definitions=given.definitions,
+        check_of=given.check_of,
+    )
+
+
 def open_test_store(
     medium: Medium,
     projections: Iterable[Projection] = (),
@@ -102,6 +215,7 @@ def open_test_store(
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
 ) -> TimeSeriesStore:
     """`open_memory_store`'s store, on any medium, with its log kept: `log_of`.
 
@@ -112,7 +226,9 @@ def open_test_store(
     """
     log = LogWriter(medium, segment_size)
     store = delivering(
-        ingest.open_store_over(log, projections, clock, retention=retention, scrapers=scrapers),
+        open_store_over(
+            log, projections, clock, retention=retention, scrapers=scrapers, check_of=check_of
+        ),
         receiver,
         clock,
     )
@@ -149,6 +265,7 @@ def open_disk_store(
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
 ) -> TimeSeriesStore:
     """A store on `directory` (made if missing), its settings given one by one.
 
@@ -173,6 +290,7 @@ def open_disk_store(
             segment_size=segment_size,
             retention=retention,
             scrapers=scrapers,
+            check_of=check_of,
         )
     except BaseException:
         medium.close()
@@ -336,8 +454,8 @@ def fd_path(fd: int) -> str:
 # the same SegmentCompacted facts at the same LSNs, but its log keeps every
 # segment as WAL. Why the facts too, and not a reference that simply never
 # compacts: a fact takes space in the active segment, so a log without them
-# rolls at other samples, its hot tail starts elsewhere, and its checks warm up
-# from other samples (docs/gotchas.md, "Where the hot tail starts depends on
+# rolls at other samples, its hot tail starts elsewhere, and a restart
+# replays other samples (docs/gotchas.md, "Where the hot tail starts depends on
 # where segments rolled"). With the facts, both logs hold the same records at
 # the same LSNs, and only the form of the older segments differs: exactly what
 # compaction is claimed not to change.
@@ -396,11 +514,10 @@ class FullReplay:
     into every check too. A LogWriter reading every retained segment
     (its reader's `full_read`) inside, behind the store's port (EventLog).
 
-    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
-    store that replays everything would still hold back from its checks every
-    sample before the newest closed segment, and no longer be the reference a
-    restart from a snapshot is held to: the snapshot's check states carry the
-    whole log's memory. So this log says its hot tail is the whole log. Options
+    Since a restart takes from the log only the hot tail (docs/adr/0040, "The hot
+    tail"), a store that replays everything would still take a check's older samples
+    from its section of a snapshot, and no longer be the reference a restart from a
+    snapshot is held to: that section is what the reference has to check. So this log says its hot tail is the whole log. Options
     were that, or each equivalence test comparing only checks whose memory fits
     in the hot tail (weaker: a snapshot section that dropped old memory would
     pass). The rule itself is tested against the real log
@@ -610,7 +727,7 @@ def open_keeping_store(
     log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
     try:
         store = delivering(
-            TimeSeriesStore(
+            store_over(
                 log,
                 config.checks,
                 clock,
@@ -665,7 +782,7 @@ def open_full_read_store(
         new_reader=locked_reader(full_read=True),
     )
     store = delivering(
-        ingest.open_store_over(
+        open_store_over(
             log, config.checks, clock, retention=config.retention, scrapers=config.scrapers
         ),
         receiver,

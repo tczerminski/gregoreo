@@ -147,7 +147,7 @@ def verify_refuses(m: MemoryMedium, match: str) -> None:
     """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
-        verify_log(m, None)
+        verify_log(m)
     assert medium_tools.files(m) == before
 
 
