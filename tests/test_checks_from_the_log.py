@@ -38,7 +38,7 @@ from gregoreo.facts.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.checks import Alert, Check, canonical
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.domain.checks.series_state import SeriesState
@@ -814,5 +814,12 @@ def test_a_check_says_what_it_matches() -> None:
     assert check.matcher == {"__name__": "up", "job": "api"}
     given["job"] = "web"
     assert check.matcher["job"] == "api"
-    with pytest.raises(TypeError):
-        check.matcher["job"] = "web"  # type: ignore[index]  # read-only: refused at run time too
+    # What it returned is no way in: another matcher is another check.
+    identity, definition = check.identity, canonical(check)
+    said = check.matcher
+    assert isinstance(said, dict)
+    said["job"] = "web"
+    assert check.matcher == {"__name__": "up", "job": "api"}
+    assert (check.identity, canonical(check)) == (identity, definition)
+    assert check.observes(Labels.of({"__name__": "up", "job": "api"}))
+    assert not check.observes(Labels.of({"__name__": "up", "job": "web"}))

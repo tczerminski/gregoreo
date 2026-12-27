@@ -868,11 +868,11 @@ def test_the_exemptions_are_counted() -> None:
     # the package overrides another's, so "an override" counts none.
     why, _, _ = classify(package(), package("tests"))
     assert why == {
-        "decorated": 5,
+        "decorated": 4,
         "overridden by a test class": 3,
         "loose": 3,
         "module or class level": 15,
-        "two callers": 128,
+        "two callers": 129,
     }, dict(why)
 
 
@@ -1182,8 +1182,8 @@ _WRITE_PATH = {
     ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine.window"): (0, 0),
     # `_held`, built before the wait's first return.
     ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine._wait"): (1, 1),
-    # `_decides`, `_scratchpad` and the decisions' sort key.
-    ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
+    # `_scratchpad` and the decisions' sort key.
+    ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (2, 2),
     ("gregoreo/facts/domain/scraping.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),

@@ -106,7 +106,6 @@ IGNORES = [
     'tests/test_evidence.py: cause_of_closing("config")  # type: ignore[arg-type]  # not a ClosedBy: refused',
     'tests/test_identity.py: _decided("a", "1", "x", frm, to, 1)  # type: ignore[arg-type]',
     # A write to a frozen or read-only value: refused at run time too.
-    'tests/test_checks_from_the_log.py: check.matcher["job"] = "web"  # type: ignore[index]  # read-only: refused at run time too',
     "tests/test_decisions.py: change.to_phase = P.FIRING  # type: ignore[misc]",
     "tests/test_decisions.py: alert.to_state = OK  # type: ignore[misc]",
     'tests/test_event_log.py: error.message = "other"  # type: ignore[misc]  # frozen: refused at run time too',
@@ -428,8 +427,7 @@ GETATTRS = [
     'gregoreo/ingest/application/deciding.py: getattr(q.projection, "identity", None) == identity',
     'gregoreo/ingest/application/deciding.py: observes = getattr(projection, "observes", None)',
     'gregoreo/ingest/application/deciding.py: return getattr(projection, "observes", None) is not None',
-    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
-    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
+    'gregoreo/ingest/application/store.py: name = out if isinstance(out, str) else getattr(out, "name", type(out).__name__)',
 ]
 
 
