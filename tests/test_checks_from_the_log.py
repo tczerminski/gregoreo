@@ -722,6 +722,26 @@ def test_what_a_check_decided_last_is_audited_by_the_start_that_replays_its_end(
         assert shard.store.owed == owed
 
 
+@pytest.mark.parametrize("segment_size", [1 << 20, 1], ids=["one segment", "from a snapshot"])
+def test_checks_that_went_out_at_one_sample_are_all_out_after_a_start(
+    tmp_path: Path, segment_size: int
+) -> None:
+    """Each has a fact of its own, and both name one LSN. They are well now, and still neither
+    gets that sample again."""
+    with Shard(tmp_path, segment_size=segment_size) as shard:
+        shard.start({"hot": HOT_60, "new": NEW}, Lives(hot=[Raises], new=[Raises]))
+        failed = shard.sample(1_000, 62.0)
+        for at in (2_000, 3_000):  # may roll: then a start does not read the sample
+            shard.sample(at, 1.0, OTHER)
+        rolled = segment_size == 1
+        assert (failed < log_of(shard.store).hot_tail_start()) == rolled
+        well = Lives()
+        shard.start(check_of=well)
+        out = [(one.identity, one.lsn) for one in shard.store.quarantined]
+        assert out == [(HOT_60_IDENTITY, failed), (NEW_IDENTITY, failed)]
+        assert [life.samples for life in well.made] == [[], []]
+
+
 class RaisesAbove90(Fed):
     @override
     def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
