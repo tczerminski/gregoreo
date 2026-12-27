@@ -12,7 +12,8 @@
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the newest end,
   and what a definition replaced, version 10;
   amended 2026-12-27 by [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
-  no definition as the cause of a notification, version 11
+  no definition as the cause of a notification, version 11; amended 2026-12-28: an alert is open only
+  under a definition in force, and no LSN of a closing is kept
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -157,6 +158,11 @@ finds belong together.
   depend on history (a store restarted from a snapshot held decisions of a
   check removed at that restart that a replay never makes), so two stores
   that behave the same snapshotted different bytes.
+  Amended 2026-12-28 (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
+  `close` kept the LSN of each identity's closing, to know a decision that came late. That was for good
+  too, in memory and in every snapshot. The LSN of the definition in force says the same, and the
+  snapshot has it: what is decided or delivered counts if its identity is in force and its LSN is
+  not below that definition's. So nothing stays of a check that ended.
 - **Delivering a removed check's owed decisions before its closing** (ADR
   0026 as first written). Rejected: the snapshot holds them for checks
   configured when it was taken, a replay rebuilds them for checks

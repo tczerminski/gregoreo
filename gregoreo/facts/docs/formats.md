@@ -279,6 +279,39 @@ followed it. Its section of what is owed is a `u32` count and as many notificati
 the order they are sent in: by LSN, at one LSN closings first, then by identity and group. Each
 is there once, and each was decided at an LSN of 0 or more, before the snapshot's. Any other section is refused.
 
+## The alerts, in a snapshot
+
+The state each alert was last decided to be in, right after the series' newest times and before what
+is owed (ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md),
+[0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+A `u32` count, then for each alert, ascending by identity and then by group:
+
+| Field | Type | Meaning |
+|---|---|---|
+| IDENTITY | `str` | the check, `name@version` |
+| GROUP | labels | a `u32` count, then a name and a value for each, both `str` |
+| LSN | `i64` | of what was decided last |
+| STATE | `u8` | 0 OK, 2 FIRING |
+
+An alert that is OK is there too, so that a `Delivered` of an older decision, read after the snapshot,
+does not open it again. Every alert is of a definition in force (the last section), and its LSN is not
+below that definition's, and below the snapshot's. Any other is refused by the writer, and by the
+reader whatever the CRC says. Nothing is there of a check that ended. Up to version 10 a second list followed, with the identity
+and the LSN of each check that ever did.
+
+One alert of the check `up` above, for the group `host="a"`, that fired at LSN 600, is 47 bytes with
+the count:
+
+```text
+01 00 00 00                               COUNT 1
+13 00 75 70 40 65 31 62 ... 63 61         IDENTITY up@e1b2d5cd41b197ca
+01 00 00 00                               GROUP, one label
+04 00 68 6f 73 74                         host
+01 00 61                                  a
+58 02 00 00 00 00 00 00                   LSN 600
+02                                        STATE FIRING
+```
+
 ## The definitions in force, in a snapshot
 
 The last section, since version 10 (ADR [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md),

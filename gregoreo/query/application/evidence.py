@@ -23,12 +23,12 @@ once; the definition of that very version is in the audit. The head of the
 answer and its first fact:
 
     {
-      "lsn": 796,
+      "lsn": 792,
       "check": "hot",
       "version": "fd981b52d3db3b2d",
       "identity": "hot@fd981b52d3db3b2d",
       "definition": {
-        "lsn": 202,
+        "lsn": 198,
         "definition": {
           "type": "threshold",
           ...
@@ -40,7 +40,7 @@ answer and its first fact:
       "facts": [
         {
           "kind": "transition",
-          "lsn": 428,
+          "lsn": 424,
           "at": 1765000000000,
           "clock": "data",
           "role": "cause",

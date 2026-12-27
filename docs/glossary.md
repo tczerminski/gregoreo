@@ -1588,6 +1588,14 @@ ok again when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md), [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md)
 
+**Open alerts (`OpenAlerts`).** What `ingest` holds of each alert: the state
+it was last decided to be in, and that decision's LSN. An alert is open while that state is
+not `ok`, and only under a definition in force: what was decided or delivered below that
+definition's LSN, or of an identity not in force, does not count, and nothing is held of a
+check that ended. A snapshot has it whole (`OpenAlertsState`), the alerts that are `ok` included. It says
+how many alerts a quarantined check holds open.
+→ [`open_alerts.py`](../gregoreo/facts/domain/open_alerts.py), [ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
+
 **Open log (`OpenLog`).** A log's files held open: the catalog, the audit
 and the *retained segments*, found on the medium by `OpenLog.open` (which
 raises `LogNotCreated` for a log not there yet), or those a start has just

@@ -46,7 +46,7 @@ An alert's `definition` is the one it opened under, or null where the audit hold
 
 ```json
 {
-  "lsn": 202,
+  "lsn": 198,
   "definition": {
     "type": "threshold",
     "semantics": 1,

@@ -18,7 +18,8 @@ docker compose --profile dev run --rm dev uv run python -m bench checks-cost   #
 ```
 
 The bundles were measured later that day, when a running store began to take them. The bytes and
-counts of the other rows came out the same again.
+counts of the other rows came out the same again. On 2026-12-28 each snapshot became 4 bytes shorter, as
+it no longer counts the checks that ended. The bytes are of that day, the seconds as before.
 
 What the text says of shards that are in no row was measured on the same code by scripts of their
 own, which are not kept.
@@ -29,9 +30,9 @@ One series, which every check matches, with one sample under every threshold.
 
 | Row | Definitions section | Whole snapshot | Payloads | Writes | Seconds of the roll | Predicted definitions |
 |---|---:|---:|---:|---:|---:|---|
-| S 100,000 × 250 bytes | 27,300,012 | 34,100,197 | 521 | 523 | 0.30 | 27.3 MB, 417 payloads |
-| S 2,048 × 16,384 bytes | 33,601,548 | 33,740,997 | 515 | 517 | 0.05 | at most 35.9 MB |
-| S 100,000 × 335 bytes | 35,800,012 | 42,600,197 | 651 | 653 | 0.34 | at most 35.9 MB |
+| S 100,000 × 250 bytes | 27,300,012 | 34,100,193 | 521 | 523 | 0.30 | 27.3 MB, 417 payloads |
+| S 2,048 × 16,384 bytes | 33,601,548 | 33,740,993 | 515 | 517 | 0.05 | at most 35.9 MB |
+| S 100,000 × 335 bytes | 35,800,012 | 42,600,193 | 651 | 653 | 0.34 | at most 35.9 MB |
 
 The definitions are as predicted. What the 417 payloads left out is the checks' states: 68
 bytes a check, 6.8 MB for 100,000. The writes are the payloads, the segment's header and the
@@ -48,6 +49,10 @@ Two things in a snapshot grow with what the checks do, and no limit on definitio
   row, which are 184 bytes longer. It does not grow with the series a check follows
   (one, two and five were tried), as each check has one alert here (no `independent_by`).
 
+A check that ended adds nothing, however many did (ADR
+[0089](../adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). Before
+2026-12-28 each identity that ever ended stayed in every later snapshot, with some 30 bytes.
+
 So the third row, which is 40.6 MiB, is not the greatest snapshot of 32 MiB of definitions.
 Worked out from these sizes, 100,000 such checks pass 64 MiB:
 
@@ -63,14 +68,14 @@ The same three shards, opened again with the same checks.
 
 | Row | Bytes read | Reads | Records | Writes | Seconds | Predicted |
 |---|---:|---:|---:|---:|---:|---|
-| R 100,000 × 250 bytes | 153,150,893 | 4,720 | 2,360 | 0 | 31.3 | the snapshot once |
-| R 2,048 × 16,384 bytes | 168,447,009 | 5,856 | 2,928 | 0 | 13.0 | the snapshot once |
-| R 100,000 × 335 bytes | 195,665,175 | 6,016 | 3,008 | 0 | 34.8 | the snapshot once |
+| R 100,000 × 250 bytes | 153,150,869 | 4,720 | 2,360 | 0 | 31.3 | the snapshot once |
+| R 2,048 × 16,384 bytes | 168,446,985 | 5,856 | 2,928 | 0 | 13.0 | the snapshot once |
+| R 100,000 × 335 bytes | 195,665,151 | 6,016 | 3,008 | 0 | 34.8 | the snapshot once |
 
 The prediction was wrong. A start reads each segment of the hot tail twice, once to check every
 record and once to replay it, and the head of each, up to the end of its snapshot, once more.
-In the first row the closed segment has 25,411,644 bytes, 173 of them its head, and the active
-one, which is a head alone, 34,109,144: twice the first, 173, and three times the second.
+In the first row the closed segment has 25,411,640 bytes, 169 of them its head, and the active
+one, which is a head alone, 34,109,140: twice the first, 169, and three times the second.
 
 These are the log's segments only. A start also reads two other files, which are not in the
 rows: `audit.log`, whole, and the series catalog. The audit has an entry for each definition:

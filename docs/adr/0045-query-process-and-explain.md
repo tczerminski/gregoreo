@@ -332,12 +332,12 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
 
 ```json
 {
-  "lsn": 872,
+  "lsn": 868,
   "check": "hot",
   "version": "fd981b52d3db3b2d",
   "identity": "hot@fd981b52d3db3b2d",
   "definition": {
-    "lsn": 202,
+    "lsn": 198,
     "definition": {
       "type": "threshold",
       "semantics": 1,
@@ -361,7 +361,7 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 428,
+    "lsn": 424,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -378,7 +378,7 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
     ]
   },
   "closed": {
-    "lsn": 686,
+    "lsn": 682,
     "at": 1765000060000,
     "clock": "wall",
     "cause": "defined check",
@@ -391,7 +391,7 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
   "facts": [
     {
       "kind": "transition",
-      "lsn": 428,
+      "lsn": 424,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
@@ -417,7 +417,7 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
     },
     {
       "kind": "check_defined",
-      "lsn": 686,
+      "lsn": 682,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
@@ -444,7 +444,7 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
   ],
   "deliveries": [
     {
-      "lsn": 550,
+      "lsn": 546,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
@@ -452,16 +452,16 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 428,
+      "decision_lsn": 424,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-428"
+      "reference": "ref-424"
     },
     {
-      "lsn": 872,
+      "lsn": 868,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
@@ -469,13 +469,13 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 686,
+      "decision_lsn": 682,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-686"
+      "reference": "ref-682"
     }
   ],
   "pending": "recorded from the next release"

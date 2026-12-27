@@ -260,11 +260,12 @@ def decode_stored(lsn: int, stored: bytes) -> Recorded[CheckDefined]:
 
 
 def check_definitions(snapshot: Snapshot) -> None:
-    """ValueError unless the snapshot's definitions and its newest end are what it can hold:
-    each definition under its check's name, from a fact of its own before the snapshot; one of
-    every check that has a section, in the version that has it; and the newest end before the
-    snapshot too. The LSNs of the definitions, the newest end and the LSNs cited as replaced all
-    differ: what was replaced is in force no more, and one fact ended it, no removal.
+    """ValueError unless the snapshot's definitions, its newest end and its alerts are what it
+    can hold: each definition under its check's name, from a fact of its own before the snapshot;
+    one of every check that has a section, in the version that has it; and the newest end before
+    the snapshot too. The LSNs of the definitions, the newest end and the LSNs cited as replaced
+    all differ: what was replaced is in force no more, and one fact ended it, no removal. Each
+    alert is of a definition in force, decided at its LSN or later, and before the snapshot.
 
     The rule of the sections is all that holds the oldest snapshot retained, which nothing in
     the log contradicts. A deciding projection that is no `Check` has no section, and needs no
@@ -290,6 +291,14 @@ def check_definitions(snapshot: Snapshot) -> None:
                     "in force, was removed or was replaced by another"
                 )
             taken.add(cited)
-    in_force = {defined.event.identity for defined in snapshot.definitions.values()}
-    if undefined := snapshot.checks.keys() - in_force:
+    since = {defined.event.identity: defined.lsn for defined in snapshot.definitions.values()}
+    if undefined := snapshot.checks.keys() - since.keys():
         raise ValueError(f"no definition of {min(undefined)}, a check with a section")
+    for identity, _, lsn, _ in snapshot.open_alerts.decided:
+        if identity not in since:
+            raise ValueError(f"an alert of {identity}, which is not in force")
+        if not since[identity] <= lsn < snapshot.lsn:
+            raise ValueError(
+                f"an alert of {identity} decided at LSN {lsn}, not from its definition's "
+                f"{since[identity]} up to its snapshot's {snapshot.lsn}"
+            )

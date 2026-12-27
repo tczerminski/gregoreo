@@ -451,6 +451,22 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `_resume` in `gregoreo/ingest/application/store.py`,
   `tests/test_a_snapshot_that_forgot_a_check.py`.
 
+### A `Delivered` in the log can change nothing
+
+- **You might expect:** a `Delivered` that says FIRING to leave that alert open in the next start.
+- **What happens:** it counts only if its check is in force and the decision it names is not below
+  the LSN of that check's definition. One of a life that is over opens nothing and closes nothing, also
+  when the same bytes are in force again under the same identity.
+- **Why:** an alert is open only under a definition in force, and that definition's LSN is all that
+  tells one life from the next. Nothing is kept of a check that ended.
+- **When:** in no log that `ingest` wrote: a report that comes after the closing is refused, as what it
+  names is owed no more. A start reads such a log all the same and takes it for no damage.
+- **Watch out (tests):** a snapshot written by hand is refused if it has an alert of a check that is
+  not in force, or one from before its definition.
+- **Where:** `OpenAlerts` in `gregoreo/facts/domain/open_alerts.py`, `check_definitions` in
+  `gregoreo/facts/infrastructure/bundle_codec.py`, `tests/test_open_alerts.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md).
+
 ## Replay
 
 ### Renaming `DecisionMismatch` would change how an old log replays

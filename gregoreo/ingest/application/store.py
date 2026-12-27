@@ -322,8 +322,8 @@ class TimeSeriesStore:
 
         # docs/adr/0026, 0028. What is open per identity and alert: how many alerts a
         # quarantine froze (status_view). Fed by the decisions, live and replayed,
-        # by every Delivered, and by every closing.
-        self._open = OpenAlerts()
+        # and by every Delivered; what counts of either is asked of the definitions in force.
+        self._open = OpenAlerts(self._definitions.in_force)
         # What is still to go out (docs/adr/0082). Empty until the replay is over.
         self._owed = Owed[Notification]()
 
@@ -1057,8 +1057,7 @@ class TimeSeriesStore:
         # segments alive (docs/adr/0027). The cost: some 109 bytes a notification
         # owed, in every snapshot (gregoreo/ingest/docs/gotchas.md). OpenAlerts goes
         # in as it is: OK markers included, since a marker is what keeps an older
-        # Delivered replayed after the snapshot from reopening an alert;
-        # entries a closing covers it no longer holds (see OpenAlerts).
+        # Delivered replayed after the snapshot from reopening an alert.
         return Snapshot(
             lsn,
             # The running ones. What waits is not there live, and a quarantined check's state
@@ -1760,10 +1759,8 @@ class TimeSeriesStore:
                 self._routes[series_id] = tuple(route)
             case Delivered(deliveries):
                 for d in deliveries:
-                    # A leading part delivers nothing (Delivery.last). A
-                    # check's closing names no group; the closing itself is
-                    # recorded where the fact that ended the check is applied (_change).
-                    if d.last and d.name.group is not None:
+                    # A leading part delivers nothing (Delivery.last).
+                    if d.last:
                         self._open.delivered(d)
                 # To every projection that isn't an Observer. An Observer
                 # declares which series it wants, and a delivery is about
@@ -1855,7 +1852,7 @@ class TimeSeriesStore:
         # just before a crash may have none.
         if ended is not None:
             changes.append(CheckClosing(ended.event.check, ended.event.version, entry.lsn))
-            self._open.close(ended.event.identity, entry.lsn)
+            self._open.close(ended.event.identity)
         return changes
 
     def _begin(self, definition: Recorded[CheckDefined]) -> None:

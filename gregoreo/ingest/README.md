@@ -139,7 +139,8 @@ first write, so a config with too many checks is refused with the log as it was.
 asked of a config. Then it writes
 the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
-the version it ends is closed (`CheckClosing`), and the one it begins judges the samples after it
+the version it ends is closed (`CheckClosing`), with nothing held of its alerts any more, and the
+one it begins judges the samples after it
 (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
 The checks themselves are built from the definitions in the log (`Lives`), never from the config. A start with the checks that are in force writes nothing.
 

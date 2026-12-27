@@ -5,7 +5,9 @@
   hand it one yet. That definitions come through the port alone is planned.
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
-  announces nothing), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition),
+  announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in
+  the snapshot), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition, and one is
+  open only under a definition in force),
   [0031](0031-audit-log.md) (audit format 7),
   [0040](0040-compacted-segments.md) ("The hot tail": checks do not warm up),
   [0042](0042-local-recovery.md) (a start's checks come from the log, and `verify` takes no config),
@@ -102,11 +104,31 @@ What was before is told by the order of the log, at the cost of one segment read
 series shown. The option was the wall time of the definition against the samples' own: a sender's
 clock may be hours off.
 
+### An alert is open only under a definition in force
+
+`OpenAlerts` in `ingest` holds the state each alert was last decided to be in. It counts what is
+decided or delivered only if a definition of that identity is in force and the LSN is not below that
+definition's. When a definition ends, all that was held of it goes.
+
+Before, it kept the LSN of the closing of every identity that ever ended, in memory and in each
+snapshot, to know a decision that came late. While checks changed at a start alone that was little.
+Through the port a client ends an identity with every change of a threshold: 60 rounds of
+redefining 200 checks left 11,800 of them, some 30 bytes each.
+
+| Option | For | Against |
+|---|---|---|
+| the LSN of each closing, as it was | needs nothing else | grows for good; two shards that behave the same have different snapshots |
+| the same, forgotten after a time or a number | bounded | a number to choose, and past it a late delivery opens an alert that nothing closes |
+| the LSN of the definition in force (chosen) | already held, and in the snapshot; the state is as large as the checks in force need | a lookup for each decision and delivery |
+
+A snapshot with an alert of an identity not in force, from before its definition, or from the
+snapshot's own LSN on, is refused by the writer and by the reader.
+
 ### The formats lose the cause
 
 Audit format 7 and snapshot version 11 have no `check_defined` as a cause of an alert. It had the code 1. That
 code is refused as any unknown one and is never given to another cause, so no reader can take an old
-announcement for something else. The option was to keep a cause that nothing makes: every reader
+announcement for something else. Version 11 also has no closings beside the alerts. The option was to keep a cause that nothing makes: every reader
 would have to say what it means, and no test with a real log could reach it. A log of an older format
 is refused by its number (ADR 0042).
 
