@@ -98,6 +98,7 @@ def _quarantine_of(identity: str, snapshot: Snapshot) -> Snapshot:
 
 
 @pytest.mark.parametrize("wanted", [None, BOTH, {}], ids=["no config", "the same", "none"])
+@pytest.mark.parametrize("rolled", [False, True], ids=["fact replayed", "fact before the hot tail"])
 @pytest.mark.parametrize(
     ("damage", "forgotten"),
     [
@@ -109,12 +110,24 @@ def _quarantine_of(identity: str, snapshot: Snapshot) -> Snapshot:
     ids=["no section", "no quarantine", "the quarantine of another version"],
 )
 def test_a_snapshot_that_forgot_a_check_in_force_is_refused(
-    tmp_path: Path, damage: Damage, forgotten: str, wanted: Mapping[str, bytes] | None
+    tmp_path: Path,
+    damage: Damage,
+    forgotten: str,
+    wanted: Mapping[str, bytes] | None,
+    *,
+    rolled: bool,
 ) -> None:
-    """Whatever the config wants: one that removes the check would hide that it did not run."""
+    """Whatever the config wants: one that removes the check would hide that it did not run.
+    And wherever the quarantine's own fact lies: the snapshot is judged by what it has, or a
+    start, which reads the hot tail, and `verify`, which reads it all, would not agree."""
     with DiskMedium(tmp_path, base_of) as medium:
         with _opened(medium, BOTH, Lives(hot=[Raises]), segment_size=1 << 20) as store:
             store.append(TEMP_A, AT, 62.0)
+        if rolled:
+            with _opened(medium) as store:
+                store.append(TEMP_A, AT + 1, 62.0)
+            with _opened(medium, segment_size=1 << 20) as store:
+                store.append(TEMP_A, AT + 2, 62.0)
         with _opened(medium) as store:
             assert log_of(store).roll(lambda lsn: damage(store.snapshot(lsn)))
             lied = log_of(store).segments()[-1].start
