@@ -304,14 +304,29 @@ recorded. A gotcha that spans packages stays in the root
   warms up. The start writes its definition, then its quarantine. The quarantine holds the labels
   of that sample's series, the check's identity and the error, and labels that just fit a record
   of 64 KiB leave no room for the other two. The start fails with `quarantine exceeds a record`.
-  The definition stays in the log. Each later start replays it, meets the same sample, writes
+  The definition stays in the log, with the others of its record; what was to follow that record is
+  not written. Each later start replays it, meets the same sample, writes
   nothing more and fails in the same way.
 - **What to do:** take the check out of the config. The next start writes its removal and runs.
-- **Why:** a quarantine names a check, so its definition is written first, and each is a record of
-  its own. Taking the definition back would take a removal of a check that nobody removed. A
-  series with labels of nearly 64 KiB is rare enough for the shard to stop and say so.
+- **Why:** a quarantine names a check, so its definition is written first, in the record
+  before. Taking the definition back would take a removal of a check that nobody removed. A series
+  with labels of nearly 64 KiB is rare enough for the shard to stop and say so.
 - **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
   `tests/test_too_many_checks.py`.
+
+### A start that is cut can leave a part of the config's checks in force
+
+- **You might expect:** a start to bring all that the config changes, or nothing.
+- **What happens:** the changes are written as records of 64 KiB, the removals by name, then the
+  definitions by name. A kill or a power cut leaves the first records, each whole. With 600 new checks
+  of 250 bytes that is 0, 257, 514 or 600 of them, never another number.
+- **What to do:** start again. With the same config the start writes what is missing. With another it
+  goes on from what is in force, and removes what that config does not have.
+- **Why:** one record cannot hold every config, and each beginning of the changes is a state that the
+  facts describe (ADR [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md), "A
+  start writes what its config changes as bundles").
+- **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
+  `tests/test_a_start_in_bundles.py`.
 
 ### A check that comes back is defined again, with the same bytes
 

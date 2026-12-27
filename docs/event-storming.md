@@ -244,12 +244,13 @@ is `name@version`, the version a hash of its definition, so a changed check is a
 new identity. What runs is said by two facts: `CheckDefined`, a check's whole
 definition (ADR 0085), which cites the one it replaces if there is one, and
 `CheckRemoved`, which cites the definition it ends (ADR 0086). Both are written in the
-record of a bundle, today a bundle of one (ADR 0087). Each goes through
+record of a bundle, which a start fills with as many as fit (ADR 0087). Each goes through
 `Reported`, which hands it to the lifecycle of its entity and keeps the newest end, the LSN of the
 last removal. `DefinedChecks`, the lifecycle of a check's name, decides which of
 them a start writes (`changes`): the removals by name, then the definitions by
 name, each only where the config differs from what is in force. A name that gets
-another version has the definition alone. Its commands for one check, `define`
+another version has the definition alone. For each record the start writes the quarantines
+of its checks that raised as they came, and one audit, before the next record. Its commands for one check, `define`
 and `remove`, are there; a client's way to them, through the ingest port, is
 planned.
 

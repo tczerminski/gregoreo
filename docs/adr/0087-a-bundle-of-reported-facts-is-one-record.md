@@ -2,9 +2,12 @@
 
 - Status: Accepted
 - Date: 2026-12-27
-- Amends: [0085](0085-a-checks-definition-is-a-fact.md) (the record of a definition, and a second
-  signature), [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (the record of a
-  removal, and what a definition cites), [0031](0031-audit-log.md) (format 6),
+- Amends: [0085](0085-a-checks-definition-is-a-fact.md) (the record of a definition, a second
+  signature, and a sync for each fact of a start),
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (the record of a removal, what a definition cites, and how a start writes),
+  [0026](0026-config-from-the-repo-identity-and-config-applied.md) (what a start's changes cost),
+  [0038](0038-problems-are-facts.md) (where a start writes a missing quarantine),
+  [0031](0031-audit-log.md) (format 6),
   [0027](0027-snapshot-at-the-start-of-each-segment.md) (the snapshot, version 10), [0067](0067-facts-form-a-causal-dag.md) (a fact with two
   signatures)
 - Builds on: [0003](0003-sync-every-record-and-torn-tail-recovery.md) (a torn tail is cut),
@@ -127,6 +130,8 @@ A fact is ended once. So a snapshot is refused, by its writer and its reader, if
 replaced one that is in force there too, or that another one replaced, or the newest end; and the
 audit if a version ends beside a definition that replaced nothing. The oldest snapshot retained and the
 audit have no log before them to contradict them, so they are held to what they say themselves.
+Two things are not looked for: in the audit a `replacing` definition with no version ended beside it,
+and in a snapshot a newest end that lies inside its segment's header.
 
 A removal has no stored form. A snapshot holds what is in force, and the audit's entry of a removal is shared
 with the version that another one ends (ADR 0086).
@@ -153,13 +158,66 @@ version changes here anyway, and an end that is not kept today cannot be found l
 that says another newest end than the log is refused as corrupted, as one with other definitions
 is. So is a removal at or below the newest end: the log hands its facts over in order.
 
+### A start writes what its config changes as bundles
+
+What a start changes was a record, and an audit, for each fact. The first start of 1,000 checks made
+2,000 syncs, and nobody is served until they are done.
+
+| Option | For | Against |
+|---|---|---|
+| a record for each fact (before) | one size of everything | a sync for each, and one more in the audit |
+| one bundle, refused if it does not fit | the whole change or none of it | a shard could not begin with more than 257 checks of 250 bytes |
+| as many records as hold them, a smaller fact taken ahead of a greater one with no room | now and then a record less | where a fact stands would depend on the sizes of the others |
+| as many as hold them, filled in order (chosen) | the order of the log is that of the facts | a cut between two records leaves a part of the change |
+
+Decided: the removals by name, then the definitions by name. Each record takes as many as fit, up to
+the last of its 65,536 bytes, and the first that does not fit begins the next. A bundle is never
+divided, but a start's changes are no bundle that somebody reported as a whole. Each beginning of
+them is a state that the facts describe, and the next start writes the rest.
+
+The log says how many fit (`fits`), as the bound is its layout's. It stops at the first that has no
+room: sizing all that is left for each record would cost the square of the checks. No number of facts
+bounds a record beside its bytes: the smallest fact takes 31, so there are at most 2,113.
+
+For each record, before the next:
+
+1. one write and one sync of the log;
+2. its facts are applied in their order, each deciding at its own LSN as it is applied, as at a
+   replay. The other way, to decide after the last, gives the same, as a start has one fact about a
+   name;
+3. the `CheckQuarantined` of each check of it that raised as it came, in the order of the facts, each
+   a record;
+4. one audit of the facts, what they decided and the quarantines. A write of over 65,535 bytes of
+   entries is several records of the audit, each synced.
+
+So the audit never holds a definition without its quarantine, as before (ADR 0086). The options for
+the quarantines were after all records, where a cut before them leaves alerts that nobody is told
+of, or here. Cost: a cut before the quarantines leaves the definitions of a whole record out of the
+audit, not of one; the next start writes both, the quarantines first.
+
+A check in force before, that raises in the replay, is quarantined after the last record, with a
+write of the audit of its own.
+
+Counted on a disk medium, with definitions of 250 bytes. Each write has its sync:
+
+| A start that | Checks | Writes of the log | Writes of the audit | Before, of each |
+|---|---:|---:|---:|---:|
+| defines them | 1,000 | 4 | 7 | 1,000 |
+| gives them another version | 1,000 | 4 | 8 | 1,000 |
+| removes them | 1,000 | 1 | 1 | 1,000 |
+| defines them | 100,000 | 390 | 779 | 100,000 |
+| gives them another version | 100,000 | 400 | 800 | 100,000 |
+| removes them | 100,000 | 55 | 110 | 100,000 |
+
 ## Consequences
 
 - A definition alone in its record takes 5 bytes more than before (12 and 4 in place of 11), and
   8 more when it replaces another. A removal takes 5 more. In a bundle each fact after the first
   saves the 17 bytes of a header, the 12 of AT and COUNT, and a sync.
-- A start still writes each fact as a bundle of one, so its counts of writes and syncs (ADR 0086)
-  stand.
+- The first start of 1,000 checks makes 11 syncs for them, not 2,000, and that of 100,000 makes
+  1,169, not 200,000. A start with the checks in force still writes nothing.
+- A cut start leaves whole records. A removal and a redefinition of one start that share a record
+  are both in force or neither.
 - The audit is of format 6 and the snapshot of version 10. A data directory with older ones is
   refused by its number, by a start and by `verify`, and left as it was. The numbers are needed for
   the records too: one of type 29 or 30 in an older segment is met by no start, as that reads the

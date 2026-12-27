@@ -16,7 +16,9 @@
   amended 2026-12-26 by
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): there is
   no `ConfigApplied`; a definition and a removal say what runs, each at its own
-  LSN, and the pages, the answers and `explain` tell a check by them
+  LSN, and the pages, the answers and `explain` tell a check by them; amended
+  2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a start
+  writes as many of them to a record as fit
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -267,6 +269,10 @@ The options were:
   sync each, and as many in the audit, where the list was one of each. A crash among them leaves
   some of the changes made. Every such prefix is a state that the facts describe, and the next
   start writes the rest.
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the facts of a start
+> are not a record each. Each record of 64 KiB holds as many as fit, so the cost above is a sync a
+> record, and a crash leaves whole records.
 
 At a start, after the replay, the store compares the definitions in force with the config:
 

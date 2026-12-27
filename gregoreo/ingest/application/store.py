@@ -887,7 +887,8 @@ class TimeSeriesStore:
             return
         # Which checks go and come, before the repairs: too many of them refuse the
         # start (TooManyChecks), and a refused start leaves the log as it found it.
-        changes = self._definitions.changes(wanted, self._clock())
+        now = self._clock()
+        changes = self._definitions.changes(wanted, now)
         # Nothing can refuse the log any more: now its repairs, before the
         # first write (the audit's catch-up below).
         writer.finish_recovery()
@@ -948,20 +949,20 @@ class TimeSeriesStore:
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
 
-        # docs/adr/0086. Each a record of its own, and an audit of its own: it closes and
-        # announces at its LSN, and a crash in between leaves a beginning of what the
-        # start writes, which the next start completes. A start with the checks in force
-        # writes none. Before what is owed is worked out, so the closings and
-        # announcements are owed in the same LSN order as the rest.
-        #
-        # A check added with subscribe is in no fact, so nothing here closes what it
-        # told receivers. It is a test tool; a check that must be closed is defined.
-        for fact, context in changes:
-            [written] = writer.append_bundle([(fact, context)], fact.at)
-            made = _change(written)
-            if isinstance(fact, CheckDefined):
-                _write_missing([fact.identity])
-            self._audit([Audited(written.lsn, fact, context=written.context)], made)
+        # docs/adr/0087. As many to a record as fit, in their order: a cut leaves whole
+        # records, and the next start writes the rest. Options were a record a fact (1,000
+        # checks: 1,000 syncs of the log, not 4) or this. One audit a record, over 65,535
+        # bytes several of the audit's own. Each fact decides as it is applied: after the last
+        # would be the same, as a start has one about a name, and takes a loop more. Before
+        # what is owed is worked out, so that is in LSN order. A check added with subscribe is
+        # in no fact, so nothing here closes what it told receivers: it is a test tool.
+        while changes:
+            fitting = writer.fits(changes)  # None: all, as in a slice
+            record = writer.append_bundle(changes[:fitting], now)
+            del changes[:fitting]
+            made = [decision for fact in record for decision in _change(fact)]
+            _write_missing(f.event.identity for f in record if isinstance(f.event, CheckDefined))
+            self._audit([self._fact(fact) for fact in record], made)
             decided += made
 
         # The missing fact (problems as facts, "Recovery"): a check replay
@@ -984,8 +985,8 @@ class TimeSeriesStore:
         # each start, and the audit takes nothing at an LSN it has passed. So a check that
         # raised as it came, its definition audited alone, and a cut: if it is well at the
         # next start, it owes an alert nobody is told of. Options were
-        # (a) all after the last definition: a cut in any of the writes between does that;
-        # (b) each right after its definition, one audit for the two: a cut before the
+        # (a) all after the last record: a cut in any of the writes between does that;
+        # (b) right after the record of its definition, one audit for all: a cut before the
         # quarantine leaves a definition not audited. The next start audits it to catch
         # up, and a second cut there, before the quarantine, does it again; or
         # (c) this: (b), and at the catch-up the quarantine before the audit. No cut

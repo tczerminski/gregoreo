@@ -91,10 +91,15 @@ limit is still read.
 
 At a start the store asks it what the config changes (`changes`), after the replay and before the
 first write, so a config with too many checks is refused with the log as it was. Then it writes
-each fact as a bundle of one, with an audit entry of its own: the removals by name, then the
+the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
 definitions by name. A name that gets another version has the definition alone. At the LSN of each,
 the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
 fire. A start with the checks that are in force writes nothing.
+
+For each record, before the next: one write and one sync of the log; the quarantines of its checks
+that raised as they came; and one audit of all that, in several records if it is over 65,535 bytes.
+1,000 checks of 250 bytes are 4 records of the log and 7 of the audit. A cut leaves whole records, and
+the next start writes the rest.
 
 ## Ports and adapters
 

@@ -36,7 +36,7 @@ from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.facts.infrastructure.bundle_codec import encode_bundle, fact_lsns
+from gregoreo.facts.infrastructure.bundle_codec import encode_bundle, fact_lsns, fits
 from gregoreo.facts.infrastructure.catalog import check_entries_fit
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
@@ -390,6 +390,11 @@ class LogWriter:
                 self._catalog.add_drop(lsn, part.series_ids)
             out.append(Recorded(lsn, part))
         return out
+
+    @staticmethod
+    def fits(facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
+        """How many of these facts, from the first, one record holds; None if all."""
+        return fits(facts)
 
     def append_bundle(
         self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int

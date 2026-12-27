@@ -4,7 +4,7 @@
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages;
   amended 2026-12-26: a definition is in force from its own LSN, with no list beside it;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a
-  bundle's, and a definition that replaces another cites it
+  bundle's, a definition that replaces another cites it, and a start writes many to a record
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -212,6 +212,10 @@ At a start, after the replay, `ingest` writes a `CheckDefined` for each configur
 definition is not in force, in ascending order of name, after the removals of the checks that the
 config no longer has (ADR [0026](0026-config-from-the-repo-identity-and-config-applied.md)). So a
 start with an unchanged config writes nothing, and a check that went and came back is defined again.
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a definition is no
+> longer a record of its own. As many as fit share one, with one audit, and a crash leaves whole
+> records.
 
 It asks `check_of` of every configured definition before it opens the log, and counts the checks
 before its first write, so a config that cannot be recorded refuses the start while nothing is

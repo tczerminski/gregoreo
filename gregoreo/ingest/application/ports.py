@@ -123,6 +123,15 @@ class Log(ReadableLog, Protocol):
         """Write a fact the store records on its own (`EventLog`)."""
         ...
 
+    def fits(self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
+        """How many of these facts, from the first, one `append_bundle` has room for; None if
+        for all. Asked by a start, whose facts may be more than one record holds.
+
+        Options were to let `append_bundle` divide them (a bundle is whole or refused, and its
+        caller would not learn where one record ends), the bound in the domain (it is the
+        log's layout) or this. Cost: each fact is sized once more."""
+        ...
+
     def append_bundle(
         self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int
     ) -> list[Recorded[ReportedEvent]]:

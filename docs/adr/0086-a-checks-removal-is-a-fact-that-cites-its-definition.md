@@ -2,8 +2,8 @@
 
 - Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and
   `ConfigApplied` is gone; amended 2026-12-27 by
-  [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, and a definition
-  cites the one it replaces
+  [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, a definition
+  cites the one it replaces, and a start writes as many facts to a record as fit
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
@@ -161,7 +161,11 @@ sender can mend, and it stays when there is room again.
 ### What a start with many checks costs
 
 > Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): in the log a first
-> definition and a removal each take 5 bytes more than below, a definition that replaces another 13.
+> definition and a removal each take 5 bytes more than below, a definition that replaces another 13,
+> if alone in the record. A start fills records of 64 KiB, so the writes and fsyncs below, one of each
+> file for a fact, are now one of the log for a record, and one or two of the audit: for 1,000
+> definitions of 166 bytes, 3 and 5 in place of 1,000 and 1,000. A first start with 100,000 checks of
+> 250 bytes makes 1,169 fsyncs for them, not 200,000.
 
 Counted on a disk medium, with definitions of 166 bytes, for 1, 100 and 1,000 checks. The counts
 stay in proportion. Fsyncs are those of files; a start syncs its directories 3 times more, or 6
@@ -191,6 +195,11 @@ the routes of its series, where each sample passes it by. `Problems` keeps the o
 the check's name.
 
 ### A quarantine comes right after the definition it is about
+
+> Amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): right after the
+> record that has the definition, with the other quarantines of that record, in the order of its
+> facts, and before the next record. The write of the audit is for the whole record. The reasons
+> below are the same, for a record in place of a definition.
 
 A check that is new in the config can raise on a sample of the hot tail as it warms up. The start
 then has two facts to write, its `CheckDefined` and its `CheckQuarantined`. What a definition

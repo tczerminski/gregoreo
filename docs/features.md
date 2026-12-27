@@ -424,8 +424,8 @@ series' labels, a TTL sweep as a count and an ID range), forced deletions,
 deliveries, scraping leader changes with the sample that caused each (its stored
 labels and value) and scrapers' configs.
 Written after the WAL, one synced
-record per write, before the caller hears; a crash in between is caught up
-at the next start. `store.audit()` reads it, in order (ADR
+record per write (several, if its entries are over 65,535 bytes), before the
+caller hears; a crash in between is caught up at the next start. `store.audit()` reads it, in order (ADR
 [0031](adr/0031-audit-log.md)).
 
 ## Operating it
@@ -439,7 +439,8 @@ unknown check type refuses the whole config and names the file.
 
 Only `ingest` runs what the config says, and it reads it at a start. It writes the
 removal of each check that the config no longer has to the log (`CheckRemoved`), and then
-the definition of each one that is not in force (`CheckDefined`). A start with the same
+the definition of each one that is not in force (`CheckDefined`), as many to a record as fit (ADR
+[0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)). A start with the same
 checks writes neither. `query` and `explain` take the
 definitions from there, not from the config (ADR
 [0085](adr/0085-a-checks-definition-is-a-fact.md),

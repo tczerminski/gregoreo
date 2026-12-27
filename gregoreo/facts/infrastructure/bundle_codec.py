@@ -40,7 +40,7 @@ the name and the version are not stored: a second copy could disagree with the f
 
 import struct
 from collections.abc import Iterator, Mapping, Sequence
-from itertools import accumulate
+from itertools import accumulate, islice
 
 from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedEvent
 from gregoreo.facts.domain.checks.definition import (
@@ -197,8 +197,11 @@ def fact_lsns(lsn: int, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) 
 
 def fits(facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
     """The index of the first fact that has no room in one record after those before it; None
-    if all have."""
-    _, *ends = fact_lsns(-HEADER_SIZE, facts)  # as places in the payload
+    if all have.
+
+    Stops there: a start asks it of all it has left, for each record it fills, and sizing the
+    rest each time would cost the square of their number."""
+    ends = islice(fact_lsns(-HEADER_SIZE, facts), 1, None)  # as places in the payload
     return next((index for index, end in enumerate(ends) if end > MAX_PAYLOAD_SIZE), None)
 
 

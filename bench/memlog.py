@@ -54,6 +54,10 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event)]
 
     @override
+    def fits(self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]]) -> int | None:
+        return None  # no records, so all fit
+
+    @override
     def append_bundle(
         self, facts: Sequence[tuple[ReportedEvent, tuple[int, ...]]], at: int
     ) -> list[Recorded[ReportedEvent]]:
