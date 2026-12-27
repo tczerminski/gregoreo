@@ -1647,6 +1647,9 @@ class TimeSeriesStore:
         def _apply_to(
             projections: Iterable[Projection], told: Iterable[Recorded[DomainEvent]] = (entry,)
         ) -> None:
+            # One that raises is taken out during the loop. So the running checks and
+            # `_projections`, which change in place, are given as copies. `_unobserving` needs
+            # none: it is made anew.
             for projection in projections:
                 try:
                     for one in told:

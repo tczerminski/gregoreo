@@ -605,6 +605,10 @@ end while the check that reads it lives (Appendix A.11).
 - **Open:** an operator with a long window begins empty at each new
   definition, so until the window has passed once its value is that of a
   part of it.
+- **Open:** `delivery` learns of a delivery only from a `Delivered` after
+  its check's definition. So an escalation that is changed while the
+  alert it watches stands delivered stays silent until that alert opens
+  again.
 - From then on the state is part of a snapshot. A start takes it from
   there, so it does not begin a check anew.
 - A check that names another knows nothing of what that check decided or
@@ -2212,8 +2216,10 @@ On `none`: emit `none`; the state is unchanged.
 State bound: 3 cells per key, whatever the history: O(1).
 
 This state depends on every value since the key began, or since the
-check was defined if that is later (Section 6.7). It is the one operator
-of this version that never quite forgets where it began.
+check was defined if that is later (Section 6.7). No later value makes
+it quite forget where it began. `delivery` (Section 9.13) is the other
+operator whose value can depend on that without a bound in time: a
+delivery from before the definition is unknown to it.
 
 **Evidence.** `inputs`: the arriving point. Added members: `mean`,
 `deviation` (`sqrt(var)`), both from before the point, `alpha`, and
@@ -2609,7 +2615,11 @@ State bound: 2 cells per key.
 last changed the alert. For a first evaluation that changed no alert,
 the row is the update the named check evaluated, as that check's own
 evidence gives it (for a check over `select`, the sample row), with
-`check`, `version`, `group` and the state OK.
+`check`, `version`, `group` and the alert's state after it. That is OK,
+or FIRING when the alert opened before this check was defined (Section
+6.7): the `AlertChanged` that opened it is not cited, as this check was
+never given it. On time advance the same row stands until the alert
+changes.
 
 **Errors.** GRG0401, GRG0402, GRG0403.
 
@@ -2983,13 +2993,15 @@ A key does not end while the check that reads it lives, as for
 
 **Evidence.** `inputs`: one row per reference, in the list's order:
 
-- for a check whose alert has changed: the `AlertChanged` fact that last
+- for a check whose alert has changed since this check was defined: the `AlertChanged` fact that last
   changed it for the group, as a row with its LSN, `check`, `version`,
   `group` and state;
-- for a check that is OK and has never changed: the update of its first
-  evaluation, the one that created the key's state, as that check's own
+- for a check whose alert has not changed since: the update of its first
+  evaluation that this node saw, the one that created the key's state, as that check's own
   evidence gives it (for a check over `select`, the sample row), with
-  `check`, `version`, `group` and the state OK;
+  `check`, `version`, `group` and the alert's state after it: OK, or
+  FIRING when the alert opened before this check was defined (Section
+  6.7);
 - for a check that has never evaluated the key: a claim with
   `"value": null`.
 
@@ -5605,6 +5617,10 @@ a process that reads the logs and writes nothing.
 
 - A backtest starts each check from its initial state at the start of
   the range it reads, as a new check does at its definition (Section 6.7).
+  So where the range begins in the middle of a check's history, its first
+  decisions may differ from the recorded ones with no change of the
+  config: an alert that was open there opens again, and a window begins
+  empty.
 - Time advance in a backtest comes from the watermarks and ticks in the
   log, never from the clock of the machine that runs it.
 
