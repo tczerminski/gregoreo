@@ -234,6 +234,29 @@ def test_the_identity_of_a_definition_no_longer_in_force_is_free(held: bytes, ot
         assert shard.checks.in_force("up") == defined(other, 1200, *cited)
 
 
+@pytest.mark.parametrize(
+    "versions",
+    [
+        # The first 12 digits are the same.
+        {18_646_104: "d20ca313401118cf", 16_026_294: "d20ca3134011b687"},
+        # The last 10 are.
+        {12_972_351: "91dd68894b93a60d", 18_367_790: "6d896e894b93a60d"},
+    ],
+    ids=["one beginning", "one end"],
+)
+def test_versions_that_are_the_same_in_part_are_two(versions: dict[int, str]) -> None:
+    """Compared in part only, now and then a sound definition would be refused. Both pairs
+    were found by a search over the milliseconds."""
+    pair = [up_with(resolve_debounce=b'{"ms":%d}' % ms) for ms in versions]
+    assert [hashlib.sha256(d).hexdigest()[:16] for d in pair] == list(versions.values())
+    for held, other in (pair, pair[::-1]):
+        shard = Shard(defined(held, 500))
+        verdict = shard.judge(define(other, 500))
+        assert verdict == entities.Judged(((1, fact(other), (500,)),), {})
+        shard.apply(defined(other, 900, 500))
+        assert shard.checks.in_force("up") == defined(other, 900, 500)
+
+
 # --- a bundle of several reports ------------------------------------------------------------------
 
 
