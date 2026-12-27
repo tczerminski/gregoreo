@@ -8,9 +8,9 @@ So the bytes are pinned by hand (tests/check_facts.py, tests/bundle_bytes.py) an
 is swept, not drawn. A payload is read back exactly or refused with WALCorrupted, and which
 of the two is told by a judge that shares no code with the decoder (`told_by`).
 
-A wrong cause is refused at three levels: in the payload alone (a distance of 0 or past the
-log's first byte, a signature nobody knows, a role too few or too many), before the write (a
-cause that is not earlier), and in the log (an LSN where no such definition begins). Whether
+A wrong cause is refused at three levels: in the payload alone (a distance of 0, into the
+fact's own record or past the log's first byte, a signature nobody knows, a role too few or
+too many), before the write (a cause that lies in no earlier record), and in the log (an LSN where no such definition begins). Whether
 the definition cited was the one in force is asked by the start that replays it.
 
 What a reading has not read it cannot look up. There a cause is no error: a start reads the
@@ -63,6 +63,7 @@ from tests.check_facts import (
     ESCAPED,
     EVERY_KEY,
     HOT_60,
+    HOT_60_IDENTITY,
     HOT_65,
     HOT_70,
     NEW_IDENTITY,
@@ -115,15 +116,15 @@ def decoded(payload: bytes, lsn: int = LSN) -> list[Recorded[Reported]]:
 
 
 def test_the_kinds_of_fact_a_bundle_holds_have_a_row_each() -> None:
-    from gregoreo.facts.domain.bundle import FACT_ROWS, FactKind, FactRow
+    from gregoreo.facts.domain.bundle import REPORTED_KINDS, FactKind, ReportedKind
 
     # Stored numbers: another one would change what a log already written means.
     assert {kind.name: kind.value for kind in FactKind} == {"CHECK_DEFINED": 1, "CHECK_REMOVED": 2}
-    assert dict(FACT_ROWS) == {
-        FactKind.CHECK_DEFINED: FactRow(FactKind.CHECK_DEFINED, "check", False, 16_384),  # noqa: FBT003
-        FactKind.CHECK_REMOVED: FactRow(FactKind.CHECK_REMOVED, "check", True, 255),  # noqa: FBT003
+    assert dict(REPORTED_KINDS) == {
+        FactKind.CHECK_DEFINED: ReportedKind(FactKind.CHECK_DEFINED, "check", False, 16_384),  # noqa: FBT003
+        FactKind.CHECK_REMOVED: ReportedKind(FactKind.CHECK_REMOVED, "check", True, 255),  # noqa: FBT003
     }
-    rows: Any = FACT_ROWS
+    rows: Any = REPORTED_KINDS
     with pytest.raises(TypeError):
         del rows[FactKind.CHECK_REMOVED]
     with pytest.raises(FrozenInstanceError):
@@ -205,7 +206,7 @@ def test_every_time_an_i64_holds_is_kept_once_for_the_record(at: int) -> None:
     assert _held(payload)
 
 
-@pytest.mark.parametrize("back", [1, 255, 256, 2**32 - 1, 2**32, 2**63, 2**64 - 1])
+@pytest.mark.parametrize("back", [30, 255, 256, 2**32 - 1, 2**32, 2**63, 2**64 - 1])
 def test_every_distance_a_u64_holds_is_kept(back: int) -> None:
     # Past 4 GiB too: a check lives longer than that much of the log.
     lsn = 2**64
@@ -214,6 +215,34 @@ def test_every_distance_a_u64_holds_is_kept(back: int) -> None:
     assert encoded((removed(), (own - back,)), lsn=lsn) == payload_of(removal_of(back))
     for payload in (payload_of(definition_of(UP, back)), payload_of(removal_of(back))):
         assert _held(payload, lsn)
+
+
+def test_a_distance_reaches_the_record_before_and_no_nearer() -> None:
+    """Every cause lies before the effect's own record (docs/adr/0067). Whoever reports a fact
+    learns its LSN from the answer to its bundle, so nobody could cite one of the same."""
+    # The nearest byte before the record, and the one fact of a record of `UP` before it.
+    for back in (30, 29 + UP_SIZE):
+        for fact in (definition_of(UP_07, back), removal_of(back)):
+            [entry] = decoded(payload_of(fact))
+            assert entry.context == (OWN - back,)
+            assert encoded((entry.event, entry.context)) == payload_of(fact)
+    # The second fact of a record is no nearer to it, however far its own LSN is.
+    for own, first in ((OWN, ()), (OWN + UP_SIZE, (definition_of(UP),))):
+        event_of: list[tuple[Callable[[int], bytes], Reported, str]] = [
+            (lambda back: definition_of(UP_07, back), defined(UP_07), "replaced"),
+            (removal_of, removed(), "defined"),
+        ]
+        for write, event, role in event_of:
+            before: list[tuple[Reported, Cited]] = [(defined(UP), ())] if first else []
+            for cited in {LSN, LSN + 1, OWN - 1, OWN, own - 1}:
+                payload = payload_of(*first, write(own - cited))
+                assert not _held(payload)
+                with pytest.raises(WALCorrupted, match=rf"\b{own - cited}\b.*\b{role}\b"):
+                    decoded(payload)
+                with pytest.raises(ValueError, match="can't be encoded") as raised:
+                    encoded(*before, (event, (cited,)))
+                assert str(cited) in str(raised.value)
+            assert _held(payload_of(*first, write(own - LSN + 1)))
 
 
 def test_a_distance_reaches_the_log_s_first_byte_and_no_further() -> None:
@@ -243,9 +272,9 @@ def test_a_distance_reaches_the_log_s_first_byte_and_no_further() -> None:
 )
 def test_a_definition_of_any_size_and_semantics_is_kept(definition: bytes) -> None:
     # 255 and 256 are on either side of LENGTH's second byte, 16,384 is the most there is.
-    payload = payload_of(definition_of(definition), definition_of(definition, 40))
     own = LSN + FIRST + 4 + len(definition)
-    assert encoded((defined(definition), ()), (defined(definition), (own - 40,))) == payload
+    payload = payload_of(definition_of(definition), definition_of(definition, own - 500))
+    assert encoded((defined(definition), ()), (defined(definition), (500,))) == payload
     assert _held(payload)
 
 
@@ -268,7 +297,11 @@ REFUSED: dict[str, Callable[[], list[tuple[Reported, Cited]]]] = {
     "a definition of two causes": lambda: [(defined(UP), (500, 700))],
     "a removal of none": lambda: [(removed(), ())],
     "a removal of two": lambda: [(removed(), (500, 500))],
-    # A cause is earlier: it is no fact that comes after, and none causes itself.
+    # A cause is of an earlier record: no fact of its own, none that comes after, not itself.
+    "a definition of its own record": lambda: [(defined(UP), (LSN,))],
+    "a removal of its own record": lambda: [(removed(), (LSN,))],
+    "a definition of the fact before it": lambda: [(defined(UP), ()), (defined(UP_07), (OWN,))],
+    "a removal of the fact before it": lambda: [(defined(UP), ()), (removed(), (OWN,))],
     "a definition of itself": lambda: [(defined(UP), (OWN,))],
     "a removal of itself": lambda: [(removed(), (OWN,))],
     "a definition of a later fact": lambda: [(defined(UP), (OWN + 1,))],
@@ -414,10 +447,11 @@ def test_the_record_cut_anywhere_or_with_any_bit_flipped() -> None:
     assert not any(at(8, 4))  # COUNT
     for fact in (12, 161, 322):
         assert not any(at(fact, 2))  # KIND and SIGNATURE
-    # The distances, 678 and 639 of facts at 1178 and 1339: no single flip makes them 0, and
-    # one of 2^11 or more reaches past the log's first byte; 1178 less 678 and 512 is below 0.
-    assert at(163, 8) == [678 ^ 1 << bit <= 1178 for bit in range(64)]
-    assert at(324, 8) == [639 ^ 1 << bit <= 1339 for bit in range(64)]
+    # The distances, 678 and 639 of facts at 1178 and 1339: one of 2^11 or more reaches past
+    # the log's first byte, and without its bit of 512 each cites its own record.
+    assert at(163, 8) == [178 < 678 ^ 1 << bit <= 1178 for bit in range(64)]
+    assert at(324, 8) == [339 < 639 ^ 1 << bit <= 1339 for bit in range(64)]
+    assert not at(163, 8)[9] | at(324, 8)[9]
     assert not any(at(14, 2) + at(171, 2))  # the definitions' LENGTH
     # In a definition a flip is mostly no JSON; the rest is another one, of another identity.
     for start, size in ((16, 145), (173, 149)):
@@ -432,10 +466,10 @@ def test_the_record_cut_anywhere_or_with_any_bit_flipped() -> None:
 
 
 def test_a_distance_of_one_bit_flipped_to_none_is_refused() -> None:
-    for fact in (definition_of(UP, 4), removal_of(4)):
+    for fact in (definition_of(UP, 32), removal_of(32)):
         held = [_held(flipped) for flipped in bits_flipped(payload_of(fact))][8 * 14 : 8 * 22]
-        # 4 less its one bit; above, what reaches past the first byte of the log.
-        assert held == [bit != 2 and 4 ^ 1 << bit <= OWN for bit in range(64)]
+        # 32 less its one bit; above, what reaches past the first byte of the log.
+        assert held == [bit != 5 and 32 ^ 1 << bit <= OWN for bit in range(64)]
 
 
 def test_the_record_with_any_byte_inserted_anywhere() -> None:
@@ -502,11 +536,21 @@ SPOILT: dict[str, tuple[bytes, str]] = {
         )
         for how, back in (
             ("of 0", 0),
+            ("of 1", 1),
+            ("to its record's first byte", FIRST),
             ("a byte past the log's start", OWN + 1),
             ("of 2^63", 2**63),
             ("of 2^64 - 1", 2**64 - 1),
         )
     },
+    "a definition with a distance to the fact before it": (
+        payload_of(definition_of(UP), definition_of(UP_07, UP_SIZE)),
+        "distance",
+    ),
+    "a removal with a distance to the fact before it": (
+        payload_of(definition_of(UP), removal_of(UP_SIZE)),
+        "distance",
+    ),
     # From the record's own LSN this one would be past the start; from the fact's it is not.
     "the second fact a byte past the log's start": (
         payload_of(definition_of(UP), removal_of(OWN + UP_SIZE + 1)),
@@ -684,6 +728,8 @@ WRONG_CAUSES: dict[str, Callable[[Facts], Cited]] = {
     "a definition and a fact that is no check's": lambda at: (at.up, at.restored),
     "itself": lambda at: (at.end + FIRST,),
     "a later fact": lambda at: (at.end + FIRST + 1,),
+    "its own record": lambda at: (at.end,),
+    "the byte before the fact": lambda at: (at.end + FIRST - 1,),
     "before the log": lambda _: (-1,),
 }
 
@@ -706,6 +752,27 @@ def test_a_fact_whose_cause_no_record_can_say_is_not_written(kind: str, case: st
     [recorded] = log.append_bundle([(fact, (at.up,))], AT)
     assert recorded.lsn == at.end + FIRST
     log.close()
+
+
+@pytest.mark.parametrize("of", ["the fact before it", "its own record"])
+def test_a_fact_that_cites_one_of_its_own_bundle_is_not_written(of: str) -> None:
+    m, at = _log()
+    log = recovered(m)
+    before = files(m)
+    name, version = HOT_60_IDENTITY.split("@")
+    first: tuple[Reported, Cited] = (defined(HOT_60), ())
+    cited = at.end + (FIRST if of == "the fact before it" else 0)
+    for fact in (defined(HOT_65), removed(name, version)):
+        with pytest.raises(ValueError, match="can't be encoded"):
+            log.append_bundle([first, (fact, (cited,))], AT)
+        assert files(m) == before
+    # A bundle later it is a fact of the record before, the last of it, and cited like any.
+    [hot] = log.append_bundle([first], AT)
+    assert hot.lsn == at.end + FIRST
+    [replacing] = log.append_bundle([(defined(HOT_65), (hot.lsn,))], AT)
+    log.close()
+    for full_read in (False, True):
+        assert _read(m, full_read=full_read)[-2:] == [hot, replacing]
 
 
 def test_one_fact_that_cannot_be_written_refuses_the_whole_bundle() -> None:
@@ -745,7 +812,7 @@ ELSEWHERE: dict[str, Callable[[Facts], int]] = {
     "a fact that is no check's": lambda at: at.restored,
     "another check's definition": lambda at: at.cpu,
     "the segment's header": lambda _: 0,
-    "the byte before the fact": lambda at: at.end + FIRST - 1,
+    "the last byte before its record": lambda at: at.end - 1,
 }
 CITING: dict[str, tuple[Callable[[int], bytes], str]] = {
     "replaced": (lambda back: definition_of(UP_07, back), f"{UP_07_IDENTITY} defined"),
@@ -765,6 +832,21 @@ def test_a_fact_that_cites_anything_but_the_definition_refuses_the_log(
     payload = payload_of(write(at.end + FIRST - cited))
     assert append_record(m, segment_file(0), BUNDLE, payload) == at.end
     says = rf"{said}.*\b{cited}\b"
+    refused_as_found(m, says)
+    refused_as_found(m, says, full_read=True)
+    verify_refuses(m, says)
+
+
+@pytest.mark.parametrize("cited", ["the fact before it", "its record", "the byte before it"])
+@pytest.mark.parametrize("role", CITING)
+def test_a_fact_that_cites_its_own_record_refuses_the_log(role: str, cited: str) -> None:
+    # Under a right CRC, and the fact before it is the very definition it could end.
+    m, at = _log()
+    write, _ = CITING[role]
+    back = {"the fact before it": UP_SIZE, "its record": UP_SIZE + FIRST, "the byte before it": 1}
+    payload = payload_of(definition_of(UP), write(back[cited]))
+    assert append_record(m, segment_file(0), BUNDLE, payload) == at.end
+    says = rf"distance.*\b{back[cited]}\b.*\b{role}\b"
     refused_as_found(m, says)
     refused_as_found(m, says, full_read=True)
     verify_refuses(m, says)
@@ -876,6 +958,8 @@ def test_a_redefinition_that_does_not_cite_the_one_in_force_refuses_the_start(ci
     m, first, _, end = _hot_defined_twice()
     back = (end + FIRST - first,) if cited != "nothing" else ()
     append_record(m, segment_file(0), BUNDLE, payload_of(definition_of(HOT_70, *back)))
+    # The log's own reader takes it: an ended definition may be cited a second time there.
+    assert _read(m)[-1].context == tuple(end + FIRST - one for one in back)
     _start_refuses(m, rf"hot@8b45e6bb84fe1ea6.*\b{end + FIRST}\b")
 
 

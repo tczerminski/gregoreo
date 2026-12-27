@@ -11,8 +11,8 @@ and a decoder that agree on another one fail. A record's payload:
         the content is DEFINITION (u16 length, bytes)
     KIND 2, a removal: SIGNATURE 0 (reported: `defined`); the content is CHECK, VERSION (str)
 
-A fact's LSN is that of its first byte. A distance counts back from it to the LSN cited: at
-least 1, and never past the log's first byte. A str is its length as a u16 and its UTF-8
+A fact's LSN is that of its first byte. A distance counts back from it to the LSN cited,
+which lies before the fact's own record and never before the log's first byte. A str is its length as a u16 and its UTF-8
 bytes. In a record of the log: CRC u32 | LENGTH u32 | LSN u64 | TYPE u8 | payload, the CRC
 over the LSN, the type and the payload.
 
@@ -120,7 +120,7 @@ def told_by(lsn: int, payload: bytes) -> tuple[int, list[Told]] | None:
         cited = tuple(
             own - int.from_bytes(payload[at + 2 : at + 10], "little") for _ in range(roles)
         )
-        if any(not 0 <= one < own for one in cited):
+        if any(not 0 <= one < lsn for one in cited):
             return None
         at += 2 + 8 * roles
         content: bytes | tuple[str, str]

@@ -4243,7 +4243,7 @@ def test_any_bytes_as_a_stored_definition_decode_exactly_or_are_corruption(
 
 # --- the record of a bundle, and the causes its facts name -------------------------------
 
-_BACKS = st.sampled_from([1, 2, 255, 256, 2**32, 2**63, 2**64 - 1]) | st.integers(1, 2**64 - 1)
+_BEFORE = st.sampled_from([1, 2, 255, 256, 2**32, 2**63, 2**64 - 1]) | st.integers(1, 2**64 - 1)
 _LEAST = b'{"name":"a","semantics":2}'
 
 
@@ -4251,38 +4251,51 @@ class _DrawnFact(NamedTuple):
     definition: bytes | None  # None: a removal
     check: str
     version: str
-    back: tuple[int, ...]
+    before: tuple[int, ...]  # how many bytes before its record what it cites begins
 
-    def written(self) -> bytes:
+    def backs(self, into: int) -> tuple[int, ...]:
+        """The distances of the fact that begins `into` bytes into its record."""
+        return tuple(min(into + one, 2**64 - 1) for one in self.before)
+
+    def written(self, *backs: int) -> bytes:
         if self.definition is not None:
-            return bundle_bytes.definition_of(self.definition, *self.back)
-        return bundle_bytes.removal_of(*self.back, check=self.check, version=self.version)
+            return bundle_bytes.definition_of(self.definition, *backs)
+        return bundle_bytes.removal_of(*backs, check=self.check, version=self.version)
+
+
+def _laid(drawn: Sequence[_DrawnFact]) -> list[tuple[int, bytes]]:
+    """Each fact, and how far into the record it begins."""
+    laid, into = [], bundle_bytes.FIRST
+    for one in drawn:
+        laid.append((into, one.written(*one.backs(into))))
+        into += len(laid[-1][1])
+    return laid
 
 
 @st.composite
-def _drawn_facts(draw: st.DrawFn, backs: st.SearchStrategy[int]) -> _DrawnFact:
-    if draw(st.booleans()):
-        return _DrawnFact(None, draw(_TEXT), draw(_TEXT), (draw(backs),))
-    back = (draw(backs),) if draw(st.booleans()) else ()
-    return _DrawnFact(draw(st.just(_LEAST) | _STORED), "", "", back)
+def _drawn_facts(draw: st.DrawFn, before: st.SearchStrategy[int] | None) -> _DrawnFact:
+    """A fact that cites something `before` its record; None: there is nothing."""
+    if before is not None and draw(st.booleans()):
+        return _DrawnFact(None, draw(_TEXT), draw(_TEXT), (draw(before),))
+    cited = (draw(before),) if before is not None and draw(st.booleans()) else ()
+    return _DrawnFact(draw(st.just(_LEAST) | _STORED), "", "", cited)
 
 
-@given(st.lists(_drawn_facts(_BACKS), min_size=1, max_size=5), _I64)
+@given(st.lists(_drawn_facts(_BEFORE), min_size=1, max_size=5), _I64)
 def test_a_bundle_record_decodes_to_what_was_encoded(drawn: list[_DrawnFact], at: int) -> None:
     from gregoreo.facts.infrastructure.bundle_codec import encode_bundle
 
     lsn = 2**64  # so that every distance a u64 holds is one into the log
-    written = [one.written() for one in drawn]
-    facts, own = [], lsn + bundle_bytes.FIRST
-    for one, raw in zip(drawn, written, strict=True):
+    laid, facts = _laid(drawn), []
+    for one, (into, _) in zip(drawn, laid, strict=True):
         fact = (
             CheckRemoved(one.check, one.version, at)
             if one.definition is None
             else CheckDefined.of(one.definition, at)
         )
-        facts.append((own, fact, tuple(own - back for back in one.back)))
-        own += len(raw)
-    payload = bundle_bytes.payload_of(*written, at=at)
+        own = lsn + into
+        facts.append((own, fact, tuple(own - back for back in one.backs(into))))
+    payload = bundle_bytes.payload_of(*(raw for _, raw in laid), at=at)
     assert encode_bundle(lsn, at, [(fact, cited) for _, fact, cited in facts]) == payload
     assert list(decode_record(lsn, RecordType.BUNDLE, payload)) == [
         Recorded(own, fact, context=cited) for own, fact, cited in facts
@@ -4299,6 +4312,7 @@ _FAULTS_OF_A_BUNDLE = [
     "a role too few",
     "a role too many",
     "a distance of 0",
+    "a distance into its own record",
     "a distance past the log's start",
     "a distance of 2^63",
     "a distance of 2^64 - 1",
@@ -4323,20 +4337,21 @@ def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
     lsn = draw(st.sampled_from([0, 1, _LSN, 2**62]) | st.integers(0, 2**62))
     if how == "random":
         return how, lsn, draw(st.binary(max_size=80))
-    # Of the first fact's place, so of any later one's too.
-    backs = st.integers(1, lsn + bundle_bytes.FIRST)
-    drawn = draw(st.lists(_drawn_facts(backs), min_size=1, max_size=4))
-    facts = [one.written() for one in drawn]
+    before = st.just(1) | st.integers(1, lsn) if lsn else None  # before LSN 0 is nothing
+    drawn = draw(st.lists(_drawn_facts(before), min_size=1, max_size=4))
+    laid = _laid(drawn)
+    facts = [raw for _, raw in laid]
     place = draw(st.integers(0, len(facts) - 1))
-    one, own = drawn[place], lsn + bundle_bytes.FIRST + sum(map(len, facts[:place]))
-    back = draw(backs)
+    one, into = drawn[place], laid[place][0]
+    own = lsn + into
+    back = into + (draw(before) if before is not None else 0)
     count = len(facts)
 
     def _as(check: str | bytes) -> bytes:
         return bundle_bytes.removal_of(back, check=check, version=one.version)
 
     def _citing(back: int) -> bytes:
-        return one._replace(back=(back,)).written()
+        return one.written(back)
 
     match how:
         case "no fact":
@@ -4361,6 +4376,10 @@ def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
             facts[place] = head + struct.pack("<Q", back) + rest
         case "a distance of 0":
             facts[place] = _citing(0)
+        case "a distance into its own record":
+            # To the record, to its first fact (itself, if it is that one), or to any byte.
+            to = st.sampled_from([into, into - bundle_bytes.FIRST]) | st.integers(1, into)
+            facts[place] = _citing(draw(to))
         case "a distance past the log's start":
             facts[place] = _citing(own + draw(st.just(1) | st.integers(1, 2**32)))
         case "a distance of 2^63":
@@ -4379,7 +4398,7 @@ def _bundle_payloads(draw: st.DrawFn) -> tuple[str, int, bytes]:
             facts[place] = _as(draw(st.sampled_from([b"\xff", b"\xc0\x80", b"\xc3"])))
         case "the definition's own":
             fault, definition = draw(hostile_definitions())
-            facts[place] = bundle_bytes.definition_of(definition[:65_535], *one.back)
+            facts[place] = bundle_bytes.definition_of(definition[:65_535], *one.backs(into))
             how = f"the definition's own: {fault}"
         case _:
             pass
@@ -4404,6 +4423,7 @@ _ALWAYS_REFUSED_BUNDLES = {
     "kind",
     "signature",
     "a distance of 0",
+    "a distance into its own record",
     "a distance past the log's start",
     "a distance of 2^63",
     "a distance of 2^64 - 1",
@@ -4429,4 +4449,7 @@ def test_any_bytes_as_a_bundle_record_decode_exactly_or_are_corruption(
         with pytest.raises(WALCorrupted):
             list(decode_record(lsn, RecordType.BUNDLE, payload))
         return
-    _bundle_as_told(lsn, payload, list(decode_record(lsn, RecordType.BUNDLE, payload)))
+    found = list(decode_record(lsn, RecordType.BUNDLE, payload))
+    if any(entry.context for entry in found):
+        event("a BUNDLE payload read, with a fact that cites another")
+    _bundle_as_told(lsn, payload, found)
