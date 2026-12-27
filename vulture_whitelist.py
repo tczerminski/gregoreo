@@ -40,7 +40,6 @@ crash  # MemoryMedium.crash: what a restart sees after a crash
 tear  # MemoryMedium.tear: a torn record, as a power cut mid-write leaves
 fail_after  # MemoryMedium.fail_after: the n-th next write crashes, clean or torn
 failure_pending  # MemoryMedium.failure_pending: whether an armed failure has not fired
-followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
 parked  # LiveShard.parked: streams waiting for a change; the stream tests write only then
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound
 open_memory_store  # ingest: a store over a MemoryMedium, for tests that need only the store
@@ -54,10 +53,10 @@ encode_series_dropped  # event_log: SERIES_DROPPED payloads, against decode_seri
 decode_manifest  # snapshot_codec: the manifest alone, against encode_manifest
 encode_catalog  # catalog: a DEFINITIONS payload, against decode_catalog
 
-# Write paths with no entry point yet: the ingest port, which takes neither
-# so far, and checks arriving as facts in the WAL, settle them.
+# Paths with no caller in gregoreo: a drop has no entry point until the ingest port takes
+# one, and no process adds a projection to a running store.
 drop_series  # an operator's drop: the ingest port will call it once it takes one
-subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
+subscribe  # a plain projection added at runtime: a test tool, for what a warm-up and live agree on
 
 # Records: provenance kept beside the files it describes, and a value a
 # benchmark run records. The vendoring record (where a static file came from,

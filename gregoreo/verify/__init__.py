@@ -1,9 +1,7 @@
-import copy
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks import MalformedState
-from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.layout import Layout, went
@@ -13,7 +11,6 @@ from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.domain.entities import IllegalFact
 
 
@@ -35,25 +32,11 @@ class VerifyReport:
     `end` is where the valid records end: a torn tail (a crash's, which the
     next start cuts) is accepted and not counted.
 
-    `sections_restored`: True when a config was given, so every check it
-    configures restored its section of the newest snapshot, as a start does
-    (sections of checks it doesn't configure are none of its checks', at a
-    start too). An older snapshot's sections no check decodes, here or at
-    a start: they are held to the codec's framing and, with the rest of
-    their segment, to the chain hash. False without a config: the newest
-    snapshot's sections were checked at the codec level only too, their
-    framing and not their contents. On the report, not
-    only in the CLI's line, so every caller learns what was checked from
-    what it gets back. Options were a bool (this: what the caller chose,
-    which decides what a start of that shard would check), the config
-    itself (a report would then hold stateful checks) or the number of
-    sections restored (it says more, but ties the report to the store's
-    insides for what the caller needs as yes or no).
-
     `quarantined`: one line per check the read-only replay quarantined, made
     or obeyed, in the store's order: `<identity> quarantined at LSN <n>:
     <error type>: <message>`. A check that doesn't reproduce its record
-    (DecisionMismatch, docs/adr/0049) is a check's problem, not damage, so
+    (DecisionMismatch, docs/adr/0049), or whose definition this release cannot
+    run (InvalidDefinition), is a check's problem, not damage, so
     it is reported, not refused.
 
     `beyond_retention`: one line per fact that cites a definition whose segment
@@ -66,12 +49,11 @@ class VerifyReport:
     segments: int
     start: int
     end: int
-    sections_restored: bool
     quarantined: tuple[str, ...] = ()
     beyond_retention: tuple[str, ...] = ()
 
 
-def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
+def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
     """Read the whole retained log as a full-read start does, changing nothing;
     WALCorrupted, naming the segment and the check, on any mismatch.
 
@@ -81,11 +63,10 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     `.col`'s physical hash, the catalog against them, every snapshot's scraping
     section, definitions in force and manifest against the replay up
     to it, each fact that ends a definition against the one it cites, the audit
-    not leading the log, and, with `config`, each check's section of the newest
-    snapshot (the store restores them; an older snapshot's are framed by
-    the codec and held by the chain hash). With None no check decodes its
-    section: the sections are checked at the codec level only (their
-    framing), and the report says so (`sections_restored`). It is the
+    not leading the log, and the sections of the checks that the definitions in the
+    log make: every one of the newest snapshot, and of the first snapshot those of
+    the checks that ended since. The others' of an older snapshot are framed by
+    the codec and held by the chain hash. It is the
     full read (`LogReader(full_read=True)`, the tests' oracle) under a
     read-only store, so it accepts exactly what a full-read start accepts.
 
@@ -182,28 +163,19 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
         """One full read under a read-only store: the report and the segments it read
         whose file went since (LogReader.gone), or what refused it."""
-        # Fresh checks for each pass: a check is stateful (see open_store),
-        # and a pass that failed half way has fed them. Options were asking for a
-        # config per pass (a factory in the signature, for what a copy does) or
-        # copying the given one's checks, unused until here (this).
-        checks = copy.deepcopy(config.checks) if config is not None else ()
         log = LogReader(medium, full_read=True)
         try:
-            store = TimeSeriesStore(log, checks)
+            store = TimeSeriesStore(log)
             starts = log.replay_starts()
-            # Every projection here is a check (the store is given the config's
-            # checks and nothing subscribes): the filter only says so to the types.
+            # Checks alone: the store is given no other projection.
             quarantined = tuple(
-                f"{q.projection.identity} quarantined at LSN {q.lsn}: "
-                f"{q.error.type}: {q.error.message}"
+                f"{q.identity} quarantined at LSN {q.lsn}: {q.error.type}: {q.error.message}"
                 for q in store.quarantined
-                if isinstance(q.projection, DecidingProjection)
             )
             report = VerifyReport(
                 len(starts),
                 starts[0],
                 log.replayed_to(),
-                sections_restored=config is not None,
                 quarantined=quarantined,
                 beyond_retention=tuple(map(_beyond, log.beyond_retention())),
             )

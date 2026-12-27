@@ -2,7 +2,7 @@
 durable, written after each sample in its record, and compared again once
 the sample is applied, live and on replay.
 
-`Deciding` is the tentative side. Per batch it asks each applied check's
+`Deciding` is the tentative side. Per batch it asks each running check's
 `CheckScratchpad` what a sample will make it decide, on an overlay that leaves
 the check as it was, so the decisions can be encoded with their sample:
 one record holds both, durable together or not at all, with no second sync
@@ -14,7 +14,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 `closings`, `audit_order`) is here, next to how it was decided.
 """
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeIs
 
@@ -50,14 +50,13 @@ from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
 class Deciding:
-    """One batch's tentative decisions, across the checks whose identities are
-    applied (only theirs are recorded, as only theirs are audited).
+    """One batch's tentative decisions, across the running checks.
 
-    A series the store knows goes to the checks of its route, as its sample
-    will after the write; one defined earlier in this batch has no route
-    yet, so it goes to the checks that observe it (all of them for a check
-    with no `observes`). Asking the store's own question (`wants`, which
-    routes its samples too) keeps the tentative route the applied one.
+    A series the store knows goes to the checks that follow it, as its sample
+    will after the write; one defined earlier in this batch has no followers
+    yet, so it goes to the checks that observe it. Asking the store's own
+    question (`wants`, which routes its samples too) keeps the tentative route
+    the applied one.
 
     Per sample the decisions come in the canonical order the log refuses
     any other in (decision_codec.CanonicalOrder): by identity, the string
@@ -78,20 +77,13 @@ class Deciding:
 
     def __init__(
         self,
-        by_id: Mapping[int, DecidingProjection],
-        applied: Collection[str],
-        routes: Mapping[SeriesId, Sequence[Projection]],
+        checks: Mapping[str, DecidingProjection],
+        followers: Mapping[SeriesId, Mapping[str, DecidingProjection]],
     ) -> None:
-        # The store's own collections, not a copy filtered here: filtering
-        # all `checks` per batch is work for every check configured, and with
-        # one sample per batch (the push model) that is per sample. A sample's
-        # work must grow with the checks it is routed to only, so a check is
-        # asked whether it is applied when a sample reaches it. `by_id` holds
-        # the checks by id, in configured order (a route holds plain
-        # projections too); its values are the checks, so they are passed
-        # once and cannot disagree with the lookup.
-        self._by_id, self._applied = by_id, applied
-        self._routes = routes
+        # Both by identity, and the store's own collections, not copies: with one sample per
+        # batch (the push model) a copy is work per sample for every check there is. A
+        # sample's work must grow with the checks that follow its series only.
+        self._checks, self._followers = checks, followers
         self._scratchpads: dict[int, CheckScratchpad] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
@@ -105,15 +97,6 @@ class Deciding:
         """The decisions of one unit (`[ScrapingLeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
 
-        def _deciding(projection: Projection) -> DecidingProjection | None:
-            # The check itself, found by id: typed by the lookup, O(1), so a
-            # sample's work grows only with its route. Options were an
-            # isinstance against the runtime-checkable Protocol (it inspects
-            # every member, per routed projection per sample) or a TypeGuard
-            # on the id alone (the type checker told, not shown).
-            check = self._by_id.get(id(projection))
-            return check if check is not None and check.identity in self._applied else None
-
         def _scratchpad(check: DecidingProjection) -> CheckScratchpad:
             if (scratchpad := self._scratchpads.get(id(check))) is None:
                 scratchpad = self._scratchpads[id(check)] = check.scratchpad()
@@ -125,17 +108,13 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c
-                        for c in self._by_id.values()
-                        if wants(c, labels) and c.identity in self._applied
+                        c for c in self._checks.values() if wants(c, labels)
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
                     route = self._defined.get(series_id)
                     if route is None:
-                        route = [
-                            c for p in self._routes[series_id] if (c := _deciding(p)) is not None
-                        ]
+                        route = [*self._followers.get(series_id, {}).values()]
                     # In route order, as apply will meet them: the store
                     # quarantines the checks that raised in that order.
                     for check in route:
@@ -210,17 +189,15 @@ def is_observer(projection: Projection) -> TypeIs[Observer]:
 
 def withheld(event: DomainEvent, projection: Projection) -> bool:
     """Whether a warm-up passes a fact by, as the live dispatch never told the projection
-    of it: the facts of delivery and of the scrapers go to no Observer, and those about the
-    store itself (a problem, a compacted segment), a check's recorded decisions, and its
-    definition and removal go to neither an Observer nor a check.
-
-    Both are asked: a DecidingProjection need not declare `observes`, and the live dispatch
-    tells such a check none of the latter either."""
+    of it: the facts of delivery and of the scrapers, those about the store itself (a
+    problem, a compacted segment), a check's recorded decisions, and its definition and
+    removal go to no Observer."""
     match event:
-        case Delivered() | ScrapingLeaderChanged() | ScrapersConfigApplied():
-            return is_observer(projection)
         case (
-            CheckQuarantined()
+            Delivered()
+            | ScrapingLeaderChanged()
+            | ScrapersConfigApplied()
+            | CheckQuarantined()
             | DeliveryFailed()
             | DeliveryRestored()
             | SegmentCompacted()
@@ -229,7 +206,7 @@ def withheld(event: DomainEvent, projection: Projection) -> bool:
             | CheckDefined()
             | CheckRemoved()
         ):
-            return is_observer(projection) or isinstance(projection, DecidingProjection)
+            return is_observer(projection)
         case _:
             return False
 
@@ -256,8 +233,8 @@ class DecisionLedger:
     or of the log). Compared in order, by `==`: the canonical order is part
     of what was recorded, so a set would let a reordered record through. An
     identity not among those that applied the sample is not compared:
-    before the hot tail, held until its snapshot, warming up, quarantined
-    or removed, its check decided nothing to hold the record to.
+    waiting for its snapshot, quarantined or ended, its check decided
+    nothing to hold the record to.
 
     It takes an entry's parts (the LSN, the event, the cause by keyword),
     not the entry. Why: the store's dispatch matches on `entry.event`, which
@@ -352,10 +329,11 @@ class DecisionLedger:
 
 
 class Stopped(Protocol):
-    """A projection out of dispatch from `lsn` on (the store's Quarantine)."""
+    """A projection out of dispatch from `lsn` on (the store's Quarantine); None for the
+    check of bytes that cannot run, which was never in it."""
 
     @property
-    def projection(self) -> Projection: ...
+    def projection(self) -> Projection | None: ...
     @property
     def lsn(self) -> int: ...
     @property
@@ -396,20 +374,6 @@ def inert(decision: Decision, quarantined: Iterable[Stopped], *, cause: int | No
         and (q.lsn < cause or (q.lsn == cause and q.error.type != DecisionMismatch.__name__))
         for q in quarantined
     )
-
-
-def compared(identity: str, lsn: int, applied: Collection[str], ended: Mapping[str, int]) -> bool:
-    """Whether what a check decides at `lsn` is held to the record (docs/adr/0049):
-    its identity applied, and its history continuous with the one that
-    recorded it, which is past the last fact that ended it: its removal, or
-    another definition of its name (`ended`, by identity)."""
-    # Applied alone is not enough. Defined again after its end, a check warms
-    # up over the hot tail and decides where the record holds nothing of it
-    # (or what a check whose state was never this one recorded), so it is
-    # held to the record only from that end on. Live, every check is
-    # past it. Options were comparing every applied identity (a check
-    # coming back would be refused at the next start) or this.
-    return identity in applied and lsn > ended.get(identity, -1)
 
 
 class DecisionMismatch(Exception):
@@ -456,13 +420,11 @@ def closings(
     lsn: int,
     drop: SeriesDropped,
     checks: Iterable[DecidingProjection],
-    applied: Collection[str],
     labels: Mapping[SeriesId, Labels],
 ) -> list[Audited]:
     """The phase closings a drop made the checks decide, drained from each, as the
-    audit holds them: those of applied identities, with the dropped series'
-    `labels` (the registry's, taken before it forgot them) and the drop, at
-    its `lsn`.
+    audit holds them: with the dropped series' `labels` (the registry's, taken before
+    it forgot them) and the drop, at its `lsn`.
 
     Derived at the drop's LSN, never recorded in the WAL: only a sample's
     decisions are, and a drop's closings follow from the drop the way a
@@ -471,7 +433,6 @@ def closings(
         Audited(lsn, change, (labels[change.series_id],), drop=drop)
         for check in checks
         for change in check.decided()
-        if check.identity in applied
     ]
 
 

@@ -90,7 +90,7 @@ class ReadableLog(Protocol):
     def hot_tail_start(self) -> int:
         """The newest closed segment's start (the active one's if none is closed).
 
-        Asked of every log, not only one with segments: a check warming up
+        Asked of every log, not only one with segments: a plain projection warming up
         gets no sample below it (subscribe, and recovery once every event
         `recover` gave was read). A log without segments is all hot tail: 0."""
         ...

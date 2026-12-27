@@ -18,7 +18,10 @@
   no `ConfigApplied`; a definition and a removal say what runs, each at its own
   LSN, and the pages, the answers and `explain` tell a check by them; amended
   2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): a start
-  writes as many of them to a record as fit
+  writes as many of them to a record as fit;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  a check that comes announces nothing
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -301,3 +304,15 @@ stay open at a receiver. `subscribe` is a test tool.
 
 Record type 10 is refused as unknown, and is never given to another record: an older log would be
 read as something it does not say.
+
+## Amended 2026-12-27: a check that comes announces nothing
+
+A check judges from its definition on (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). It is given no sample from before, so nothing is
+decided in a warm-up and there is nothing to announce: a definition closes the version it replaces, and
+decides nothing else. An edited check that is firing is closed at its definition, and opens again at the
+next sample of its series, or after its debounce. "Not announcing new identities", which this record
+rejected, left an alert closed for as long as its problem lasted. That does not come back: the new
+version is given every later sample, and the first over the threshold counts.
+
+A start builds its checks from the definitions in the log. The config only says which should be in
+force. `subscribe` refuses a check, so there is none that no fact defines.

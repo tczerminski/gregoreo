@@ -2,7 +2,10 @@
 
 - Status: Accepted (the read side, the explorer's lanes, is planned); amended 2026-12-26 by
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a returning check is
-  compared past the last fact that ended it
+  compared past the last fact that ended it;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  which decisions a replay compares
 - Date: 2026-12-15
 - Refines: [0001](0001-wal-is-the-source-of-truth.md) (a decision is now a
   record, not only a replay's result), [0031](0031-audit-log.md) (the audit
@@ -302,3 +305,13 @@ another version of its name. Both are dispatched, so a sample's comparison ends 
 other entry. On the way back from a quarantine the first restart writes the removal, which closes the
 alerts, and the second a definition, which announces those that fire. A definition's announcements
 are still no entries.
+
+## Amended 2026-12-27: a life is compared from its beginning
+
+A check that comes back begins a new life with nothing seen (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), live and on replay alike.
+So its decisions are compared from its definition on, and no rule has to leave out those of a warm-up. A
+version that ended in the hot tail runs on replay too, and is compared to its end. A mismatch there
+writes no fact, as it is no problem of today.
+
+The way back from a quarantine is the same: remove the check and add it again. It begins anew, and its
+alert opens at the next sample over the threshold.

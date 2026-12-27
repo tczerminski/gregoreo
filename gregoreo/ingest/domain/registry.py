@@ -90,10 +90,6 @@ class SeriesRegistry:
         """A defined series' labels; KeyError for one that isn't."""
         return self._by_id[series_id].labels
 
-    def last_timestamp(self, series_id: SeriesId) -> int:
-        """The newest sample time of a defined series (every series has one)."""
-        return self._last[series_id]
-
     def last_timestamps(self) -> dict[SeriesId, int]:
         return dict(self._last)
 

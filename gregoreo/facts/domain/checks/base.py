@@ -55,9 +55,8 @@ class AlertTransition:
 
     `series_id`, `labels` and `value` are the sample that changed the
     alert, as context: which series fired it or resolved it. `value` is
-    None when no sample decided: a definition did (a new identity announcing
-    what is firing where its warm-up ended), or a drop did (the group's
-    last firing series was dropped, docs/adr/0030); `series_id` and
+    None when no sample decided: a drop did (the group's last firing series
+    was dropped, docs/adr/0030), or a definition (see Cause.CHECK_DEFINED); `series_id` and
     `labels` are then a series of the group in that state, or the one
     dropped. Why None, not NaN as before: NaN != NaN, so such a decision
     never compared equal to itself, and a value that means "none" should
@@ -102,8 +101,7 @@ class AlertTransition:
 class Alert:
     """Where one group's alert is now, and a series of the group that shows it.
 
-    What a new identity announces when it is applied (docs/adr/0026): warm-up
-    discards its decisions, so only its state says where it is. `series_id`
+    A check's own answer to where it stands, beside the decisions that led there. `series_id`
     and `labels`: the lowest-numbered series of the group in `state` (FIRING),
     or of the group (OK); the same on every recovery path, as the series'
     states are.

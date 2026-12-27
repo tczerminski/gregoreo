@@ -89,7 +89,7 @@ class MemoryEventLog(EventLog[int]):
 
     @override
     def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
-        # A warm-up reads the log (subscribe, from the hot tail: 0 here)
+        # A plain projection's warm-up reads the log (subscribe, from the hot tail: 0 here)
         # before anything is written: then there is no history to keep, and
         # nothing is the true answer. After a write, history is what this
         # log leaves out. Recovery never calls it: no replay starts.

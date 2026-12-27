@@ -1,5 +1,5 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> --socket <path>`,
-`python -m gregoreo verify --data <dir> [--config <dir>]`,
+`python -m gregoreo verify --data <dir>`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
 `python -m gregoreo query --data <dir> [--host 127.0.0.1] [--port 9091]`,
 `python -m gregoreo deliver --data <dir> --journal <file> --socket <path>` and
@@ -45,14 +45,11 @@ until a client of its port, `deliver`, reports it as delivered.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
-lock, so it runs beside `ingest`. `--config` adds each check's section of
-the newest snapshot to what is checked (older snapshots' are framed by the
-codec and held by the chain hash); without it the sections are checked at
-the codec level only, and the line says so. Exit codes:
-- 0, and one line on stdout, `verified N segments, LSN [START, END)`,
-  followed without `--config` by `; check sections checked at the codec
-  level only (no --config)`. Then a line for each fact whose cited definition is
-  beyond retention, and for each check quarantined.
+lock, so it runs beside `ingest`. It needs no config: the log defines the
+checks whose sections it restores. Exit codes:
+- 0, and one line on stdout, `verified N segments, LSN [START, END)`.
+  Then a line for each fact whose cited definition is beyond retention, and for
+  each check quarantined.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 75 (EX_TEMPFAIL) when the log changed under every pass (beside a busy
@@ -61,7 +58,7 @@ the codec level only, and the line says so. Exit codes:
   damaged; run it again later.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
   read (a segment included), or holding no log (none of its files, or one
-  caught mid-creation, with nothing acknowledged); a bad `--config`. One
+  caught mid-creation, with nothing acknowledged). One
   line on stderr. A directory that kept the log's catalog but lost every
   segment is 65, as for `ingest`: data was acknowledged and is gone.
 - 70 for any other OSError (EIO), as for `ingest`.
@@ -301,7 +298,6 @@ def main(
     run.add_argument("--socket", required=True, help="serve the ingest port on a Unix socket here")
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
-    check.add_argument("--config", help="the shard's config: its checks' sections are checked")
     why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
     why.add_argument("check", help="the check's name")
     why.add_argument(
@@ -338,7 +334,6 @@ def main(
     def _verify() -> str:
         """What `verify` prints: its line, then one per quarantine its replay found;
         or a refusal (65 for a mismatch of the log's bytes)."""
-        config = None if args.config is None else _config(Path(args.config))
         data = Path(args.data)
         try:
             medium = DiskMedium(data, base_of, read_only=True)
@@ -346,7 +341,7 @@ def main(
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
         with medium:
             try:
-                report = verify_log(medium, config)
+                report = verify_log(medium)
             except LogNotCreated as error:
                 # No log, or one caught mid-creation (a crash before its first
                 # snapshot, or `ingest` creating it now): nothing was acknowledged,
@@ -374,14 +369,6 @@ def main(
                     f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
                 ) from None
         line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
-        # Said, not left out: an operator reads "verified" as "everything was
-        # checked". On the same line, so a script reads the whole verdict in the
-        # first one, and on stdout with it: it qualifies the success, it reports no
-        # failure. Options were requiring --config (verify then can't run without
-        # the shard's repo, on a host that has only the data), saying nothing
-        # (a silent gap), or saying so (this).
-        if not report.sections_restored:
-            line += "; check sections checked at the codec level only (no --config)"
         return "\n".join([line, *report.beyond_retention, *report.quarantined])
 
     def _explain() -> str:

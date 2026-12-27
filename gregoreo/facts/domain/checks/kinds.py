@@ -16,8 +16,9 @@ class Cause(Enum):
     """What decided an alert transition: the record at its LSN (docs/adr/0030).
 
     SAMPLE: a sample moved a series. CHECK_DEFINED: a definition announced where the
-    alert of a check it gave a first or another version stands. SERIES_DROPPED: the last
-    firing series of the alert was dropped.
+    alert of a check stands; no store decides that any more, as a check judges from its
+    definition on (docs/adr/0089). SERIES_DROPPED: the last firing series of the alert was
+    dropped.
     """
 
     SAMPLE = "sample"

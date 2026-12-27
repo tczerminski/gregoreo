@@ -5,11 +5,11 @@ Why the audit and not the WAL's tail: `ingest` writes the audit after each
 WAL write and before acknowledging it, so the audit does not lag, and it
 already holds each notification readable on its own (labels, not series
 IDs). The WAL holds a sample's decisions (ADR 0049), but not every
-notification: a definition's announcements, a dropped series' closings and
-`CheckClosing` are derived by `ingest` and written to the audit only, and
-a decision in the WAL would need its series' labels resolved from the
-definitions. Once a planned `audit` process makes the audit lag, `deliver`
-moves to the WAL's tail.
+notification: a dropped series' closings and `CheckClosing` are derived
+by `ingest` and written to the audit only, and a decision in the WAL
+would need its series' labels resolved from the definitions. Once a
+planned `audit` process makes the audit lag, `deliver` moves to the
+WAL's tail.
 
 Why a start goes on from what the audit says is owed, and from nothing else: a notification that
 was reported is in the audit as `Delivered`, whatever the sink holds or can say. Options were

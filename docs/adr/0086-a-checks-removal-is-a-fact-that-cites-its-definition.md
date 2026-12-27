@@ -5,7 +5,10 @@
   [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, a definition
   cites the one it replaces, and a start writes as many facts to a record as fit; amended 2026-12-27
   by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): `Entities.judge` decides
-  which fact a report is, and all definitions together have a limit of bytes
+  which fact a report is, and all definitions together have a limit of bytes;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  a definition announces nothing
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
@@ -342,3 +345,13 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 - A removal reaches the projections a definition reaches: neither an observer nor a check.
 - Reading a log keeps the name and version of each `CheckDefined` it met, in memory, until it
   ends.
+
+## Amended 2026-12-27: a definition announces nothing
+
+"An announcement's cause is the definition" is of the past: no store announces an alert any more (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). The cause keeps its name and code in the formats. A quarantine still comes right after the
+record with the definition it is about, now for one reason: the audit must not show a check defined and
+be silent that it was out.
+
+The alert that was owed for ever after two cuts and a config that came back cannot arise. A definition
+decides the same whichever start reads it.

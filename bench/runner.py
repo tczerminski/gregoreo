@@ -29,7 +29,7 @@ from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
-from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, canonical
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
@@ -177,7 +177,8 @@ def bench_store(
     without checks takes a list too, so that the two write paths differ by the checks alone."""
     alerts = Alerts(decisions.append)
     if mode == "memory":
-        yield TimeSeriesStore(MemoryEventLog(), [*checks, alerts])
+        definitions = {check.name: canonical(check) for check in checks}
+        yield TimeSeriesStore(MemoryEventLog(), [alerts], definitions=definitions)
     elif mode in ("wal", "wal-batch"):
         # The one write path, as `ingest` runs it: segments of the default
         # size and the default TTL, on a DiskMedium in a temporary directory.

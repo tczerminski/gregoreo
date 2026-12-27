@@ -9,7 +9,10 @@
   amended 2026-12-23 by [0075](0075-a-log-reader-and-a-log-writer.md) (where
   the code is now); amended 2026-12-25 by
   [0082](0082-delivered-names-its-notifications.md) (how a start finds what is owed);
-  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): a start does not deliver
+  amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): a start does not deliver;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  a start's checks come from the log, and `verify` takes no config
 - Date: 2026-12-12
 - Scope: stage 1 of cold storage, with no backend and no network; stage
   2 (backends as output adapters) is a project of its own
@@ -764,3 +767,12 @@ refused by their numbers.
 longer ends with a delivery round. Its last write is a `DeliveryRestored`, if a delivery problem
 is open and nothing is owed. `deliver()` is `roll_and_retain()`, the end of a batch and of a drop.
 A start still never rolls, for the reasons above.
+
+## Amended 2026-12-27: the checks come from the log
+
+A start builds each check from its definition in the log (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), and the one in force at the
+newest snapshot takes its section there. One whose life began before the hot tail and ended before the
+newest snapshot takes its section in the first snapshot, and runs to its end. No check warms up.
+
+So `gregoreo verify` restores every section with no config. `--config` is gone, with `sections_restored` and
+the line `check sections checked at the codec level only`.

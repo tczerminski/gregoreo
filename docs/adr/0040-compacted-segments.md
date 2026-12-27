@@ -11,7 +11,10 @@
   measured again on Linux, 2026-12-20; amended 2026-12-22 by
   [0072](0072-ingest-has-one-thread.md): how a compaction is driven; amended
   2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
-  what a check subscribed again gets back
+  what a check subscribed again gets back;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  checks do not warm up
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -928,3 +931,10 @@ What moves it is new:
 
 The states and transitions are in
 [compaction.md](../../gregoreo/compact/docs/compaction.md#the-compactors-states).
+
+## Amended 2026-12-27: checks do not warm up
+
+"The hot tail" above holds for plain projections alone. A check is given only what was written after its
+definition (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), whichever segment that is in, so what it decides does not depend on where
+segments rolled. A check with no section in the newest snapshot, in force there and not quarantined, is
+damage and no longer a reason to warm up. The hot tail stays what a start replays.

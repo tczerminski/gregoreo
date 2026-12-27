@@ -2,7 +2,10 @@
 
 - Status: Accepted; amended 2026-12-26 by
   [0085](0085-a-checks-definition-is-a-fact.md) (a second reason to raise the number) and
-  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check)
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check);
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  what a bump does to an open alert
 - Date: 2026-12-16
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (what a check's version hashes),
@@ -103,3 +106,10 @@ Option 3.
   so no log holds the old ones (ADR 0042).
 - A second check type, if one ever came (ADR 0043 says none will), would
   carry its own number.
+
+## Amended 2026-12-27: an alert opens again at a sample
+
+A bump defines each check anew. That closes every open alert, and announces none (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): each
+opens again at the next sample of its series, or after its debounce. The number itself stays 1 with that
+change, though a check is given other samples than before: no log written under the older rule can be
+read, as the formats changed with it. With logs deployed, such a change is a new number.

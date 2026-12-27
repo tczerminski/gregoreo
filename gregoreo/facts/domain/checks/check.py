@@ -32,7 +32,7 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # replay, differ, and be quarantined for a DecisionMismatch: with one check
 # type, the whole fleet at once, with no way back but removing and re-adding
 # each check. Bumping this number instead changes every check's
-# identity: each warms up and is announced as a new check (docs/adr/0056).
+# identity: each is closed and begins as a new check (docs/adr/0056, 0089).
 # Bump it with any change to what the series phase machine decides;
 # a change that decides the same (a refactor, a comment) keeps it.
 # Bump it too if `check_of` is to refuse a definition it accepted under this
@@ -212,6 +212,12 @@ class Check:
     @property
     def max_gap(self) -> int | None:
         return self._machine.max_gap
+
+    @property
+    def matcher(self) -> Mapping[str, str]:
+        """The labels a series must have for this check to track it: a copy, as another matcher
+        is another check."""
+        return dict(sorted(self._matcher))
 
     @property
     def independent_by(self) -> tuple[str, ...]:

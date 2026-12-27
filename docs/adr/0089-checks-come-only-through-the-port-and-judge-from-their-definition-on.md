@@ -1,0 +1,150 @@
+# 89. Checks come only through the port, and judge from their definition on
+
+- Status: Accepted. The first half is built in part: a start builds its checks from the log, but
+  still writes what its config changes. That definitions come through the port alone is planned.
+- Date: 2026-12-27
+- Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
+  announces nothing), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition),
+  [0040](0040-compacted-segments.md) ("The hot tail": checks do not warm up),
+  [0042](0042-local-recovery.md) (a start's checks come from the log, and `verify` takes no config),
+  [0049](0049-decisions-are-facts-in-the-wal.md) (which decisions a replay compares),
+  [0056](0056-evaluation-semantics-number.md) (what a bump does to an open alert),
+  [0069](0069-dead-code-is-a-gate.md) (what `subscribe` is kept for),
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) ("An announcement's cause is
+  the definition")
+- Builds on: [0085](0085-a-checks-definition-is-a-fact.md) (a definition is a fact, whole),
+  [0087](0087-a-bundle-of-reported-facts-is-one-record.md),
+  [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) (a client reports definitions
+  as a bundle)
+
+## Context
+
+A definition of a check is a fact in the log. Yet a start took its checks from the config, and only
+compared them with the log. Two things did not fit.
+
+**What a definition decided depended on who read it.** A check that came was given the samples of the
+hot tail (its *warm-up*), what it decided there was dropped, and its definition announced the alerts that
+fired at the end. That was worked out from the check object the config gave. A start with another
+config had no such object. Take `cpu{host=a}` at 1.0, and `b` with a threshold of 0.5:
+
+1. A start defines `b` at 0.5 and is cut before the audit has it.
+2. A start whose config has `b` at 0.7 catches the audit up. It has no `b` at 0.5, so it writes the
+   definition and no alert, and is cut too.
+3. A start with 0.5 again owes the alert at that definition's LSN, which the audit has passed.
+   `ingest` owed it for ever, and nobody was told.
+
+**A warm-up is too long for a running shard.** Checks are to come through the ingest port, while samples
+do. `ingest` has one thread (ADR [0072](0072-ingest-has-one-thread.md)), and its clients wait 10
+seconds for an acknowledgement. One pass over a full hot tail, two segments of 64 MiB with 5.4 million
+samples, took 17.7 s, and 18.4 s in an earlier run; 6.4 s for a check that matches nothing.
+
+What a warm-up gave was no promise either. The hot tail is two segments by size: minutes on a busy
+shard, days on a quiet one. Whether a check with a debounce of ten minutes fired at once depended on
+how much its neighbours wrote.
+
+## Decision
+
+**A check judges from its definition on.** It begins where its `CheckDefined` stands in the log. It
+follows each live series that its matcher takes, each in the phase `ok` with nothing seen. It is given no
+sample from before its definition, neither the hot tail's nor the newest one the registry holds. Its first
+decision is made by the first sample written after the definition, and is an ordinary decision of that
+sample: in its record, with the cause `sample`.
+
+**A definition decides one thing:** the closing of the version it replaces, if there is one. Nothing is
+announced. So no store makes a `Cause.CHECK_DEFINED` any more.
+
+One rule holds for every definition, whether a start wrote it or a client reported it, as a replay
+cannot tell the two apart.
+
+### What a user sees
+
+| Case | Before | Now |
+|---|---|---|
+| a new check, no debounce, a series over the threshold | fires at the definition | fires at the next sample of the series, one scrape later |
+| a new check with a debounce of ten minutes, a series over the threshold for an hour | at once if the hot tail held ten minutes, else later | after ten minutes of data |
+| the threshold changed under an open alert, no debounce | closed, and a new alert at the definition | closed at the definition, and a new alert at the next sample |
+| the same with a debounce | closed, and a new alert at once if the hot tail held enough | closed, then a gap as long as the debounce, then a new alert: a second page |
+
+The last row is the price. An edit of a check with a long debounce, while its alert is open, tells the
+receiver "closed" and is silent until the debounce has passed again.
+
+### The options
+
+| Option | For | Against |
+|---|---|---|
+| the warm-up as it was | an edited check fires again at once | 17.7 s in which `ingest` serves nobody; depends on where segments rolled |
+| the warm-up in slices, between the frames of the port | the same, and nobody waits | a third long-running state in `ingest`; begun anew at each roll, so on a shard that fills a segment sooner than the pass ends the check never comes |
+| the newest sample of each series, which the registry holds, as a first step | no read of the log; a check with no debounce fires at the definition | not the same live and at a replay (below); opens an alert on a sample of any age; counts a duration from a sample older than the check; keeps the announcement, a decision that is in the audit alone |
+| from the definition on (chosen) | no read; the same on every path; each alert has its sample | the four cases above |
+
+**Why the registry's newest sample is not the same on every path.** A start evicts by the wall clock: a
+series whose newest sample is older than the TTL then holds none. A check defined after that start would
+find nothing. A later replay of the same definition seeds the registry from the snapshot, where the
+sample still is, and would find it. The *set* of live series at an LSN is the same on every path, as
+definitions and drops of series are facts, and that set is all a check takes.
+
+Cost of a beginning: one step for each pair of a new check and a series it takes, and no byte read
+from the log.
+
+### The life of a check
+
+A `CheckDefined` begins a *life*, and the fact that ends the definition (`CheckRemoved`, or the
+`CheckDefined` of another version) ends it. One life has one `Check` object, built from the bytes of the
+definition (`check_of`). The same bytes defined again after a removal are a second life, which knows
+nothing of the first. `Lives` in `gregoreo/ingest/application/lives.py` holds them.
+
+A replay gives a life what it had live:
+
+- One that begins in what is replayed is built where its definition stands.
+- One in force at the newest snapshot waits for that snapshot and takes its section there. All before
+  would only give the section again.
+- One that began before the hot tail and ended before the newest snapshot takes its section in the first
+  snapshot, and runs to its end. So the decisions recorded there are compared with what it decides
+  again, which had not been possible: the config no longer had the check.
+
+A check in force at a snapshot with no section there, and with no quarantine among the snapshot's
+problems that says why, is damage. The
+log is refused (`WALCorrupted`), naming the check and the snapshot. Options were to run it from the snapshot on
+with nothing seen (an alert it held open would close without a word), not to run it (a check that
+silently does nothing) or this.
+
+A mismatch in a life that has ended writes no fact. It is no problem of today, and there is
+nothing left to take out.
+
+### The config only says what should be in force
+
+`TimeSeriesStore` takes `definitions`, the canonical bytes by name, and `check_of`. It writes the
+facts that bring the log there, and `Lives` builds the checks from those facts as from any other.
+`None` leaves in force what the log says, and an empty mapping removes every check. A definition that is not
+acceptable, or two checks of one name, are refused before anything is written.
+
+The definitions in force may hold bytes that this release cannot run, written by another one. Such a
+check is quarantined at its definition (`InvalidDefinition`), once, and seen at `/status`. The others run.
+
+`gregoreo verify` needs no config to restore the sections: the definitions are in the log. It took
+`--config` for nothing else, so the option is gone, and with it the case of a report on sections that nobody
+restored.
+
+### `subscribe` is for plain projections
+
+A check given to a running store was defined by no fact, so nothing could end it, and the audit never held what
+it decided. `subscribe`, and the constructor's `projections`, now refuse whatever decides. A plain
+projection still warms up from the hot tail: it decides nothing, so nobody is told anything twice.
+
+### `EVALUATION_SEMANTICS` stays 1
+
+The number guards a log written under one rule and replayed under another (ADR 0056). There is no such
+log: the record of a definition, the snapshot and the audit changed their formats just before this, and older ones
+are refused by their numbers. The machine of a series decides as before; what changed is which samples
+a check is given. Once logs are deployed, a change of this rule is a new number.
+
+## Consequences
+
+- What `ingest` owes and what the audit says is owed can differ in one case only, a check that
+  breaks its contract at a drop of series ([gotchas](../gotchas.md)).
+- Every alert that opens names the sample that opened it, in the log and in the audit.
+- A release that raises `EVALUATION_SEMANTICS` closes every open alert. Each opens again at its series'
+  next sample, or after its debounce.
+- A series with no new sample opens nothing for a new check, however far over the threshold it stands.
+- A start with a new check reads the log no more than one with none.
+- The formats keep `check_defined` as a cause. Its removal is a change of formats of its own.

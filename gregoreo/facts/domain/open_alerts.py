@@ -32,13 +32,9 @@ class OpenAlerts:
 
     One entry per alert (docs/adr/0028): a group of `independent_by` values,
     the empty group for a check without it. Decided means a decision the
-    store kept, delivered or still owed. Fed by the kept decisions of
-    applied identities (live and replayed alike: a check added with
-    subscribe is known to receivers only through what was delivered), by
-    every Delivered, and by every check-level closing (`close`). The store
-    asks it where a new identity starts from when it announces: for a check
-    it never ran, nothing; for one subscribed at runtime, what that one told
-    receivers.
+    store kept, delivered or still owed. Fed by the kept decisions (live and
+    replayed alike), by every Delivered, and by every check-level closing
+    (`close`).
 
     Newest by LSN, not by arrival: replay drains checks in bulk, so a
     delivery of an old decision can arrive after a newer decision of the
