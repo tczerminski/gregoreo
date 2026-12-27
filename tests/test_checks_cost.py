@@ -40,8 +40,10 @@ SNAPSHOT_END = RECORD
 # decided, the closed and the owed, no scrapers' config, and the counts of the leaders, the
 # problems, the manifest and the definitions.
 EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 4 * 4
-# Of a definition: SIGNATURE, AT and LENGTH, before its bytes.
+# Of a definition in a snapshot: SIGNATURE, AT and LENGTH, before its bytes.
 DEFINED = 1 + 8 + 2
+# Of one alone in its record: AT and the COUNT of facts, then KIND, SIGNATURE and LENGTH.
+ALONE = 8 + 4 + 1 + 1 + 2
 
 
 class CountsReads(FileOps):
@@ -169,7 +171,7 @@ def test_a_warm_up_on_a_shard_with_no_sample_reads_every_definition_before_it(
     ):
         read = _warm_up(store, ops, Check("up", {"__name__": "up"}, 0.5))
     head = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
-    assert list(read.values()) == [head + 3 * (RECORD + DEFINED + 145)]
+    assert list(read.values()) == [head + 3 * (RECORD + ALONE + 145)]
 
 
 # --- the snapshot of many checks --------------------------------------------------------

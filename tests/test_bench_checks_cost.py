@@ -27,7 +27,9 @@ SNAPSHOT_END = RECORD
 EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 4 * 4  # as in tests/test_checks_cost.py
 EMPTY_SEGMENT = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
 MANIFEST_ENTRY = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
-DEFINED = 1 + 8 + 2  # SIGNATURE, AT and LENGTH, before a definition
+DEFINED = 1 + 8 + 2  # SIGNATURE, AT and LENGTH, before a definition in a snapshot
+# Before one alone in its record: AT and the COUNT of facts, then KIND, SIGNATURE and LENGTH.
+ALONE = 8 + 4 + 1 + 1 + 2
 SERIES_TIME = 8 + 8 + 1 + 8 + 8  # a series' id, time and flag, its newest value and that LSN
 # A check in a snapshot: its identity (`c00000@` and 16 digits) and its state, each with its
 # LENGTH. The state: a COUNT, then the one series' id, LENGTH and phase.
@@ -100,7 +102,7 @@ def test_a_small_run_prints_every_row(
     assert rows["F3"] == {
         "passes": 3,
         "definitions": 6,
-        "bytes_read": 3 * EMPTY_SEGMENT + met * (RECORD + DEFINED + 250),
+        "bytes_read": 3 * EMPTY_SEGMENT + met * (RECORD + ALONE + 250),
         "reads": 2 * records,
         "records": records,
         "definitions_decoded": met,
@@ -123,7 +125,7 @@ def test_a_small_run_prints_every_row(
         # the second is a head alone.
         records = 3 + 1 + count
         head = 1 + payloads + 1
-        in_first = _series_and_sample(size) + count * (RECORD + DEFINED + size)
+        in_first = _series_and_sample(size) + count * (RECORD + ALONE + size)
         second = SEGMENT_HEADER + payloads * RECORD + snapshot + SNAPSHOT_END
         assert rows[f"R {name}"] == {
             "bytes_read": 3 * EMPTY_SEGMENT + 2 * in_first + 3 * second,
