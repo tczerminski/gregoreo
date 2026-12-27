@@ -201,6 +201,7 @@ def test_a_rule_that_is_not_recorded_is_not_replaced_by_another_one(
             assert drawn_in(section, "open") is drawn_in(section, "resolve") is None
             [why] = withheld_in(section)
             assert "no threshold definition recorded" in why
+            assert "sample" not in why
 
 
 # --- past a change of the check -------------------------------------------------------

@@ -1285,7 +1285,7 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
 
         definitions = main.by_id("definitions")
         heading = one(definitions.tagged("h2"), "h2").text().lower()
-        assert heading.startswith("definition"), heading
+        assert heading == "definition"  # an alert has one, so nothing to count
         assert definitions.tagged("details") == [], what
         [shown] = definitions.having("data-identity")
         assert shown.attrs["data-identity"] == e["identity"], what

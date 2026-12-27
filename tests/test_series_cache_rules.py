@@ -8,6 +8,7 @@ inside a read). The same answers on real stores: tests/test_series_cache.py.
 import copy
 import threading
 import time
+import tracemalloc
 from array import array
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
@@ -58,6 +59,7 @@ from gregoreo.query.application.single_flight import Flights
 from tests.audit_entries import delivery
 from tests.background import in_background
 from tests.test_broad_handlers import Dies
+from tests.traced_memory import tracing
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -364,6 +366,31 @@ def test_a_place_that_could_not_be_read_is_read_again() -> None:
     with pytest.raises(LogMoved):
         cache.last_sample(ANY, 120)
     assert cache.last_sample(ANY, 120) == 3
+
+
+def test_a_place_from_a_fact_on_is_kept_as_one_time() -> None:
+    """A group may have thousands of series, and the time of each would be kept for each fact."""
+    script, cache = _placed()
+    several = 2_000
+    script.queued = [_defined(120 + i, 2 + i, f"h{i}") for i in range(several)]
+    cache.poll()
+    script.written[100] += [(120 + several + i, 2 + i, 4 + i) for i in range(several)]
+    end = 120 + 2 * several
+
+    def _asked(facts: Iterable[int]) -> None:
+        for n in facts:
+            assert cache.last_sample(ANY, end + n, end - 1 - n) == 3 + several
+
+    with tracing():
+        _asked([0])
+        before, _ = tracemalloc.get_traced_memory()
+        _asked(range(1, 11))
+        after, _ = tracemalloc.get_traced_memory()
+        assert after - before < 100_000  # a time for each series and fact: 1.5 MB
+        # And they are kept: nothing is read again.
+        calls = len(script.calls)
+        _asked(range(11))
+    assert len(script.calls) == calls
 
 
 def test_the_places_kept_are_bounded() -> None:

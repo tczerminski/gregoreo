@@ -343,6 +343,7 @@ def test_a_diagram_whose_beginning_is_not_known_is_not_drawn_from_an_older_sampl
         if drawn_in(section, "open") is None:
             [why] = withheld_in(section)
             assert "samples" in why
+            assert "definition" not in why
         else:
             assert _opening(section) == "0.86 . FIRE ●"
         segment.write_bytes(whole)

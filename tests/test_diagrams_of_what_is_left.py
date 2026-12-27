@@ -84,6 +84,24 @@ def test_an_alert_whose_opening_is_past_retention_has_a_page(tmp_path: Path, sto
         assert re.search("retained|retention", why)
 
 
+def test_with_every_sample_past_retention_the_page_says_that_the_samples_are_missing(
+    tmp_path: Path,
+) -> None:
+    """The definition is recorded, and shown on the same page."""
+    now = [WALL]
+    with open_disk_store(
+        tmp_path / "data", [hot()], Receipts(), lambda: now[0], segment_size=512, retention=MINUTE
+    ) as store:
+        for i, value in enumerate([0.1, 0.95, 0.1, *[0.1] * 40]):
+            now[0] = WALL + i * STEP
+            store.append(A if i < 3 else B, now[0], value)
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert answer["definition"]["definition"]["threshold"] == hot().threshold
+    [why] = withheld_in(section)
+    assert "samples" in why
+    assert "definition" not in why
+
+
 def test_the_page_and_explain_of_an_alert_past_retention_are_served(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
