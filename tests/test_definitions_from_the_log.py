@@ -128,7 +128,7 @@ def test_each_version_of_a_name_is_answered_by_its_own_identity() -> None:
     eighty = CPU_READ | {"threshold": 80.0}
     explorer = folded(
         defined(1, CPU_90),
-        defined(3, CPU_80),
+        defined(3, CPU_80, replaces=1),
     )
     assert explorer.definition(CPU_90_IDENTITY) == CPU_READ
     assert explorer.definition(CPU_80_IDENTITY) == eighty

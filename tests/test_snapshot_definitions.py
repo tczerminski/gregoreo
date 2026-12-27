@@ -139,6 +139,26 @@ def test_a_newest_end_anywhere_before_the_snapshot_is_held(newest_end: int) -> N
     assert _held(section(newest_end=newest_end))
 
 
+def test_what_definitions_replaced_is_held_beside_an_end_and_one_in_force() -> None:
+    # Each LSN is one away from another that it must not be.
+    snapshot = _snapshot(
+        Recorded(800, defined(CPU_80), context=(500,)),
+        Recorded(502, defined()),
+        Recorded(900, defined(SEVERAL["up2"]), context=(501,)),
+        newest_end=499,
+    )
+    data = section(
+        item(800, stored_of(CPU_80, AT, 500)),
+        item(502, UP_DEFINED),
+        item(900, stored_of(SEVERAL["up2"], AT, 501)),
+        newest_end=499,
+    )
+    assert snapshot_codec.encode(snapshot) == sealed(body(data))
+    assert _held(data)
+    # A newest end of 0 is none, and so no LSN that a definition cites.
+    assert _held(section(item(900, stored_of(UP_07, AT, 0))))
+
+
 def test_a_snapshot_without_definitions_ends_in_a_count_of_zero() -> None:
     snapshot = empty_snapshot(LSN)
     assert (snapshot.definitions, snapshot.newest_end) == ({}, 0)
@@ -213,7 +233,30 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
         ),
         (lambda: _snapshot(Recorded(-1, defined())), "can't be encoded"),
         (lambda: _snapshot(Recorded(1, defined(at=2**63))), "can't be encoded"),
-        (lambda: _snapshot(Recorded(9, defined(), context=(9,))), "can't be encoded"),
+        (lambda: _snapshot(Recorded(9, defined(), context=(9,))), r"can't be encoded|LSN 9\b"),
+        (
+            lambda: _snapshot(
+                Recorded(300, defined(CPU_80)), Recorded(900, defined(), context=(300,))
+            ),
+            r"\b300\b",
+        ),
+        (
+            lambda: _snapshot(
+                Recorded(900, defined(CPU_80), context=(300,)), Recorded(300, defined())
+            ),
+            r"\b300\b",
+        ),
+        (
+            lambda: _snapshot(Recorded(900, defined(UP_07), context=(500,)), newest_end=500),
+            r"\b500\b",
+        ),
+        (
+            lambda: _snapshot(
+                Recorded(800, defined(CPU_80), context=(500,)),
+                Recorded(900, defined(UP_07), context=(500,)),
+            ),
+            r"\b500\b",
+        ),
         (lambda: _snapshot(newest_end=LSN), f"newest end.*{LSN}"),
         (lambda: _snapshot(newest_end=LSN + 1), f"newest end.*{LSN + 1}"),
         (lambda: _snapshot(Recorded(300, defined()), newest_end=300), "newest end.*300"),
@@ -234,6 +277,10 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
         "below LSN 0",
         "a time past an i64",
         "a definition that replaces itself",
+        "one that replaces another in force, which comes before it",
+        "one that replaces another in force, which comes after it",
+        "one that replaces what a removal ended",
+        "two that replace one",
         "a newest end at the snapshot's own LSN",
         "a newest end after the snapshot",
         "a newest end that is a definition",
@@ -339,6 +386,22 @@ DAMAGED: dict[str, tuple[bytes, str]] = {
         section(item(200, stored_of(UP_07, AT, 201))),
         "earlier",
     ),
+    "one that replaces another in force, which comes before it": (
+        section(CPU_ITEM, item(340, stored_of(UP_07, AT, 300))),
+        r"\b300\b",
+    ),
+    "one that replaces another in force, which comes after it": (
+        section(item(340, stored_of(CPU_80, AT, 100)), UP_ITEM),
+        r"\b100\b",
+    ),
+    "one that replaces what a removal ended": (
+        section(item(200, stored_of(UP_07, AT, 150)), newest_end=150),
+        r"\b150\b",
+    ),
+    "two that replace one": (
+        section(item(300, stored_of(CPU_80, AT, 150)), item(200, stored_of(UP_07, AT, 150))),
+        r"\b150\b",
+    ),
 }
 
 
@@ -401,6 +464,21 @@ def test_a_newest_end_with_a_bit_flipped_into_a_definition_s_lsn_is_corruption()
     held = [_held(flipped) for flipped in bits_flipped(data)]
     assert held[:64] == [False] + [True] * 11 + [False] * 52
     assert held[96:160] == [False] + [True] * 11 + [False] * 52
+
+
+def test_a_cited_lsn_with_a_bit_flipped_into_one_that_it_may_not_be_is_corruption() -> None:
+    # 500 is a bit from 501, 502 and 496: another's LSN, the newest end, and what another cites.
+    # With a bit above 2^8 set it is no longer below the 900.
+    data = section(
+        item(800, stored_of(CPU_80, AT, 496)),
+        item(501, UP_DEFINED),
+        item(900, stored_of(SEVERAL["up2"], AT, 500)),
+        newest_end=502,
+    )
+    assert _held(data)
+    at = 8 * data.index((500).to_bytes(8, "little"))
+    held = [_held(flipped) for flipped in bits_flipped(data)][at : at + 64]
+    assert held == [False, False, False] + [True] * 6 + [False] * 55
 
 
 def test_the_section_with_any_byte_inserted_anywhere() -> None:

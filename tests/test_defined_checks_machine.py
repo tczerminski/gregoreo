@@ -29,7 +29,8 @@ from hypothesis.stateful import (
 
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain.defined_checks import DefinedChecks, IllegalFact, NotDefined
+from gregoreo.ingest.domain.defined_checks import DefinedChecks, NotDefined
+from gregoreo.ingest.domain.reported import IllegalFact
 from tests.check_facts import AT
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule

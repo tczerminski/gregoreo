@@ -23,10 +23,10 @@ from gregoreo.facts.domain.events import Recorded
 from gregoreo.ingest.domain.defined_checks import (
     MAX_CHECKS,
     DefinedChecks,
-    IllegalFact,
     NotDefined,
     TooManyChecks,
 )
+from gregoreo.ingest.domain.reported import IllegalFact
 from tests.check_facts import (
     AT,
     CPU_80,

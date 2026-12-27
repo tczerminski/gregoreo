@@ -53,7 +53,7 @@ def _changed(before: bytes, after: bytes) -> tuple[Any, str]:
         GivenAudit(
             defined(10, before),
             firing(100, "cpu", old.version),
-            defined(200, after),
+            defined(200, after, replaces=10),
             removed(200, "cpu", old.version),
             firing(200, "cpu", new.version, cause=Cause.CHECK_DEFINED),
         )

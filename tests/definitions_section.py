@@ -8,7 +8,9 @@ and a decoder that agree on another one fail. The section is the last of the bod
     LSN u64 (of its CheckDefined) | LENGTH u32 | the stored definition (bundle_bytes.py)
 
 One definition a name, written before the snapshot, no two at one LSN. The newest end is
-before the snapshot too, and at the LSN of no definition. Around it:
+before the snapshot too, and at the LSN of no definition. What a definition replaced is no
+longer in force, was ended by it and not by a removal, and by it alone: so the LSN it cites is
+of no definition here, not the newest end, and cited by no other. Around it:
 VERSION u8 | BODY_LENGTH u64 | BODY_CRC32 u32, then the body, the whole cut into payloads of
 65,536 bytes. Every number is little-endian.
 """
@@ -89,5 +91,8 @@ def told_by(data: bytes, lsn: int = LSN) -> Told | None:
         return None
     lsns = {written for _, (written, *_) in found}
     if len(lsns) != len(found) or (newest_end and (newest_end >= lsn or newest_end in lsns)):
+        return None
+    cited = [one for _, (*_, cites) in found for one in cites]
+    if len(set(cited)) != len(cited) or lsns & set(cited) or (newest_end and newest_end in cited):
         return None
     return Told(newest_end, dict(found))

@@ -18,6 +18,7 @@ from gregoreo.__main__ import main
 from gregoreo.facts.domain import DropReason, SeriesId
 from gregoreo.facts.domain.audit import (
     AuditEntry,
+    CheckDefinedEntry,
     CheckRemovedEntry,
     DropCause,
     OperatorDropEntry,
@@ -28,19 +29,24 @@ from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.owed import Owed, audited
 from gregoreo.facts.infrastructure.audit_codec import write_records
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from tests.answering_port import AnsweringPort, Said, ack
 from tests.audit_entries import DB, V2, WEB, defined, firing, phase, removed, resolved, running
 from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
 from tests.check_lives import MINUTE, Shard
+from tests.definitions_kept import cpu
 from tests.deliver_runs import NEWS, arguments, assert_journaled, config_in, written
 from tests.explain_store import WALL, Receipts
+from tests.log_tools import verify_refuses
+from tests.medium_tools import files
 from tests.port_client import socket_directory
-from tests.stores import audit_writes, disk_events, open_disk_store
+from tests.stores import audit_writes, disk_events, open_disk_store, open_test_store, whole_records
 
 
 @pytest.mark.parametrize("again", [-1, -2], ids=["a decision twice", "an older one after it"])
@@ -127,7 +133,7 @@ def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_
     assert _read(*first) == first
     closing: list[AuditEntry] = [
         defined(1, CPU_90),
-        defined(2, CPU_80),
+        defined(2, CPU_80, replaces=1),
         _at(2, CPU_90_IDENTITY),
         _announced(2, CPU_80_IDENTITY),
     ]
@@ -176,8 +182,11 @@ def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
             phase(1, "up", up),
             firing(1, "up", up),
         ],
-        defined(1, CPU_80): [closings[1], *of_80],
-        defined(1, CPU_90): [closings[0], of_90],
+        defined(1, CPU_80, replaces=0): [closings[1], *of_80],
+        defined(1, CPU_90, replaces=0): [closings[0], of_90],
+        # A name's first ended nothing. An alert may still go on under it: its state is kept
+        # by the check's name.
+        defined(1, CPU_80): of_80,
         defined(1, UP): [of_up],
         OperatorDropEntry(1, 10, "gone", (WEB,)): _drops(DropReason.OPERATOR),
         OperatorDropEntry(1, 10, "", (WEB,)): [],
@@ -206,7 +215,7 @@ def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
 
     entries = list({entry: None for of in caused.values() for entry in of} | dict.fromkeys(caused))
     given = [entry for entry in entries if entry is not None]
-    assert len(given) == 21
+    assert len(given) == 22
     taken: set[tuple[AuditEntry, ...]] = set()
     for count in (1, 2, 3):
         for some in itertools.product(given, repeat=count):
@@ -223,8 +232,15 @@ def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
 @pytest.mark.parametrize(
     "entries",
     [
-        pytest.param([defined(1, CPU_80), _at(1, UP_IDENTITY)], id="closes another check"),
-        pytest.param([defined(1, CPU_80), _at(1, CPU_80_IDENTITY)], id="closes what it defines"),
+        pytest.param(
+            [defined(1, CPU_80, replaces=0), _at(1, UP_IDENTITY)], id="closes another check"
+        ),
+        pytest.param(
+            [defined(1, CPU_80, replaces=0), _at(1, CPU_80_IDENTITY)], id="closes what it defines"
+        ),
+        pytest.param(
+            [defined(1, CPU_80), _at(1, CPU_90_IDENTITY)], id="a name's first closes a version"
+        ),
         pytest.param(
             [defined(1, CPU_80), _announced(1, CPU_90_IDENTITY)], id="announces another version"
         ),
@@ -247,6 +263,39 @@ def test_a_removal_or_a_definition_with_what_it_did_not_decide_is_damage(
 ) -> None:
     with pytest.raises(WALCorrupted, match="audit"):
         _read(*entries)
+
+
+def test_a_definition_that_replaced_nothing_beside_what_it_ended_is_damage_to_every_reader() -> (
+    None
+):
+    """Whole records, so no CRC tells: only the definition's entry, stored as a name's first,
+    contradicts the closing beside it."""
+    m = MemoryMedium()
+    for threshold in (90.0, 80.0):
+        open_test_store(m, [cpu(threshold)]).close()
+    entries, whole = m.content(AUDIT), whole_records(m, AUDIT)
+    lsn, kind, payload = whole[-1]
+    first, closing = AuditScanner().feed(lsn, kind, payload)
+    assert isinstance(first, CheckDefinedEntry)
+    assert first.context != ()
+    assert isinstance(closing, CheckRemovedEntry)
+    assert (closing.lsn, f"{closing.check}@{closing.version}") == (first.lsn, CPU_90_IDENTITY)
+    [lied] = write_records([replace(first, context=()), closing])
+    assert len(lied) == len(payload) - 8  # the LSN it cited, and all else as it was
+    m.replace(AUDIT, [*entries[:-1], (lsn, kind, lied)])
+
+    said = f"audit decision at LSN {first.lsn} without the record that caused it"
+    before = files(m)
+    with pytest.raises(WALCorrupted, match=said):
+        open_test_store(m, [cpu(80.0)])
+    assert files(m) == before
+    verify_refuses(m, said)
+    follower = AuditFollower(m)
+    for _ in range(2):  # it looks twice before it believes damage
+        assert [entry.lsn for entry in follower.poll() if entry.lsn >= first.lsn] == []
+    assert follower.problem is not None
+    assert said in follower.problem
+    assert files(m) == before
 
 
 def test_a_directory_whose_log_holds_a_removal_starts_twice(tmp_path: Path) -> None:

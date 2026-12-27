@@ -7,7 +7,7 @@ record, so it is in the snapshot, and moved by one place in the domain, live and
 """
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -16,7 +16,8 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.domain.defined_checks import DefinedChecks, IllegalFact
+from gregoreo.ingest.domain.defined_checks import DefinedChecks
+from gregoreo.ingest.domain.reported import IllegalFact, Reported
 from gregoreo.verify import verify_log
 from tests.check_facts import (
     AT,
@@ -34,13 +35,8 @@ from tests.medium_tools import files, segments, snapshot_of
 from tests.stores import copied, open_test_store
 from tests.test_retention import Clock
 
-if TYPE_CHECKING:
-    from gregoreo.ingest.domain.reported import Reported
-
 
 def _reported() -> tuple[Reported, DefinedChecks]:
-    from gregoreo.ingest.domain.reported import Reported
-
     checks = DefinedChecks()
     return Reported({"check": checks}), checks
 

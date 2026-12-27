@@ -32,6 +32,7 @@ from tests.definitions_in_force import (
     snapshot_at,
     state_of,
 )
+from tests.definitions_section import identity_of
 from tests.log_tools import compact, delete_first, recovered, refused_as_found, verify_refuses
 from tests.medium_tools import files
 from tests.stores import copied
@@ -152,6 +153,21 @@ def test_the_refusal_tells_when_each_side_was_written() -> None:
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
         verify_log(m, None)
     sides = rf"\b{at ^ 1}\b.* in the snapshot\b.*\b{at}\b.* in the log\b"
+    assert re.search(sides, str(refusal.value)), refusal.value
+
+
+def test_the_refusal_tells_the_version_of_each_side() -> None:
+    # The bytes alone part the two: the name, the LSN, the time and what was replaced are one.
+    m, starts, truth = _write(LIES["another version of a check"], (4,))
+    lied = LIES["another version of a check"](truth)
+    assert lied is not None
+    [in_snapshot, in_log] = [
+        identity_of(said["cpu_high"].event.definition).partition("@")[2] for said in (lied, truth)
+    ]
+    assert in_snapshot != in_log
+    with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
+        verify_log(m, None)
+    sides = rf"\b{in_snapshot}\b.* in the snapshot\b.*\b{in_log}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
 

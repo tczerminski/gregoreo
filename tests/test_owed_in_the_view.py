@@ -126,7 +126,7 @@ def test_a_closing_supersedes_an_earlier_closing_of_its_identity() -> None:
 
 def test_a_changed_version_is_owed_as_a_closing_and_an_announcement() -> None:
     changed = (
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )
@@ -230,7 +230,7 @@ def test_a_delivered_closing_does_not_send_the_announcement_of_its_lsn() -> None
     # The new version's check raised on the definition that announced its alert, so nobody will
     # be told of it. Both notifications are of LSN 12: the name tells which one was sent.
     changed = (
-        running(12, threshold=0.8),
+        running(12, threshold=0.8, replaces=3),
         removed(12),
         firing(12, version=V2, cause=Cause.CHECK_DEFINED),
     )

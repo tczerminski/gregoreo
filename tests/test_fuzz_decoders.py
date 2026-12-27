@@ -1732,9 +1732,11 @@ def _definitions_in_force(draw: st.DrawFn, below: int) -> dict[str, Recorded[Che
     count = draw(st.sampled_from([0, 1, 1, 2, 3])) if below >= 1 else 0
     lsns = st.integers(0, below - 1) | st.integers(max(0, below - 3), below - 1)
     # Each where it alone begins, so no two at one LSN.
+    at = draw(st.sets(lsns, max_size=count))
+    cited = draw(_cited_in_force(sorted(at)))
     drawn = {
-        fact.check: Recorded(lsn, fact, context=draw(_cited(lsn)))
-        for lsn in draw(st.sets(lsns, max_size=count))
+        fact.check: Recorded(lsn, fact, context=cites)
+        for lsn, cites in cited.items()
         for fact in [CheckDefined.of(draw(_STORED), draw(_I64))]
     }
     event(f"a snapshot with {len(drawn) if len(drawn) < 2 else 'several'} definitions")
@@ -1752,15 +1754,29 @@ def _cited(lsn: int) -> st.SearchStrategy[tuple[int, ...]]:
 
 
 @st.composite
-def _newest_ends(draw: st.DrawFn, below: int, definitions: Collection[int]) -> int:
-    """The newest end in a snapshot at LSN `below` with definitions at these LSNs."""
-    if below < 2 or draw(st.booleans()):
-        event("a snapshot of no removal")
-        return 0
-    ends = st.sampled_from([1, below - 1]) | st.integers(1, below - 1)
-    end = draw(ends.filter(lambda one: one not in definitions))
-    event("a snapshot with a newest end")
-    return end
+def _cited_in_force(draw: st.DrawFn, lsns: Sequence[int]) -> dict[int, tuple[int, ...]]:
+    """What the definitions in force at these LSNs cite: each nothing, or one LSN before its
+    own, that none of them is at and no other cites."""
+    taken = set(lsns)
+    cited: dict[int, tuple[int, ...]] = {}
+    for lsn in lsns:
+        cites = draw(_cited(lsn))
+        cited[lsn] = () if taken.intersection(cites) else cites
+        taken.update(cites)
+    return cited
+
+
+@st.composite
+def _newest_ends(draw: st.DrawFn, below: int, definitions: Collection[Recorded]) -> int:
+    """The newest end in a snapshot at LSN `below` that holds these definitions."""
+    taken = {lsn for one in definitions for lsn in (one.lsn, *one.context)}
+    if below >= 2 and draw(st.booleans()):
+        end = draw(st.sampled_from([1, below - 1]) | st.integers(1, below - 1))
+        if end not in taken:
+            event("a snapshot with a newest end")
+            return end
+    event("a snapshot of no removal")
+    return 0
 
 
 @st.composite
@@ -1790,7 +1806,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         draw(_newest_samples(last_timestamps, lsn)),
         draw(_manifests(lsn)),
         definitions,
-        draw(_newest_ends(lsn, {definition.lsn for definition in definitions.values()})),
+        draw(_newest_ends(lsn, definitions.values())),
     )
 
 
@@ -2013,6 +2029,9 @@ _FAULTS_OF_A_SECTION = [
     "too late",
     "a payload's own",
     "cites a later one",
+    "cites one in force",
+    "cites the newest end",
+    "two cite one",
     "newest end too late",
     "newest end a definition",
     "flip",
@@ -2031,10 +2050,14 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
     """What was done, a definitions section after it, its newest end first, and the snapshot's
     LSN."""
     how = draw(st.sampled_from(_FAULTS_OF_A_SECTION))
-    lsn = draw(st.sampled_from([4, 256, 4096, 2**63 - 1]))
+    # What these cite is of an LSN below all of theirs.
+    cites_wrong = how in ("cites one in force", "cites the newest end", "two cite one")
+    lsn = draw(
+        st.sampled_from([256, 4096, 2**63 - 1] if cites_wrong else [4, 256, 4096, 2**63 - 1])
+    )
     least = (
         2
-        if how in ("order", "one twice", "two at one LSN")
+        if how in ("order", "one twice", "two at one LSN", "cites one in force", "two cite one")
         else 0
         if how in ("none", "count")
         else 1
@@ -2042,13 +2065,20 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
     stored = draw(st.lists(_STORED, min_size=least, max_size=3, unique_by=_name_in))
     stored.sort(key=_name_in)
     lsns = draw(
-        st.lists(st.integers(0, lsn - 1), min_size=len(stored), max_size=len(stored), unique=True)
+        st.lists(
+            st.integers(2 if cites_wrong else 0, lsn - 1),
+            min_size=len(stored),
+            max_size=len(stored),
+            unique=True,
+        )
     )
+    replaced = draw(_cited_in_force(lsns))
     entries = [
-        (at, bundle_bytes.stored_of(one, draw(_I64), *draw(_cited(at))))
+        (at, bundle_bytes.stored_of(one, draw(_I64), *replaced[at]))
         for at, one in zip(lsns, stored, strict=True)
     ]
-    ends = [0, *(one for one in (1, lsn - 1, draw(st.integers(1, lsn - 1))) if one not in lsns)]
+    taken = {*lsns, *(one for cites in replaced.values() for one in cites)}
+    ends = [0, *(one for one in (1, lsn - 1, draw(st.integers(1, lsn - 1))) if one not in taken)]
     newest_end = draw(st.sampled_from(ends))
     at = draw(st.integers(0, max(0, len(entries) - 1)))
     match how:
@@ -2071,6 +2101,19 @@ def _definitions_sections(draw: st.DrawFn) -> tuple[str, bytes, int]:
             own = entries[at][0]
             cited = draw(st.sampled_from([own, own + 1, 2**64 - 1]))
             entries[at] = (own, bundle_bytes.stored_of(stored[at], 0, cited))
+        case "cites one in force":
+            own = max(lsns)
+            in_force = draw(st.sampled_from([one for one in lsns if one != own]))
+            at = lsns.index(own)
+            entries[at] = (own, bundle_bytes.stored_of(stored[at], 0, in_force))
+        case "cites the newest end":
+            newest_end = draw(st.sampled_from([1, min(lsns) - 1]))
+            entries[at] = (lsns[at], bundle_bytes.stored_of(stored[at], 0, newest_end))
+        case "two cite one":
+            shared = draw(st.sampled_from([0, 1, min(lsns) - 1]))
+            both = draw(st.permutations(range(len(lsns))))[:2]
+            for at in both:
+                entries[at] = (lsns[at], bundle_bytes.stored_of(stored[at], 0, shared))
         case "newest end too late":
             newest_end = draw(st.sampled_from([lsn, lsn + 1, 2**64 - 1]))
         case "newest end a definition":
