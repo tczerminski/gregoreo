@@ -28,8 +28,26 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Recorded, SampleAppended, SeriesDropped
-from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples, canonical, check_of
+from gregoreo.facts.domain.checks import (
+    Check,
+    Debounce,
+    Duration,
+    InvalidDefinition,
+    Samples,
+    canonical,
+    check_of,
+)
+from gregoreo.facts.domain.layout import Layout
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_store_over
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
+from gregoreo.query import open_series_cache
+from gregoreo.query.application.chart import LogRefused, Selector, SeriesPass
+from gregoreo.query.application.judged_samples import JudgedSamples, judged_samples
+from gregoreo.query.application.series_cache import SeriesCache
 from tests.alert_diagrams import Column, drawn_in, withheld_in
 from tests.board_tools import Node, tree
 from tests.bundling import change
@@ -289,6 +307,13 @@ STORIES: dict[str, tuple[list[Step], str, str | None]] = {
         f"{CLOSED} | 0.2 . OK .",
         "0.9 . FIRE ● | 0.1 . OK ○ | 0.2 . OK .",
     ),
+    # The core that comes back is another series: the last sample before the removal is of that
+    # one, and by its clock it is before all that the first one had.
+    "dropped, back by a clock behind, then removed": (
+        [_up(0.5), *_core_0((20, 0.1), (25, 0.9), (30, 0.9)), Drop(0), *_core_0((5, 0.1)), REMOVED],
+        f"{FIRED} | 0.9 . FIRE .",
+        None,
+    ),
 }
 
 
@@ -299,6 +324,40 @@ def test_no_sample_is_drawn_that_the_check_did_not_judge(tmp_path: Path, story: 
     assert _line(section, "open") == opening
     assert _line(section, "resolve") == resolving
     assert withheld_in(section) == []
+
+
+def test_nothing_after_the_closing_is_drawn_when_a_start_could_not_run_the_check(
+    tmp_path: Path,
+) -> None:
+    """A release that cannot run the definition breaks the check at the definition itself, which is
+    before every sample. That the check judged some of them, only its decisions prove."""
+    data = tmp_path / "data"
+    shard = _Shard(data)
+    for step in [_up(0.5), *_core_0((0, 0.1), (5, 0.9), (10, 0.1), (15, 0.2))]:
+        shard.do(step)
+    left = tmp_path / "crashed"
+    shutil.copytree(data, left)
+    shard.store.close()
+
+    def _refused(_: bytes) -> Check:
+        raise InvalidDefinition("not a definition of this release")
+
+    with (
+        DiskMedium(left, base_of) as medium,
+        open_store_over(
+            LogWriter(medium, 64 << 20),
+            [],
+            lambda: WALL,
+            retention=None,
+            scrapers=None,
+            definitions={"up": _up(0.5)},
+            check_of=_refused,
+        ) as store,
+    ):
+        assert store.quarantined
+    [page] = _pages(left)
+    assert _line(page.section, "open") == CLOSED
+    assert _line(page.section, "resolve") == "0.9 . FIRE ● | 0.1 . OK ○"
 
 
 def _scrapes(*scrapes: tuple[int, float, float], first: int = 0) -> list[Step]:
@@ -365,6 +424,22 @@ SAME_TIME: dict[str, tuple[list[Step], int, str, str | None]] = {
         FIRED,
         None,
     ),
+    "the same, and the check is removed after": (
+        [
+            _up(0.5),
+            *_core_0((5, 0.1), (10, 0.9)),
+            (1, 10_000, 0.9),
+            *_core_0((20, 0.1)),
+            Drop(0),
+            *_core_0((15, 0.9)),
+            (1, 25_000, 0.1),
+            *_core_0((20, 0.1)),
+            REMOVED,
+        ],
+        0,
+        FIRED,
+        None,
+    ),
 }
 
 
@@ -402,20 +477,197 @@ def test_a_diagram_reaches_its_decision_when_a_start_broke_the_check_before_it(
     assert _line(page.section, "resolve") == "0.9 . FIRE . | 0.1 . OK ○"
 
 
+WAITED = "0.9 1 PEND . | 0.9 2 PEND . | 0.9 3 PEND . | 0.9 . FIRE ●"
 LATE = _core_0((540, 0.9), (545, 0.9), (555, 0.9), (585, 0.9))
-"""It fires at the last one after a wait of 20 s. The page reads the samples from 545 s on, and the
-check had counted one before that."""
+"""It fires at the last one after a wait of 20 s. The chart begins 20 s before that, and as much
+again before the chart is not enough to find where the wait began: that is 545 s."""
+
+# What was done, and the opening's diagram.
+FAR: dict[str, tuple[list[Step], str]] = {
+    "its first samples": ([_up(0.5, Duration(20_000)), *LATE], WAITED),
+    "after OK": (
+        [_up(0.5, Duration(20_000)), *_core_0((500, 0.1)), *LATE],
+        f"0.1 . OK . | {WAITED}",
+    ),
+    "a scrape each 11 minutes": (
+        [_up(0.5), *_core_0((0, 0.1), (660, 0.1), (1_320, 0.1), (1_980, 0.9))],
+        FIRED,
+    ),
+    "a scrape each 5 minutes, and a wait of 3": (
+        [
+            _up(0.5, Samples(3)),
+            *_core_0((0, 0.1), (300, 0.1), (600, 0.1), (900, 0.9), (1_200, 0.9), (1_500, 0.9)),
+        ],
+        "0.1 . OK . | 0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●",
+    ),
+}
 
 
-@pytest.mark.parametrize("before", [[], _core_0((500, 0.1))], ids=["its first samples", "after OK"])
-def test_a_wait_whose_beginning_is_not_read_is_not_drawn(
-    tmp_path: Path, before: list[Step]
+@pytest.mark.parametrize("story", FAR)
+def test_a_wait_is_drawn_from_its_beginning_however_long_ago_that_was(
+    tmp_path: Path, story: str
 ) -> None:
-    data = tmp_path / "data"
-    [page] = _after(data, [_up(0.5, Duration(20_000)), *before, *LATE])
+    steps, opening = FAR[story]
+    [page] = _after(tmp_path / "data", steps)
+    assert _line(page.section, "open") == opening
+    assert withheld_in(page.section) == []
+
+
+def _scraped(first: int, count: int, value: float) -> list[Step]:
+    """One each 15 s."""
+    return _core_0(*((first + 15 * i, value) for i in range(count)))
+
+
+def test_a_wait_of_many_samples_is_drawn_from_its_beginning(tmp_path: Path) -> None:
+    """Twelve and a half minutes. Each layout leaves out its middle."""
+    steps = [_up(0.5, Samples(50)), *_scraped(0, 5, 0.1), *_scraped(75, 50, 0.9)]
+    [page] = _after(tmp_path / "data", steps)
+    layouts = page.section.having("data-edge", "open")
+    assert len(layouts) == 2
+    for svg in layouts:
+        marbles = [m.attrs for m in svg.having("data-value")]
+        told = [(m["data-value"], m["data-count"], m["data-phase"]) for m in marbles]
+        assert told[:2] == [("0.1", ".", "OK"), ("0.9", "1", "PEND")]
+        assert told[-2:] == [("0.9", "49", "PEND"), ("0.9", ".", "FIRE")]
+    assert withheld_in(page.section) == []
+
+
+@pytest.mark.parametrize("first", [545_000, 544_999], ids=["at that moment", "just before it"])
+def test_a_wait_may_begin_where_a_window_that_is_read_does(tmp_path: Path, first: int) -> None:
+    """It waits 35 s and fires at 615 s, so the chart and the samples just before it are from 545 s
+    on."""
+    steps: list[Step] = [_up(0.5, Duration(35_000)), (0, first, 0.9)]
+    [page] = _after(tmp_path / "data", [*steps, *_core_0((550, 0.9), (615, 0.9))])
+    assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
+
+
+def _kept(data: Path, steps: Sequence[tuple[int, float] | bytes]) -> tuple[Page, int]:
+    """The only alert after samples of core 0, by their seconds, and definitions. Each
+    sample ends a segment, and one that is 42 s old is deleted. With it, where the log begins."""
+    now = [WALL]
+    with open_disk_store(
+        data,
+        [],
+        Receipts(),
+        lambda: now[0],
+        segment_size=1,
+        retention=Retention(42_000),
+    ) as store:
+        for step in steps:
+            if isinstance(step, bytes):
+                change(store, {"up": step})
+                continue
+            second, value = step
+            now[0] = WALL + second * 1_000
+            store.append({"__name__": "up", "host": "a", "core": "0"}, now[0], value)
+            store.roll_and_retain()
+    with open_series_cache(data) as cache:
+        (oldest, _), *_ = cache.layout().entries
+    [page] = _pages(data)
+    return page, oldest
+
+
+def test_a_wait_whose_beginning_is_past_retention_is_not_drawn(tmp_path: Path) -> None:
+    """The first sample is deleted by the time the last one is written, and the rest alone would
+    be a wait long enough."""
+    wait = _up(0.5, Duration(20_000))
+    page, oldest = _kept(tmp_path / "data", [wait, (0, 0.9), (5, 0.9), (15, 0.9), (45, 0.9)])
+    assert page.answer["definition"]["lsn"] < oldest
+    assert page.answer["opened"]["at"] == WALL + 45_000
     assert _line(page.section, "open") is None
     [why] = withheld_in(page.section)
     assert START_AFTER in why
+
+
+def test_what_retention_took_from_before_the_definition_is_not_missed(tmp_path: Path) -> None:
+    """The check judged none of it. The log has the definition, and all that came after it."""
+    wait = _up(0.5, Duration(20_000))
+    page, oldest = _kept(tmp_path / "data", [(0, 0.9), wait, (5, 0.9), (15, 0.9), (45, 0.9)])
+    assert 0 < oldest <= page.answer["definition"]["lsn"]
+    assert page.answer["opened"]["at"] == WALL + 45_000
+    assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
+    assert withheld_in(page.section) == []
+
+
+class _Asked:
+    """A log of series that counts what it is asked for. `refuses`: a time, and a window that
+    holds it is not read."""
+
+    def __init__(self, log: SeriesCache, refuses: int | None) -> None:
+        self._log = log
+        self._refuses = refuses
+        self.reads = 0
+        self.samples = 0
+
+    def layout(self) -> Layout:
+        return self._log.layout()
+
+    def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
+        self.reads += 1
+        if self._refuses is not None and start <= self._refuses < end:
+            raise LogRefused("a disk error")
+        found = self._log.read(selector, as_of_lsn, start, end)
+        self.samples += len(found.points)
+        return found
+
+    def last_sample(
+        self, selector: Selector, lsn: int, since: int | None = None, *, as_of: int | None = None
+    ) -> int | None:
+        return self._log.last_sample(selector, lsn, since, as_of=as_of)
+
+    def life(self, selector: Selector, as_of: int) -> range:
+        return self._log.life(selector, as_of)
+
+
+def _asked_for(
+    data: Path, steps: Sequence[Step], refuses: int | None = None
+) -> tuple[_Asked, JudgedSamples]:
+    """What the diagrams of the last alert read, beside the chart, and what they found."""
+    _after(data, steps)
+    with query_of(data) as live, open_series_cache(data) as cache:
+        episode = answer_of(caught_up(live), "/api/checks/up")["episodes"][0]
+        asked = "up", episode["group_key"], episode["opened"]["lsn"]
+        page, chart = live.alert_page(*asked), live.series(*asked)
+        assert page is not None
+        assert chart is not None
+        log = _Asked(cache, refuses)
+        return log, judged_samples(log, page.evidence, page.check, chart)
+
+
+@pytest.mark.parametrize("before", [500, 3_000])
+def test_what_is_read_for_a_wait_is_in_proportion_to_it(tmp_path: Path, before: int) -> None:
+    """The series was above the threshold for long. It fell once, and the wait of the next alert
+    began. How long the first one was on costs that alert nothing."""
+    fell = 15 * before
+    steps = [
+        _up(0.5, Samples(50)),
+        *_scraped(0, before, 0.9),
+        *_scraped(fell, 1, 0.1),
+        *_scraped(fell + 15, 50, 0.9),
+    ]
+    log, samples = _asked_for(tmp_path / "data", steps)
+    assert (fell * 1_000, 0.1) in samples.points
+    assert log.samples <= 4 * 50
+
+
+def test_a_wait_since_the_definition_is_read_once_and_in_few_reads(tmp_path: Path) -> None:
+    """Three days above the threshold, and all of them are the wait. A window is twice the one
+    after it, so that there are not 900 of 5 minutes each."""
+    scrapes = 400
+    steps = [_up(0.5, Samples(scrapes)), *_core_0(*((660 * i, 0.9) for i in range(scrapes)))]
+    log, samples = _asked_for(tmp_path / "data", steps)
+    assert [time for time, _ in samples.points] == [660_000 * i for i in range(scrapes)]
+    assert samples.whole
+    assert log.samples <= scrapes
+    assert log.reads <= 15
+
+
+@pytest.mark.parametrize("first", [3_100, 2_900], ids=["just before the chart", "long before it"])
+def test_a_sample_that_could_not_be_read_is_not_taken_for_none(tmp_path: Path, first: int) -> None:
+    """The wait began at the first sample. The chart starts at 3305 s."""
+    steps = [_up(0.5, Samples(3)), *_core_0((first, 0.9), (3_400, 0.9), (3_605, 0.9))]
+    _, samples = _asked_for(tmp_path / "data", steps, refuses=first * 1_000)
+    assert not samples.whole
 
 
 def test_a_wait_in_time_begins_after_the_definition(tmp_path: Path) -> None:
@@ -623,31 +875,29 @@ def _columns_are(section: Node, edge: str, series: Series, at: int) -> bool:
     return bool(diagrams)
 
 
-def _beginning_is_read(alarm: Alarm) -> bool:
-    """Whether the page reads the sample that the opening's wait is known from: the last one at or
-    below the threshold, or else the first that the check judged of the series. It reads twice as
-    far back as the wait is long, and ten minutes if that is not a time."""
+def _waited_long(alarm: Alarm) -> bool:
+    """Whether the sample that the opening's wait is known from, the last one at or below the
+    threshold or else the first that the check judged of the series, is from long before: twice as
+    far back as the wait is long, or ten minutes if that is not a time."""
     wait = alarm.definition["debounce"]
     lead = wait["ms"] if wait is not None and "ms" in wait else 300_000
-    before = [one for one in alarm.series.judged if one.at < alarm.at]
     known = [
         one
-        for one in before
-        if not math.isnan(one.value) and one.value <= alarm.definition["threshold"]
+        for one in alarm.series.judged
+        if one.at < alarm.at
+        and not math.isnan(one.value)
+        and one.value <= alarm.definition["threshold"]
     ]
     begins = known[-1].at if known else alarm.series.judged[0].at
-    return begins >= alarm.at - 2 * lead
+    return begins < alarm.at - 2 * lead
 
 
 def _holds(page: Page, alarm: Alarm, met: set[str]) -> None:
     assert page.answer["opened"]["lsn"] == alarm.lsn
     reasons = withheld_in(page.section)
-    if _columns_are(page.section, "open", alarm.series, alarm.at):
-        met.add("an opening drawn")
-    else:
-        assert reasons
-        assert not _beginning_is_read(alarm)
-        met.add("an opening not read whole")
+    # The log has every sample of these histories, so it has the beginning of every wait.
+    assert _columns_are(page.section, "open", alarm.series, alarm.at)
+    met.add("a long wait drawn" if _waited_long(alarm) else "an opening drawn")
     times = [alarm.at]
     if alarm.closed is None:
         assert _line(page.section, "resolve") is None
@@ -794,8 +1044,8 @@ def test_the_histories_reach_what_they_are_for() -> None:
     assert met.keys() == {
         "a change after one",
         "a change under an alert",
+        "a long wait drawn",
         "an opening drawn",
-        "an opening not read whole",
         "a resolving drawn",
         "broken",
         "broken by a start",
