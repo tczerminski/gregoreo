@@ -38,16 +38,16 @@ FIXTURE = Path(__file__).parent / "fixtures" / "before-deliver-reported"
 START = 1_798_243_200_000  # 2026-12-26T00:00:00Z
 STEP = 15_000
 NEXT = START + 40 * STEP  # after the 40 requests
-END = 8_917 + 1_958  # the last segment's start and size
+END = 8_901 + 1_954  # the last segment's start and size
 VERSION = "fd981b52d3db3b2d"  # of the check, by its definition
 
 type Told = tuple[int, str, str, str, int, float]  # LSN, host, from, to, time, value
 
 OWED: list[Told] = [
-    (428, "a", "ok", "firing", START, 0.95),
-    (581, "b", "ok", "firing", START, 0.95),
-    (734, "c", "ok", "firing", START, 0.95),
-    (988, "a", "firing", "ok", START + STEP, 0.5),
+    (424, "a", "ok", "firing", START, 0.95),
+    (577, "b", "ok", "firing", START, 0.95),
+    (730, "c", "ok", "firing", START, 0.95),
+    (984, "a", "firing", "ok", START + STEP, 0.5),
 ]
 
 
@@ -84,20 +84,20 @@ def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: 
         DiskMedium(data, base_of, read_only=True) as beside,
     ):
         [problem] = store.problems()
-        assert (problem.kind, problem.since_lsn) == ("delivery_failed", 856)
+        assert (problem.kind, problem.since_lsn) == ("delivery_failed", 852)
         assert problem.error == ErrorValue("OSError", "[Errno 28] No space left on device")
 
         # The check was defined where the log began, in a segment no start reads: the
         # snapshots have held it since.
         assert {name: one.lsn for name, one in store.snapshot(END).definitions.items()} == {
-            "hot": 202
+            "hot": 198
         }
 
         # Where each host's alert stood last, which only the snapshot still says to a start.
         assert store.snapshot(END).open_alerts.decided == (
-            (f"hot@{VERSION}", Labels.of({"host": "a"}), 988, Alert.State.OK),
-            (f"hot@{VERSION}", Labels.of({"host": "b"}), 581, Alert.State.FIRING),
-            (f"hot@{VERSION}", Labels.of({"host": "c"}), 734, Alert.State.FIRING),
+            (f"hot@{VERSION}", Labels.of({"host": "a"}), 984, Alert.State.OK),
+            (f"hot@{VERSION}", Labels.of({"host": "b"}), 577, Alert.State.FIRING),
+            (f"hot@{VERSION}", Labels.of({"host": "c"}), 730, Alert.State.FIRING),
         )
 
         def turn() -> float:
@@ -130,10 +130,10 @@ def test_what_the_release_before_owed_goes_out_and_closes_its_problem(tmp_path: 
 
     _verified(data)
     events = disk_events(data)
-    assert [one.lsn for one in events if isinstance(one.event, CheckDefined)] == [202]
+    assert [one.lsn for one in events if isinstance(one.event, CheckDefined)] == [198]
     reported = [
         [one.name.lsn for one in event.deliveries] if isinstance(event, Delivered) else "restored"
         for event in (recorded.event for recorded in events)
         if isinstance(event, Delivered | DeliveryRestored)
     ]
-    assert reported == [[428, 581, 734, 988], "restored", [ended]]
+    assert reported == [[424, 577, 730, 984], "restored", [ended]]

@@ -1,10 +1,9 @@
 # A shard written by another revision
 
-`config/` was written on 2026-12-26. `data/` was written on 2026-12-27 by a trial of the snapshot version 11 and the audit
-format 7, made to prove its tests and in no commit: the first directory with them, not written by the code that reads it
-here. The code of 17420fce writes the same, file by file and fact by fact, but for the id of the log, the wall clock, and
-the sums over them. The one of the versions before, of c19f98bd, is `tests/fixtures/snapshot-v9/`, which is refused.
-Its `deliver` found no room for its first line and ended, and nobody started it again. So four notifications are owed
+`config/` was written on 2026-12-26. `data/` was written on 2026-12-28 by cfa40f3c, the first revision whose snapshots,
+of version 11, have no count of closed checks. The one of an older version, of c19f98bd, is
+`tests/fixtures/snapshot-v9/`, which is refused.
+The `deliver` of `data/` found no room for its first line and ended, and nobody started it again. So four notifications are owed
 and the delivery problem is open. Each format is there: the WAL with its snapshots (version 11), three `.col` files (1),
 the catalog and the audit (7). The check's definition is a fact of the log, and in the snapshots.
 
