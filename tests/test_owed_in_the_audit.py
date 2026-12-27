@@ -6,14 +6,23 @@ over random histories, and tests/test_owed_in_the_audit_crashes.py after every c
 are three cases that could part them: a check that replays otherwise, a definition that one
 start leaves and the next audits with another config, and a delivery cut in two. None does: a
 definition announces nothing, so every alert owed is a decision that the log or a drop has.
+The fourth case does part them, the only one known: a check that replays a drop otherwise.
 """
 
 from contextlib import suppress
+from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import CheckDefined, Labels, Receipt
-from gregoreo.facts.domain.audit import CheckDefinedEntry, DeliveredEntry
+from gregoreo.facts.domain import (
+    CheckDefined,
+    DomainEvent,
+    Labels,
+    Receipt,
+    Recorded,
+    SeriesDropped,
+)
+from gregoreo.facts.domain.audit import CheckDefinedEntry, DeliveredEntry, OperatorDropEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import NotificationName
@@ -38,6 +47,43 @@ def test_a_check_that_replays_otherwise_owes_the_same_to_both() -> None:
         with opened(medium := medium.crash(), [double(Numb77)]) as store:
             assert [q.lsn for q in store.quarantined] == [at]
             assert in_store(store) == in_audit(copied(medium)) == []
+
+
+class NumbAtDrops(Check):
+    """hot's definition; it says of a drop that it closed nothing."""
+
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
+        super().apply(entry)
+        if isinstance(entry.event, SeriesDropped):
+            self.drain()
+            self.decided()
+
+
+@pytest.mark.parametrize(
+    ("live", "replayed"), [(Check, NumbAtDrops), (NumbAtDrops, Check)], ids=["lost", "made up"]
+)
+def test_a_check_that_replays_a_drop_otherwise_parts_the_two(
+    live: type[Check], replayed: type[Check]
+) -> None:
+    """What docs/gotchas.md says of this case ("What `ingest` owes is not always what its audit
+    says"), so that a change of it is seen. The closing of a drop is derived and not recorded, so
+    nothing finds the check out: the store owes what it replayed, the audit what ran live."""
+    medium = MemoryMedium()
+    with opened(medium, [double(live)]) as store:
+        fired = store.append(host("a"), 1, 99.0)
+        assert fired is not None
+        assert store.report_delivered([sent(n) for n in in_store(store)]) == []
+        store.drop_series({"host": "a"}, "gone")
+        [dropped] = [e.lsn for e in entries_of(copied(medium)) if isinstance(e, OperatorDropEntry)]
+        closing = NotificationName("hot", hot().version, Labels.of({"host": "a"}), dropped)
+        owed: dict[type[Check], list[NotificationName]] = {Check: [closing], NumbAtDrops: []}
+        assert in_store(store) == in_audit(copied(medium)) == owed[live]
+    for _ in range(2):
+        with opened(medium := medium.crash(), [double(replayed)]) as store:
+            assert (in_store(store), in_audit(copied(medium))) == (owed[replayed], owed[live])
+            assert store.quarantined == ()
+            assert handed_on(copied(medium)) == owed[live]
 
 
 @pytest.mark.parametrize("meanwhile", [0.7, None], ids=["redefined", "removed"])
