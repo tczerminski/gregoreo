@@ -28,6 +28,7 @@ from tests.alert_diagrams import (
     drawn_in,
     withheld_in,
 )
+from tests.announcing import open_announcing_store
 from tests.board_tools import Node
 from tests.explain_store import TEMP, WALL, A, B, Receipts, hot, shard_config
 from tests.hypothesis_profiles import examples
@@ -158,7 +159,7 @@ def test_an_opening_that_a_change_made_for_another_series_is_not_drawn(tmp_path:
         (0.8, [(2, 1, 0.95), (3, 0, 0.1), (4, 1, 0.2)]),
     ):
         check = Check("hot", TEMP, threshold, independent_by=["host"])
-        with open_disk_store(data, [check], Receipts(), lambda: WALL) as store:
+        with open_announcing_store(data, [check], Receipts(), lambda: WALL) as store:
             for at, core, value in samples:
                 store.append(CORES[core], at * 1_000, value)
     [(section, answer)] = alerts_of(data)

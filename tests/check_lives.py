@@ -5,8 +5,10 @@
 - BY_HAND: the real log and audit writers and their encoders, and a model of the alerts that is
   no code of gregoreo's.
 
-Both write the same facts, decisions and audit (tests/test_check_lives.py holds it), so the
-model is the oracle of `ingest`, and a page must say the same of both. What a test expects is in
+By hand, a definition announces what the values there were make it say, as the releases before
+did, unless `announces` is False. Then both write the same facts, decisions and audit
+(tests/test_check_lives.py holds it), so the model is the oracle of `ingest`; and a page must
+say the same of both, where no definition had anything to announce. What a test expects is in
 thresholds, values and minutes; the LSNs and the identities come from the log itself
 (`Shard.written`, `Shard.identity`), never from a page.
 
@@ -63,6 +65,9 @@ type Form = Literal["by ingest", "by hand"]
 
 FORMS: tuple[Form, ...] = ("by ingest", "by hand")
 forms = pytest.mark.parametrize("form", FORMS)
+# A story of an alert that a definition opens, or that goes on under another version: only an
+# audit of the releases before has one, and it is written by hand.
+announced = pytest.mark.parametrize("form", ["by hand"])
 
 MINUTE = 60_000
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -85,6 +90,7 @@ class Shard:
         self.now = WALL
         # Whether BY_HAND writes that the receiver was told; BY_INGEST always does.
         self.delivers = True
+        self.announces = True
         self._values: dict[str, float] = {}
         # The minute of each host's last sample.
         self._last: dict[str, int] = {}
@@ -163,7 +169,7 @@ class Shard:
             log.audit([Audited(at.lsn, at.event) for at in log.append(fact)])
 
     def roll(self) -> None:
-        """The segment ends. A check that is defined later sees the samples of the last two."""
+        """The segment ends. A check that is defined later sees the samples of the last two, by hand."""
         if self.form == "by ingest":
             with self._store(segment_size=1) as store:
                 store.roll_and_retain()
@@ -265,9 +271,11 @@ class Shard:
         log.audit([Audited(at.lsn, at.event) for at in log.append(event)])
 
     def _define_alone(self, check: Check, before: str | None) -> None:
-        firing = {
-            host for host, value in self._values.items() if value > self.thresholds[check.name]
-        }
+        firing = (
+            {host for host, value in self._values.items() if value > self.thresholds[check.name]}
+            if self.announces
+            else set()
+        )
         with self._log() as log:
             replaced = self._definitions.held.get(check.name)
             cited = () if replaced is None else (replaced.lsn,)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from gregoreo.query.application.evidence import EvidenceAnswer, evidence
+from tests.announcing import open_announcing_store
 from tests.explain_store import WALL, A, Receipts, hot, shard_config
 from tests.readers import open_explorer
 from tests.stores import open_disk_store
@@ -32,13 +33,14 @@ from tests.stores import open_disk_store
 FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
 
 
-def example(data: Path, threshold: float) -> EvidenceAnswer:
+def example(data: Path, threshold: float, opened: Any = open_disk_store) -> EvidenceAnswer:
     """`hot` fired at 0.95; `ingest` restarted with `hot(threshold)` a minute of
     wall time later; 0.5 resolved it; the episode's evidence, with only the
-    second definition recorded."""
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    second definition recorded. `opened`: who writes it. An alert goes on under a second
+    definition only as the releases before wrote it."""
+    with opened(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, WALL, 0.95)
-    with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL + 60_000) as store:
+    with opened(data, [hot(threshold)], Receipts(), lambda: WALL + 60_000) as store:
         store.append(A, WALL + 120_000, 0.5)
     with open_explorer(data, shard_config(hot(threshold))) as explorer:
         explorer.refresh()
@@ -59,7 +61,7 @@ def resolved(data: Path) -> EvidenceAnswer:
 
 
 def version_changed(data: Path) -> EvidenceAnswer:
-    return example(data, 0.8)
+    return example(data, 0.8, open_announcing_store)
 
 
 def pretty(found: Mapping[str, Any]) -> str:

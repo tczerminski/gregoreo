@@ -81,6 +81,7 @@ from gregoreo.query.application.facts import (
 from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.episodes import ClosedBy, Episode, Position, group_key
 from gregoreo.query.domain.shard_view import ShardView
+from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     CPU_V1,
     DOWN,
@@ -124,7 +125,7 @@ from tests.explain_store import (
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND, every_kind
 from tests.port_serving import gateway_status
-from tests.readers import open_explorer
+from tests.readers import GivenAudit, open_explorer
 from tests.stores import audit_writes, open_disk_store
 
 CAUSES = ("sample", "defined check", "dropped series", "removed check")
@@ -635,9 +636,9 @@ def test_the_first_definition_of_a_check_has_no_change() -> None:
 def test_an_episode_a_definition_opened_has_no_inputs(data: Path) -> None:
     """`warm` is added while temp{host="a"} is already above its threshold: its
     definition announces FIRING, and no sample decided it."""
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
     with explored(data, shard_config(hot(), warm())) as explorer:
         episode = only_episode(explorer, "warm")
@@ -663,9 +664,9 @@ def test_an_episode_a_definition_opened_has_no_inputs(data: Path) -> None:
 def test_a_version_change_continues_the_episode_and_shows_the_definition_that_made_it(
     data: Path,
 ) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     with explored(data, shard_config(hot(0.8))) as explorer:
@@ -946,7 +947,7 @@ def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data: Path)
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
     moved = Check("nanny", TEMP, 0.8, independent_by=["host"])
-    with open_disk_store(data, [moved], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [moved], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
@@ -1188,14 +1189,15 @@ def test_an_unknown_check_has_no_answer() -> None:
     assert check(ShardView(), "hot", lambda _identity: None) is None
 
 
-def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None:
-    """A check added with `subscribe` (a test tool): its decisions are not in the
-    audit, so its delivery joins no episode and shows on the check."""
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.subscribe(hot())
+def test_a_delivery_of_a_decision_the_audit_lacks_is_a_fact_of_the_check(data: Path) -> None:
+    # An audit made anew from a log that has forgotten the decision holds the delivery alone:
+    # it shows as a fact of the check, whole.
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         decided = store.append(A, 1_000, 0.95)
-    with explored(data) as explorer:
-        found = check(explorer.view, "hot", explorer.definition)
+        kept = [entry for entry in store.audit() if isinstance(entry, DeliveredEntry)]
+    explorer = Explorer(GivenAudit(*kept))
+    explorer.refresh()
+    found = check(explorer.view, "hot", explorer.definition)
     assert found is not None
     [row] = found["facts"]
     assert row["kind"] == "delivered"

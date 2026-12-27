@@ -29,10 +29,10 @@ from tests.alert_diagrams import (
     drawn_in,
     withheld_in,
 )
+from tests.announcing import open_announcing_store
 from tests.board_tools import Node, tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, shard_config, warm
 from tests.readers import answer_of, caught_up, open_explorer, page_of, query_of
-from tests.stores import open_disk_store
 
 type Run = tuple[Callable[[], Check], Sequence[float]]
 """A start of the store: its check, made for that start (a check holds state), and its samples."""
@@ -49,7 +49,9 @@ def _run(
 ) -> None:
     now = 0
     for checks, values in runs:
-        with open_disk_store(data, [new() for new in checks], Receipts(), lambda: WALL) as store:
+        with open_announcing_store(
+            data, [new() for new in checks], Receipts(), lambda: WALL
+        ) as store:
             for value in values:
                 now += step
                 store.append(A, now, value)
@@ -182,11 +184,11 @@ def test_a_closing_rule_of_other_semantics_is_not_drawn(
 ) -> None:
     data = tmp_path / "data"
     with monkeypatch.context() as release:
-        with open_disk_store(data, [_hot(0.8)], Receipts(), lambda: WALL) as store:
+        with open_announcing_store(data, [_hot(0.8)], Receipts(), lambda: WALL) as store:
             store.append(A, 1_000, 0.1)
             store.append(A, 2_000, 0.95)
         release.setattr(check_module, "EVALUATION_SEMANTICS", 2)
-        with open_disk_store(data, [_hot(0.9)], Receipts(), lambda: WALL) as store:
+        with open_announcing_store(data, [_hot(0.9)], Receipts(), lambda: WALL) as store:
             for at, value in enumerate((0.96, 0.1), 3):
                 store.append(A, at * 1_000, value)
     section = _section(data)
@@ -460,7 +462,7 @@ def test_a_gap_inside_a_wait_starts_the_count_again(
     columns: list[Column],
 ) -> None:
     check = Check("hot", TEMP, 0.9, debounce, resolve, max_gap=2_000, independent_by=["host"])
-    with open_disk_store(tmp_path / "data", [check], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(tmp_path / "data", [check], Receipts(), lambda: WALL) as store:
         for at, value in samples:
             store.append(A, at * 1_000, value)
     [(section, _)] = alerts_of(tmp_path / "data")
@@ -486,7 +488,7 @@ def test_an_alerts_own_decision_is_drawn_where_another_alert_has_one_at_the_same
 
 def test_another_groups_decision_at_the_same_time_is_not_drawn(tmp_path: Path) -> None:
     """Host b fires at a sample's time of host a, and is over at the next one's."""
-    with open_disk_store(tmp_path / "data", [LOW()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(tmp_path / "data", [LOW()], Receipts(), lambda: WALL) as store:
         for i, (a, b) in enumerate(
             [(0.1, 0.1), (0.95, 0.1), (0.96, 0.97), (0.1, 0.98), (0.2, 0.1)]
         ):

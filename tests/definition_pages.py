@@ -18,9 +18,9 @@ from gregoreo.facts.domain import Labels
 from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.live_shard import START, LiveShard
 from gregoreo.query.domain.episodes import group_key
+from tests.announcing import open_announcing_store
 from tests.board_store import minute, slow
 from tests.explain_store import WALL, A, B, Receipts, hot
-from tests.stores import open_disk_store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pages-with-a-config"
 
@@ -45,15 +45,16 @@ class Ticking:
 def written(data: Path, after: Callable[[], object] = lambda: None) -> None:
     """`hot`, `minute` and `slow` fire on host a. `hot` is defined with 0.8 while its alert is
     open, then all three resolve, and `hot` fires on host b and stays open. `after` is called
-    after each start and each sample."""
+    after each start and each sample. As the releases before wrote it: the alert that is open
+    goes on under 0.8."""
     clock = Ticking(WALL)
-    with open_disk_store(data, [hot(), minute(), slow()], Receipts(), clock) as store:
+    with open_announcing_store(data, [hot(), minute(), slow()], Receipts(), clock) as store:
         clock.now = WALL + 1_000
         after()
         for i, value in enumerate([0.3, *[0.95] * 6]):
             store.append(A, T0 + i * STEP, value)
             after()
-    with open_disk_store(data, [hot(0.8), minute(), slow()], Receipts(), clock) as store:
+    with open_announcing_store(data, [hot(0.8), minute(), slow()], Receipts(), clock) as store:
         clock.now = WALL + 7_000
         after()
         for i, value in enumerate([0.85, 0.2, 0.2, 0.2], start=7):

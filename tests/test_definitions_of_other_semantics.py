@@ -29,6 +29,7 @@ from gregoreo.query.application.fragments import page_renderers
 from gregoreo.query.application.live_shard import START, LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.domain.episodes import group_key
+from tests.announcing import open_announcing_store
 from tests.audit_entries import WEB, defined, firing, removed, resolved
 from tests.board_tools import tree
 from tests.check_facts import (
@@ -378,7 +379,7 @@ def test_explain_reads_one_shard_with_the_definitions_of_two_releases(
     old = of_release(monkeypatch, 1, data)
     monkeypatch.setattr(check_module, "EVALUATION_SEMANTICS", 2)
     new = hot().identity
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 31_000, 0.96)
     found = json.loads(explained(capsys, data, "hot", "--group", "host=a", "--json"))
     assert {i: e["definition"]["semantics"] for i, e in found["definitions"].items()} == {

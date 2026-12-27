@@ -31,8 +31,9 @@ from gregoreo.query.application.chart import Selector
 from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
 from gregoreo.query.application.placing import placed
 from gregoreo.query.application.strips import state_spans
+from tests.announcing import open_announcing_store
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
-from tests.check_lives import MINUTE, Form, Shard, check_of, forms
+from tests.check_lives import MINUTE, Form, Shard, announced, check_of, forms
 from tests.explain_store import WALL, Receipts, shard_config
 from tests.readers import answer_of, caught_up, open_live_shard, page_of, query_of
 from tests.stores import open_disk_store
@@ -170,11 +171,16 @@ def _grouped_by_nothing(threshold: float) -> Check:
     return Check("hot", {"__name__": "temp"}, threshold)
 
 
-def _together(data: Path, threshold: float | None, *samples: tuple[str, int, float]) -> None:
+def _together(
+    data: Path,
+    threshold: float | None,
+    *samples: tuple[str, int, float],
+    opened: Any = open_disk_store,
+) -> None:
     """A start with a check that groups by nothing (None: no check), and its samples: the host,
-    the minute by the host's own clock, and the value."""
+    the minute by the host's own clock, and the value. `opened`: who writes it."""
     checks = [] if threshold is None else [_grouped_by_nothing(threshold)]
-    with open_disk_store(data, checks, Receipts(), lambda: WALL) as store:
+    with opened(data, checks, Receipts(), lambda: WALL) as store:
         for host, minute, value in samples:
             store.append({"__name__": "temp", "host": host}, minute * MINUTE, value)
 
@@ -374,7 +380,7 @@ def test_a_closing_by_a_definition_that_is_not_recorded_has_the_same_place(tmp_p
 # --- an alert that outlived a definition ---------------------------------------------------
 
 
-@forms
+@announced
 @pytest.mark.parametrize("ends", ENDS)
 def test_a_definition_that_the_alert_outlives_keeps_the_place_of_its_own_decision(
     tmp_path: Path, form: Form, ends: str
@@ -397,7 +403,7 @@ def test_a_definition_that_the_alert_outlives_keeps_the_place_of_its_own_decisio
         assert last == (5, SAMPLE)
 
 
-@forms
+@announced
 @pytest.mark.parametrize("ends", ENDS)
 def test_the_notification_of_a_closing_stands_where_the_closing_does(
     tmp_path: Path, form: Form, ends: str
@@ -420,7 +426,7 @@ def test_a_threshold_is_not_drawn_over_the_time_of_a_version_that_is_not_recorde
 ) -> None:
     """The alert goes on from minute 3 under a rule that nobody can say: a line of the first
     one's threshold there would say that it judged those samples."""
-    shard = Shard(tmp_path / "data", "by ingest")
+    shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.95, 0.96)
     shard.define("hot", 0.8)
@@ -431,7 +437,7 @@ def test_a_threshold_is_not_drawn_over_the_time_of_a_version_that_is_not_recorde
         assert drawn.region == (2, 6)
 
 
-@forms
+@announced
 @pytest.mark.parametrize("opened_by", ["sample", "defined"])
 def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
     tmp_path: Path, form: Form, opened_by: str
@@ -474,7 +480,7 @@ def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_p
     alert on judges host a's last sample, and stands there."""
     data = tmp_path / "data"
     _together(data, 0.55, ("a", 1, 0.1), ("b", 2, 0.1), ("a", 3, 0.6), ("b", 4, 0.2))
-    _together(data, 0.5, ("a", 5, 0.61), ("b", 6, 0.2))
+    _together(data, 0.5, ("a", 5, 0.61), ("b", 6, 0.2), opened=open_announcing_store)
     _together(data, 0.85)
     for drawn in _page(data)[0]:
         assert drawn.bands == [(3, 3), (3, 6)]

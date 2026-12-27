@@ -44,6 +44,7 @@ from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
+from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -205,20 +206,6 @@ def test_a_doubt_says_retrying_and_why_never_stopped(
     assert "retrying" not in tree(reader_event(READER)).text()
 
 
-def test_a_subscribed_check_is_removed(tmp_path: Path) -> None:
-    """A check added with `subscribe` (test-only): no version of it runs."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.subscribe(hot())
-        store.append(A, 1_000, 0.95)
-    with explored(data) as explorer:
-        model = page_model(explorer.view)
-    [row] = model["checks"]
-    assert (row["name"], row["section"]) == ("hot", "removed")
-    [shown_row] = tree(status_page(model, READER, "1-0")).having("data-check", "hot")
-    assert shown_row.attrs["data-state"] == "removed"
-
-
 # From a real store's audit.
 
 
@@ -271,10 +258,10 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
 
 def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: Path) -> None:
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     assert opened is not None
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.5)
     with explored(data, shard_config(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")

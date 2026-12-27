@@ -40,6 +40,7 @@ from gregoreo.query.application.strips import (
     when,
 )
 from gregoreo.query.application.svg import GLYPH_WIDTH
+from tests.announcing import open_announcing_store
 from tests.board_tools import tree
 from tests.check_lives import Shard
 from tests.explain_store import (
@@ -91,9 +92,9 @@ def assert_every_state_segment_has_text(svg: str) -> list[dict[str, Any]]:
 
 def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data: Path) -> None:
     """hot fired under 0.9 (not recorded), was defined again with 0.8 (recorded), then 0.5 resolved it."""
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.85)
         store.append(A, 3_000, 0.5)
     found = explained(data, config=shard_config(hot(0.8)))
@@ -139,9 +140,9 @@ def test_the_version_bands_lie_in_the_version_lane(data: Path) -> None:
     """The version lane is the strip's top lane: every band, plain or hatched,
     lies there (y 4, 18 high), its word centred on it; the state lane comes
     below, after the change markers' line."""
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.85)
         store.append(A, 3_000, 0.5)
     drawn = episode_strip(explained(data, config=shard_config(hot(0.8))), 0, 10_000, 800, places={})
@@ -261,9 +262,9 @@ def test_a_frozen_alert_closed_by_its_removal_ends_with_no_state(data: Path) -> 
 
 def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data: Path) -> None:
     """A definition that leaves the alert on ends no state."""
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(0.8)], Receipts(), lambda: WALL):
         pass
     found = explained(data, config=shard_config(hot(0.8)))
     spans = state_spans(found, placed(found, places={}), 0, 10_000, places={})

@@ -35,6 +35,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.application.page_parts import alert_href
 from gregoreo.query.domain.episodes import group_key
+from tests.announcing import open_announcing_store
 from tests.audit_entries import name_of, quarantined
 from tests.delivering import Receiver
 from tests.explain_store import TEMP, WALL, A, B, Nobody, Receipts, Switch, hot
@@ -140,8 +141,8 @@ def resolving_on_its_way(at: Path) -> Path:
 
 
 def one_of_two_of_one_lsn_failed(at: Path) -> Path:
-    """A config that brings `hot` announces a's alert and b's, both at its own LSN. The
-    pager takes a's and is down for b's."""
+    """A config that brings `hot` announces a's alert and b's, both at its own LSN, as the
+    releases before did. The pager takes a's and is down for b's."""
 
     class OneThenDown(Switch):
         @override
@@ -151,11 +152,11 @@ def one_of_two_of_one_lsn_failed(at: Path) -> Path:
             return receipts
 
     data = at / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(B, 1_000, 0.95)
-    open_disk_store(data, [hot()], OneThenDown(up=True), lambda: WALL).close()
-    return data
+    with open_announcing_store(data, [hot()], OneThenDown(up=True), lambda: WALL):
+        return data
 
 
 def quarantine(data: Path) -> Path:
@@ -197,9 +198,10 @@ def superseded_by_a_quarantine_then_closed(at: Path) -> Path:
 
 
 def change_version(data: Path, receiver: Receiver | Receipts) -> Path:
-    """A start with another version of `hot`, in which the alert goes on."""
-    open_disk_store(data, [hot(0.8)], receiver, lambda: WALL).close()
-    return data
+    """A start with another version of `hot`, in which the alert goes on, as the releases
+    before wrote it."""
+    with open_announcing_store(data, [hot(0.8)], receiver, lambda: WALL):
+        return data
 
 
 def continued_and_failed(at: Path) -> Path:
@@ -217,9 +219,8 @@ def delivered_then_its_change_failed(at: Path) -> Path:
 def continued_and_its_closing_owed(at: Path) -> Path:
     """The new version's alert was reported delivered, the old one's closing was not."""
     data = delivered(at)
-    with open_disk_store(data, [hot(0.8)], Switch(), lambda: WALL) as store:
-        announced = name_of(decisions(data)[-1])
-        assert store.report_delivered([ReportedDelivery(announced, WALL, (TOLD,))]) == []
+    with open_announcing_store(data, [hot(0.8)], None, lambda: WALL) as store:
+        store.deliver(decisions(data)[-1], (TOLD,))
     return data
 
 

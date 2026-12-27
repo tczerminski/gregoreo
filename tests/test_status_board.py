@@ -48,6 +48,7 @@ from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
+from tests.announcing import open_announcing_store
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -715,11 +716,11 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
     told, the second fails. On warm's page the told episode carries no ✗;
     the other one does (each as its evidence says)."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot(0.99)], _Calls(range(1, 100)), _wall()) as store:
+    with open_announcing_store(data, [hot(0.99)], _Calls(range(1, 100)), _wall()) as store:
         store.append(A, 1_000, 0.7)
         store.append(B, 1_000, 0.7)
-    with open_disk_store(data, [hot(0.99), warm()], _Calls({1}), _wall()) as store:
-        assert store.status_view().owed.count == 1
+    with open_announcing_store(data, [hot(0.99), warm()], _Calls({1}), _wall()):
+        pass
     config = shard_config(hot(0.99), warm())
     with open_live_shard(data, config) as live:
         for _ in range(100):

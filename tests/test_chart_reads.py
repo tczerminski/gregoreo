@@ -47,6 +47,7 @@ from gregoreo.query.application.chart import (
 from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
+from tests.announcing import open_announcing_store
 from tests.explain_store import WALL, Receipts, hot, shard_config, warm
 from tests.explain_store import A as TEMP_A
 from tests.readers import open_explorer
@@ -813,9 +814,9 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data: Path) -> Non
 
 
 def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(TEMP_A, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
     found = explained(data, shard_config(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
@@ -831,10 +832,10 @@ NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
 def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> None:
     # The matcher {__name__="temp"} is a subset of the series' labels, and the
     # group is host="a": the one series of the group is charted.
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 1_000, 0.95)
         store.append({**NODE, "host": "b"}, 1_000, 0.1)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
     found = explained(data, shard_config(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
@@ -846,10 +847,10 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> Non
 
 
 def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 1_000, 0.95)
         store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
     found = explained(data, shard_config(hot(), warm()), "warm")
     with open_series_log(data) as log:
@@ -865,9 +866,9 @@ def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
 def test_a_drop_closing_names_the_series_without_a_config(data: Path) -> None:
     # Config-opened, then dropped: the closing names the series it dropped,
     # which is charted even with no definition recorded to select by.
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 2_000, 0.96)
         store.drop_series({"instance": "x:9100"}, "decommissioned")
     found = explained(data, None, "warm")
@@ -890,12 +891,12 @@ def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[tuple[int, f
     already); NODE returns to OK; SECOND is dropped, which closes the alert
     and names it. With `earlier_life`, SECOND's labels had a life before
     the opening, dropped then. SECOND's points in its last life."""
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [], Receipts(), lambda: WALL) as store:
         if earlier_life:
             store.append(SECOND, 500, 0.7)
             store.drop_series({"instance": "y:9100"}, "first life")
         store.append(NODE, 1_000, 0.95)
-    with open_disk_store(data, [warm()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [warm()], Receipts(), lambda: WALL) as store:
         store.append(SECOND, 2_000, 0.9)
         store.append(NODE, 3_000, 0.1)
         store.append(SECOND, 4_000, 0.8)
@@ -923,9 +924,9 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
 
 
 def test_an_episode_whose_facts_name_no_series_has_a_note(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+    with open_announcing_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(TEMP_A, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+    with open_announcing_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
     found = explained(data, None, "warm")  # no definition: no matcher recorded
     with open_series_log(data) as log:

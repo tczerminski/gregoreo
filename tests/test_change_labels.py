@@ -22,7 +22,7 @@ from gregoreo.query.application.alert_page import CHART_WIDTH
 from gregoreo.query.application.strips import episode_strip
 from gregoreo.query.application.svg import plot_edges
 from tests.board_tools import Node, charts, one, placement, tree, view_box
-from tests.check_lives import MINUTE, Form, Shard, forms
+from tests.check_lives import MINUTE, Form, Shard, announced
 from tests.readers import answer_of, caught_up, page_of, query_of
 from tests.test_chart_words import EPS, WIDTHS, extent, text_boxes
 from tests.test_status_board import SCALES
@@ -98,7 +98,7 @@ def _changes(svg: Node) -> list[Node]:
     ]
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", STORIES)
 def test_no_two_labels_of_changes_overlap_and_none_leaves_the_picture(alert: Node) -> None:
     seen = 0
@@ -119,7 +119,7 @@ def test_no_two_labels_of_changes_overlap_and_none_leaves_the_picture(alert: Nod
     assert seen == 4  # the wide layout on a laptop and on two larger screens, and the phone's
 
 
-@forms
+@announced
 @pytest.mark.parametrize(
     ("story", "minutes", "first", "second"),
     [
@@ -159,7 +159,7 @@ def test_a_label_with_no_room_for_its_arrow_is_left_out(
     assert len(_changes(svg)) == 1
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", STORIES)
 def test_the_arrow_of_a_change_points_at_its_place_on_either_side(alert: Node, story: str) -> None:
     """A label stands right of its place, or left of it where the right has no room. The arrow is
@@ -190,7 +190,7 @@ def test_the_arrow_of_a_change_points_at_its_place_on_either_side(alert: Node, s
         assert turned == drawn == 4
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", STORIES)
 def test_no_label_of_a_change_stands_on_a_band_or_a_state(alert: Node) -> None:
     for svg, scale in _pictures(alert):
@@ -208,7 +208,7 @@ def test_no_label_of_a_change_stands_on_a_band_or_a_state(alert: Node) -> None:
                 assert bottom <= above + EPS or below <= top + EPS, (said, top, bottom)
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", ["three versions apart"])
 def test_changes_that_stand_apart_are_all_labelled(alert: Node) -> None:
     """On the wide strip. A phone has room for one of the two."""
@@ -224,7 +224,7 @@ def test_changes_that_stand_apart_are_all_labelled(alert: Node) -> None:
         assert found[0][2] == found[1][1]
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", STORIES)
 def test_a_change_says_its_words_whole_whether_its_label_has_room_or_not(
     alert: Node, story: str
@@ -240,7 +240,7 @@ def test_a_change_says_its_words_whole_whether_its_label_has_room_or_not(
             assert any(change in title for title in titles), (change, titles)
 
 
-@forms
+@announced
 @pytest.mark.parametrize("closed_by", ["sample", "nothing"])
 def test_the_definition_that_opened_an_alert_is_no_change_of_it(
     tmp_path: Path, form: Form, closed_by: str
@@ -280,7 +280,7 @@ def _threshold_marks(svg: Node) -> dict[str, tuple[Node, Node | None]]:
     return {title: (line, labels.get(title)) for title, line in lines.items()}
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", STORIES)
 def test_the_label_of_a_threshold_stands_on_its_own_line(alert: Node, story: str) -> None:
     """Over the time its version ran, and just above its value: at the end of another's line it
@@ -302,7 +302,7 @@ def test_the_label_of_a_threshold_stands_on_its_own_line(alert: Node, story: str
     assert (drawn > 0) is (story != "nine in a row")
 
 
-@forms
+@announced
 @pytest.mark.parametrize("story", ["three versions apart"])
 def test_versions_that_ran_for_long_are_all_labelled_on_the_wide_chart(alert: Node) -> None:
     [wide] = [svg for svg in charts(alert) if view_box(svg)[2] == max(WIDTHS)]

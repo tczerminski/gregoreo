@@ -18,10 +18,10 @@ from typing import Any
 import pytest
 
 from gregoreo.query.domain.episodes import group_key
+from tests.announcing import open_announcing_store
 from tests.board_tools import Node, tree
 from tests.explain_store import GROUP_A, WALL, A, Receipts, hot
 from tests.readers import answer_of, caught_up, page_of, query_of
-from tests.stores import open_disk_store
 
 MINUTE = 60_000
 
@@ -37,7 +37,7 @@ def _alert(
     now = 0
     for threshold, values in runs:
         checks = [] if threshold is None else [hot(threshold)]
-        with open_disk_store(data, checks, Receipts(), lambda: WALL) as store:
+        with open_announcing_store(data, checks, Receipts(), lambda: WALL) as store:
             for value in values:
                 now += MINUTE
                 store.append(A, now, value)
@@ -208,7 +208,7 @@ def test_a_closing_by_a_drop_stands_at_the_last_sample_before_it(tmp_path: Path)
     and the second version ran from minute 3."""
     data, now = tmp_path / "data", 0
     for threshold, values in ((0.9, [0.1, 0.95, 0.96]), (0.8, [0.97])):
-        with open_disk_store(data, [hot(threshold)], Receipts(), lambda: WALL) as store:
+        with open_announcing_store(data, [hot(threshold)], Receipts(), lambda: WALL) as store:
             for value in values:
                 now += MINUTE
                 store.append(A, now, value)
