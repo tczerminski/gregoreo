@@ -14,10 +14,12 @@ Host `a` has two cores and one alert for both. Each core has a clock of its own.
 
 import json
 import math
+import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 
@@ -43,8 +45,13 @@ START_AFTER = "samples read start after its wait"
 
 
 class _Fragile(Check):
+    breaks_at: int | None = None
+    """The LSN of a sample that it raises at too, whatever its value."""
+
     @override
     def apply(self, entry: Recorded) -> None:
+        if entry.lsn == self.breaks_at and isinstance(entry.event, SampleAppended):
+            raise MemoryError("a sample that it had judged")
         match entry.event:
             case SampleAppended(sample=sample) if sample.value == BREAKS:
                 raise ZeroDivisionError("a sample")
@@ -53,9 +60,9 @@ class _Fragile(Check):
         super().apply(entry)
 
 
-def _fragile(definition: bytes) -> Check:
+def _fragile(definition: bytes, breaks_at: int | None = None) -> Check:
     of = check_of(definition)
-    return _Fragile(
+    check = _Fragile(
         of.name,
         of.matcher,
         of.threshold,
@@ -64,6 +71,8 @@ def _fragile(definition: bytes) -> Check:
         of.max_gap,
         of.independent_by,
     )
+    check.breaks_at = breaks_at
+    return check
 
 
 def _up(
@@ -82,11 +91,19 @@ class Drop:
     note: str = "the core is gone"
 
 
+@dataclass(frozen=True)
+class Crash:
+    """The store dies, and the check raises as the next start gives it the log again: at a sample
+    that it judged while it ran. `back`: which one, from the last."""
+
+    back: int
+
+
 REMOVED, RESTART = "removed", "restart"
 
-type Step = tuple[int, int, float] | bytes | Drop | str
-"""A sample (the core, the time by its clock in ms, the value), a definition, a drop, or one of the
-two words."""
+type Step = tuple[int, int, float] | bytes | Drop | Crash | str
+"""A sample (the core, the time by its clock in ms, the value), a definition, a drop, a crash, or
+one of the two words."""
 
 
 class _Shard:
@@ -94,30 +111,57 @@ class _Shard:
 
     def __init__(self, data: Path) -> None:
         self.data = data
-        self.store = self._opened([])
+        self.store = self._opened()
+        self.again: list[int] = []
+        """The samples that a start after a crash gives the check again: those since its
+        definition, or since the last orderly end, which leaves a snapshot."""
 
-    def _opened(self, checks: list[Check]) -> TimeSeriesStore:
-        return open_disk_store(self.data, checks, Receipts(), lambda: WALL, check_of=_fragile)
+    def _opened(self, held: Sequence[bytes] = (), breaks_at: int | None = None) -> TimeSeriesStore:
+        made = partial(_fragile, breaks_at=breaks_at)
+        checks = [made(definition) for definition in held]
+        return open_disk_store(self.data, checks, Receipts(), lambda: WALL, check_of=made)
 
     def do(self, step: Step) -> int | None:
-        """The LSN of the sample, if it is one."""
+        """The LSN of the sample, if it is one, or of the one that a start broke at."""
         match step:
             case bytes():
                 change(self.store, {"up": step})
+                self.again = []
+            case Crash(back):
+                return self._crashed(back)
             case Drop(core, note):
                 self.store.drop_series({"core": str(core)}, note)
             case (core, at, value):
                 labels = {"__name__": "up", "host": "a", "core": str(core)}
                 lsn = self.store.append(labels, at, value)
                 assert lsn is not None
+                self.again.append(lsn)
                 return lsn
             case "removed":
                 change(self.store, {"up": None})
             case _:
-                held = [_fragile(entry.event.definition) for entry in self.store.defined()]
+                held = self._held()
                 self.store.close()
                 self.store = self._opened(held)
+                self.again = []
         return None
+
+    def _held(self) -> list[bytes]:
+        return [entry.event.definition for entry in self.store.defined()]
+
+    def _crashed(self, back: int) -> int | None:
+        held = self._held()
+        breaks_at = None
+        if held and self.again and not self.store.quarantined:
+            breaks_at = self.again[-1 - back % len(self.again)]
+        # Copied before the store closes, so with no snapshot of its end.
+        left = self.data.with_name(f"{self.data.name}-crashed")
+        shutil.copytree(self.data, left)
+        self.store.close()
+        self.data = left
+        self.store = self._opened(held, breaks_at)
+        assert breaks_at is None or self.store.quarantined
+        return breaks_at
 
 
 @dataclass
@@ -154,7 +198,7 @@ def _after(data: Path, steps: Sequence[Step]) -> list[Page]:
             shard.do(step)
     finally:
         shard.store.close()
-    return _pages(data)
+    return _pages(shard.data)
 
 
 def _line(section: Node, edge: str) -> str | None:
@@ -332,6 +376,32 @@ def test_a_mark_is_of_the_series_that_is_drawn(tmp_path: Path, story: str) -> No
     assert _line(section, "resolve") == resolving
 
 
+# The sample that the start broke at, from the last one back.
+REPLAYED = {
+    "after the closing": 0,
+    "at the closing": 1,
+    "between the opening and the closing": 2,
+    "at the opening": 3,
+    "before the opening": 4,
+}
+
+
+@pytest.mark.parametrize("broke", REPLAYED)
+def test_a_diagram_reaches_its_decision_when_a_start_broke_the_check_before_it(
+    tmp_path: Path, broke: str
+) -> None:
+    """A decision in the log proves that its sample was judged, and those before it. Nothing says
+    so of a later one. The opening's diagram may go on to the closing, and no further."""
+    lived = _core_0((0, 0.1), (5, 0.9), (10, 0.9), (15, 0.1), (20, 0.2))
+    steps = [_up(0.5), *lived, Crash(REPLAYED[broke]), *_core_0((25, 0.3))]
+    [page] = _after(tmp_path / "data", steps)
+    opening = _line(page.section, "open")
+    assert opening is not None
+    assert opening.startswith(FIRED)
+    assert f"{FIRED} | 0.9 . FIRE . | 0.1 . OK ○".startswith(opening)
+    assert _line(page.section, "resolve") == "0.9 . FIRE . | 0.1 . OK ○"
+
+
 LATE = _core_0((540, 0.9), (545, 0.9), (555, 0.9), (585, 0.9))
 """It fires at the last one after a wait of 20 s. The page reads the samples from 545 s on, and the
 check had counted one before that."""
@@ -443,6 +513,10 @@ class Model:
             case (core, at, value):
                 assert lsn is not None
                 self._sample(core, at, value, lsn)
+            case Crash():
+                if lsn is not None:
+                    self.met.add("broken by a start")
+                    self.definition = None
             case _:
                 pass  # a start of the store: the check goes on as it was
 
@@ -650,10 +724,14 @@ def _histories(draw: st.DrawFn) -> list[Step]:
                 _dropped(core, "gone")
             case "restart":
                 steps.append(RESTART)
+            case "crash":
+                steps.append(Crash(draw(st.integers(0, 5))))
+                judging = False
             case _:
                 _samples(core, 0.1, 1, 3)
 
-    changes = ["define", "remove", "a sample breaks it", "a drop breaks it", "drop", "restart"]
+    breaks = ["a sample breaks it", "a drop breaks it", "crash"]
+    changes = ["define", "remove", *breaks, "drop", "restart"]
     for kind in draw(
         st.lists(st.sampled_from(["alert"] * 4 + ["both", "any"]), min_size=1, max_size=5)
     ):
@@ -720,6 +798,7 @@ def test_the_histories_reach_what_they_are_for() -> None:
         "an opening not read whole",
         "a resolving drawn",
         "broken",
+        "broken by a start",
         "broken under an alert",
         "closed by a clock behind",
         "closed by a drop",
