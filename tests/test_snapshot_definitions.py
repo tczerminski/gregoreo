@@ -35,11 +35,13 @@ from tests.bundle_bytes import bits_flipped, bytes_inserted, cuts, record_of, st
 from tests.check_facts import (
     AT,
     CPU_80,
+    CPU_80_IDENTITY,
     CPU_90,
     ESCAPED,
     OTHER_SEMANTICS,
     UP,
     UP_07,
+    UP_07_IDENTITY,
     UP_07_REPLACING,
     UP_DEFINED,
     UP_IDENTITY,
@@ -238,24 +240,24 @@ def test_a_definition_is_held_whatever_semantics_the_release_implements(
             lambda: _snapshot(
                 Recorded(300, defined(CPU_80)), Recorded(900, defined(), context=(300,))
             ),
-            r"\b300\b",
+            rf"{UP_IDENTITY} replaced a definition at LSN 300\b",
         ),
         (
             lambda: _snapshot(
                 Recorded(900, defined(CPU_80), context=(300,)), Recorded(300, defined())
             ),
-            r"\b300\b",
+            rf"{CPU_80_IDENTITY} replaced a definition at LSN 300\b",
         ),
         (
             lambda: _snapshot(Recorded(900, defined(UP_07), context=(500,)), newest_end=500),
-            r"\b500\b",
+            rf"{UP_07_IDENTITY} replaced a definition at LSN 500\b",
         ),
         (
             lambda: _snapshot(
                 Recorded(800, defined(CPU_80), context=(500,)),
                 Recorded(900, defined(UP_07), context=(500,)),
             ),
-            r"\b500\b",
+            rf"{UP_07_IDENTITY} replaced a definition at LSN 500\b",
         ),
         (lambda: _snapshot(newest_end=LSN), f"newest end.*{LSN}"),
         (lambda: _snapshot(newest_end=LSN + 1), f"newest end.*{LSN + 1}"),
@@ -388,19 +390,19 @@ DAMAGED: dict[str, tuple[bytes, str]] = {
     ),
     "one that replaces another in force, which comes before it": (
         section(CPU_ITEM, item(340, stored_of(UP_07, AT, 300))),
-        r"\b300\b",
+        rf"{UP_07_IDENTITY} replaced a definition at LSN 300\b",
     ),
     "one that replaces another in force, which comes after it": (
         section(item(340, stored_of(CPU_80, AT, 100)), UP_ITEM),
-        r"\b100\b",
+        rf"{CPU_80_IDENTITY} replaced a definition at LSN 100\b",
     ),
     "one that replaces what a removal ended": (
         section(item(200, stored_of(UP_07, AT, 150)), newest_end=150),
-        r"\b150\b",
+        rf"{UP_07_IDENTITY} replaced a definition at LSN 150\b",
     ),
     "two that replace one": (
         section(item(300, stored_of(CPU_80, AT, 150)), item(200, stored_of(UP_07, AT, 150))),
-        r"\b150\b",
+        rf"{UP_07_IDENTITY} replaced a definition at LSN 150\b",
     ),
 }
 
