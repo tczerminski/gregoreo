@@ -146,6 +146,12 @@ class Log(ReadableLog, Protocol):
         definitions in force."""
         ...
 
+    def end(self) -> int:
+        """The LSN where the next record will begin: what a client's bundle is judged against
+        (docs/adr/0088), as it cannot have read further. Not the end of `segments()[-1]`, asked
+        by the caller: a log with no segments has an end too."""
+        ...
+
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         """TooLargeForTheLog if `append` could not write `event`, whatever else is written.
 

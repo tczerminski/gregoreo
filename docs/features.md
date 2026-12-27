@@ -448,6 +448,10 @@ checks can be defined at once. An edited check is another check,
 with a definition of its own, and the alerts decided before the edit are still
 explained by the rule that decided them.
 
+The store also takes definitions and removals while it runs, as one bundle that passes whole or not
+at all (ADR [0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+The ingest port does not hand it one yet (planned), so today a check changes with a start.
+
 `shard.json`, every key optional:
 
 | Key | Default | Meaning |

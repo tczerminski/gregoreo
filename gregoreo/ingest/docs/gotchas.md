@@ -341,6 +341,34 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
   `tests/test_a_start_in_bundles.py`.
 
+### A bundle is accepted though one of its checks does not run
+
+- **You might expect:** an accepted bundle to mean that each check it defines judges samples.
+- **What happens:** a check can raise as it begins, when it is told of its series. The bundle is
+  accepted all the same, with an LSN for each report. That check is quarantined at its definition, the
+  others run. The same bundle sent again is answered with the same LSNs, and changes nothing of it.
+- **What to do:** look at the open problems after a bundle. Another version of the check, or its
+  removal, ends the problem.
+- **Why:** the check is built once its definition is durable, and by then the bundle cannot be refused
+  (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  "A bundle at run time").
+- **Where:** `report_bundle` in `gregoreo/ingest/application/store.py`,
+  `tests/test_report_bundle.py`.
+
+### A bundle of checks that take every series holds up the shard
+
+- **You might expect:** a bundle to cost what its size says: at most one record of 64 KiB.
+- **What happens:** each new check is told of each live series that it takes, on the one thread, and
+  no sample is taken in until all are. 257 checks that each took all of 10,000 series held it for
+  7.9 seconds (an internal number of one laptop), and a client waits for ten. One check that took all
+  of 100,000 needed 0.44.
+- **What to do:** give a check the matcher it needs. Send many checks that take everything in several
+  bundles: samples are taken in between.
+- **Why:** a check judges from its definition on, so it has to follow its series before the next sample
+  (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+- **Where:** `Lives.run` in `gregoreo/ingest/application/lives.py`,
+  [docs/bench/checks-cost.md](../../../docs/bench/checks-cost.md).
+
 ### A check that comes back is defined again, with the same bytes
 
 - **You might expect:** one `CheckDefined` for each identity, ever.

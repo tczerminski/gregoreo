@@ -301,10 +301,10 @@ tests, in the test's own process (`compact_inline`). See *Build*.
 time for all, so a crash leaves all of them or none; each fact has an LSN of its own in it, and no
 two are about one entity. Not a batch, which is of samples: each is judged alone, and a batch may be
 cut into several records. A start writes its definitions and removals as bundles, as many to each as
-fit. Planned: a client reports bundles through the *ingest port*. The frame for it is there
-(`bundle.Bundle`): the *log id*, how far the client had *read up to*, and the *reports*, each with
-what it *replaces*.
-→ `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`,
+fit. What a client reports is `bundle.Bundle`: the *log id*, how far the client had *read up to*, and
+the *reports*, each with what it *replaces*. A running store takes it whole or refuses it
+(`report_bundle`), and never divides it. Planned: that it comes through the *ingest port*.
+→ `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`, `ingest/application/bundles.py`,
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
@@ -1252,11 +1252,12 @@ a series (all its labels), or the values of a list of label names after
 an aggregation. The series phase machine runs once per key of a check's final
 stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
-**Judged (`Entities.judge`, `Judged`).** Of a *bundle* that a client reports: every *report* was
+**Judged (`Entities.judge`, `bundles.judge`, `Judged`).** Of a *bundle* that a client reports: every *report* was
 held to the rules of the *ingest port*, against the log as it was before the bundle. One that passes
 says what is to be written, with what each fact will cite, and which reports are so already
-(`known`); any other gets its *refusals*. Judging writes nothing and changes nothing.
-→ `ingest/domain/entities.py`, [`port.md`](../gregoreo/facts/docs/port.md),
+(`known`); any other gets its *refusals*. Last, and by the store alone, whether one record has room
+for what is to be written (`TOO_LARGE`). Judging writes nothing and changes nothing.
+→ `ingest/domain/entities.py`, `ingest/application/bundles.py`, [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
@@ -1980,7 +1981,8 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 **Reported fact.** A *fact* in the WAL that a client reported, as against one `ingest` derived while
 it applied another. Before it is written it is a *report*. It has no *trigger*, only *context*, and
 cites nothing of its own record. Samples and deliveries come that way today. *Bundle facts* are
-reported by a start, from the config, and will be by a client through the port (planned). Planned
+reported by a start, from the config, and to a running store, by a client through the port once it
+takes them (planned). Planned
 too: ticks, drops, acknowledgements of alerts.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)

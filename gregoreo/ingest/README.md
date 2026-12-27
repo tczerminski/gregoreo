@@ -15,7 +15,8 @@ shard per process, one `ingest` per data directory.
   (`defined_checks.py`, `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
-  admission (`admission.py`), the checks' decisions on it (`deciding.py`),
+  admission (`admission.py`), the checks' decisions on it (`deciding.py`), a bundle before its
+  record and after it (`bundles.py`), the checks that run (`lives.py`, `Lives`),
   the ingest port's side of one connection, each frame one call of the store (`stream.py`,
   `Stream`), and the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
@@ -75,8 +76,21 @@ their order, are in
 [port.md](../facts/docs/port.md#how-ingest-judges-a-bundle). They stand there once for every kind of
 fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. A rule across entities would need a
 step of its own in `judge`, and an end that nobody reports has to move the newest end as well (the
-ADR's Consequences). Nothing calls `judge` yet; the port
-will, once it takes a bundle (planned).
+ADR's Consequences).
+
+The store's `report_bundle` does the rest, in this order:
+
+1. `judge`, and whether one record has room for what is to be written (12). A refused bundle ends
+   here, with nothing changed;
+2. one record of the log, synced;
+3. each fact in the order of the bundle: it goes through `Entities`, the life of the check it ends is
+   over and its alerts are closed, and the check it defines begins to judge
+   (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md));
+4. one write of the audit, with the closings and the quarantine of a check that raised as it began;
+5. the answer: an LSN for each report, 0 for a removal of what is not in force.
+
+A bundle of nothing new stops after the first step. No process calls it yet: the port will, once it
+takes the frame of a bundle (planned).
 
 ## The lifecycle of a check's name
 
@@ -145,6 +159,8 @@ the next start writes the rest.
   [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The ingest port
   calls them for a client's frame. Each refuses by itself a report that names nothing
   owed or that no record can hold.
+- Inside, for checks: `report_bundle` of the store takes the definitions and removals of a
+  running shard ([above](#the-facts-of-a-bundle)), and `defined` says which are in force.
 - Out: nothing. `ingest` sends no notification: an alert stays owed until a client
   reports it delivered (ADR 0032).
 - Inside: the store's log port, `EventLog[Encoded]`

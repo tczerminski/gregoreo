@@ -70,9 +70,9 @@ class Stream:
         send. Nothing of the frame is written then, and the stream is over. BadFrame (code 2)
         for a `Bundle`, which is not taken yet.
         """
-        # The kind is on the page and in the codec before the store can judge a bundle. So this
-        # `ingest` answers as one that does not know the kind does: the page tells a client what
-        # to do then, and nothing is half done. Once the store takes a bundle, this goes.
+        # The kind is on the page, in the codec and in the store (`report_bundle`) before it is
+        # here. So this `ingest` answers as one that does not know the kind does: the page tells a
+        # client what to do then, and nothing is half done. Once a bundle is handed on, this goes.
         if isinstance(frame, Bundle):
             raise BadFrame(EndCode.UNKNOWN_KIND, "a BUNDLE is not taken yet")
 

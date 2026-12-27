@@ -177,8 +177,9 @@ and never learn that somebody had just removed it.
 | the newest LSN alone (chosen) | 8 bytes | a client that read before an end of something else has to read again, though nothing of its own changed |
 | read it from the log when asked | nothing kept | retention deletes the record, and a start does not read older segments |
 
-It is in the snapshot now, though nothing asks for it before the port takes bundles. The snapshot's
-version changes here anyway, and an end that is not kept today cannot be found later. A snapshot
+It came into the snapshot before anything asked for it; since then `Entities.judge` does, for each
+bundle that a client reports (ADR [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).
+The snapshot's version changed here anyway, and an end that is not kept cannot be found later. A snapshot
 that says another newest end than the log is refused as corrupted, as one with other definitions
 is. So is a removal at or below the newest end: the log hands its facts over in order.
 

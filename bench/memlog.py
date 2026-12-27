@@ -64,6 +64,10 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event, context=cited) for event, cited in facts]
 
     @override
+    def end(self) -> int:
+        return self._lsn + 1
+
+    @override
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
         pass  # no records, so nothing is too large for one
 

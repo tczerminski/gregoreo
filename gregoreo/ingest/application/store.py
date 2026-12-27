@@ -34,6 +34,7 @@ from gregoreo.facts.domain import (
     TooLargeForTheLog,
 )
 from gregoreo.facts.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
+from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
@@ -55,6 +56,7 @@ from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.scraping import ScrapersConfig, ScrapingLeaders, ScrapingScratchpad
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.ingest.application.admission import Admitted, BatchResult, admit
+from gregoreo.ingest.application.bundles import judge, lsns_of
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.deciding import (
     Deciding,
@@ -477,25 +479,6 @@ class TimeSeriesStore:
                 or n.lsn < out.lsn
             ]
 
-        def _change(entry: Recorded[CheckDefined | CheckRemoved]) -> list[Notification]:
-            """Dispatch a definition or a removal, and return what is decided by then: what the
-            checks decided before it, and the CheckClosing of the identity it ends, if any,
-            which closes all its alerts. A definition decides nothing else (docs/adr/0089)."""
-            ended = self._definitions.in_force(entry.event.check)
-            self._dispatch(entry)
-            changes: list[Notification] = [*self._settled()]
-            # Closing: one per identity, always, whether anything is known to be
-            # open or not. It depends on the definitions and removals in the log
-            # alone, so the same log closes the same way
-            # whatever checks are configured today. Per series was the first
-            # take (docs/adr/0026 says why it was dropped): a removed check's
-            # series are known only from Delivered, and a FIRING that went out
-            # just before a crash may have none.
-            if ended is not None:
-                changes.append(CheckClosing(ended.event.check, ended.event.version, entry.lsn))
-                self._open.close(ended.event.identity, entry.lsn)
-            return changes
-
         def _write_missing(identities: Iterable[str]) -> None:
             """Write the CheckQuarantined of each of these checks that replay quarantined at
             an LSN no fact in force says. The next audit has them."""
@@ -644,7 +627,7 @@ class TimeSeriesStore:
                     delivered += [one.name for one in deliveries if one.last]
                     self._dispatch(entry)
                 case (CheckDefined() | CheckRemoved()) as event:
-                    decided += _change(Recorded(entry.lsn, event, context=entry.context))
+                    decided += self._change(Recorded(entry.lsn, event, context=entry.context))
                 case RetentionForced(_, end):
                     forced = max(forced, end)
                     self._dispatch(entry)
@@ -750,7 +733,7 @@ class TimeSeriesStore:
             fitting = writer.fits(changes)  # None: all, as in a slice
             record = writer.append_bundle(changes[:fitting], now)
             del changes[:fitting]
-            made = [decision for fact in record for decision in _change(fact)]
+            made = [decision for fact in record for decision in self._change(fact)]
             self._audit([self._fact(fact) for fact in record], made)
             decided += made
 
@@ -1167,6 +1150,28 @@ class TimeSeriesStore:
                     self._record(fact)  # the problem is open from here on
                     self._audit([])
         return refused
+
+    def report_bundle(self, bundle: Bundle) -> tuple[int, ...] | tuple[BundleRefusal, ...]:
+        """Take a client's decisions about checks, all or none (docs/adr/0088, 0089): the LSN of
+        the fact that holds for each report, in the order sent, or every refusal."""
+        log, at = self._writable(), self._clock()
+        judged = judge(bundle, self._entities, log, at)
+        if isinstance(judged, tuple):
+            return judged
+        record: list[Recorded[Bundle.Fact]] = []
+        if judged.written:
+            record = log.append_bundle([(fact, cited) for _, fact, cited in judged.written], at)
+            # Durable. From here on as a start does with what it writes: lives begin and end in
+            # _change, the one way for a replay too. It does not roll: as a report of
+            # deliveries, what it fills the next batch rolls.
+            made = [decision for fact in record for decision in self._change(fact)]
+            self._owe(made)
+            self._audit([self._fact(fact) for fact in record], made)
+        return lsns_of(judged, record)
+
+    def defined(self) -> tuple[Recorded[CheckDefined], ...]:
+        """Read-only: the definitions in force, by name."""
+        return tuple(self._definitions.snapshot().values())
 
     def _delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""
@@ -1830,6 +1835,25 @@ class TimeSeriesStore:
                 # To every plain projection: rare, and a fact an audit projection may want.
                 # Not to a check, as the problem facts above: it decides by no deletion.
                 _apply_to([*self._projections.values()])
+
+    def _change(self, entry: Recorded[CheckDefined | CheckRemoved]) -> list[Notification]:
+        """Dispatch a definition or a removal, and return what is decided by then: what the
+        checks decided before it, and the CheckClosing of the identity it ends, if any,
+        which closes all its alerts. A definition decides nothing else (docs/adr/0089)."""
+        ended = self._definitions.in_force(entry.event.check)
+        self._dispatch(entry)
+        changes: list[Notification] = [*self._settled()]
+        # Closing: one per identity, always, whether anything is known to be
+        # open or not. It depends on the definitions and removals in the log
+        # alone, so the same log closes the same way
+        # whatever checks are configured today. Per series was the first
+        # take (docs/adr/0026 says why it was dropped): a removed check's
+        # series are known only from Delivered, and a FIRING that went out
+        # just before a crash may have none.
+        if ended is not None:
+            changes.append(CheckClosing(ended.event.check, ended.event.version, entry.lsn))
+            self._open.close(ended.event.identity, entry.lsn)
+        return changes
 
     def _begin(self, definition: Recorded[CheckDefined]) -> None:
         """Begin the life of a definition's check; it is out at once if this release cannot run

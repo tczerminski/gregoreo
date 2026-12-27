@@ -403,12 +403,17 @@ class LogWriter:
         sync, so a crash leaves all of them or none (docs/adr/0087). ValueError, before
         anything is written, for what no record can say (`encode_bundle`)."""
         self._ready()
-        lsn = self._active.end  # the distances count back from where the record will be
+        lsn = self.end()  # the distances count back from where the record will be
         self._write(RecordType.BUNDLE, encode_bundle(lsn, at, facts))
         return [
             Recorded(own, event, context=cited)
             for own, (event, cited) in zip(fact_lsns(lsn, facts), facts, strict=False)
         ]
+
+    def end(self) -> int:
+        """Where the next record begins. RuntimeError as `segments()`, over a torn tail too."""
+        self._opened()
+        return self._active.end
 
     def next_series_id(self) -> int:
         """No new series may get an ID below this (docs/adr/0030).

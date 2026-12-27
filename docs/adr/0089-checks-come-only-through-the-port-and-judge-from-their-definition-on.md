@@ -1,7 +1,8 @@
 # 89. Checks come only through the port, and judge from their definition on
 
 - Status: Accepted. The first half is built in part: a start builds its checks from the log, but
-  still writes what its config changes. That definitions come through the port alone is planned.
+  still writes what its config changes, and a running store takes a bundle, but the port does not
+  hand it one yet. That definitions come through the port alone is planned.
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
   announces nothing), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition),
@@ -124,6 +125,53 @@ check is quarantined at its definition (`InvalidDefinition`), once, and seen at 
 `gregoreo verify` needs no config to restore the sections: the definitions are in the log. It took
 `--config` for nothing else, so the option is gone, and with it the case of a report on sections that nobody
 restored.
+
+### A bundle at run time
+
+`TimeSeriesStore.report_bundle` takes a client's bundle on a running store. In this order, on the one
+thread:
+
+1. **It is judged** (ADR 0088), against the log's end and the clock, read once. Last comes what only the
+   log knows: whether one record holds the facts to be written (12, at the place of the first report
+   with no room). A refused bundle ends here. Nothing was changed, in memory or on the medium, and no
+   check was built.
+2. **One record, one sync** (ADR 0087). A crash before the end of it leaves nothing of the bundle.
+3. **Each fact is applied**, in the client's order: the life it ends is over, with a closing at its own
+   LSN, and the life it defines begins.
+4. **One audit** of the facts, the closings, and the quarantine of a check that raised as it began.
+5. **The answer**: for each report the LSN of the fact that holds. A removal of what is not in force
+   has no fact and answers 0.
+
+A bundle in which nothing is new does only the first and the last, with no read and no write.
+
+**One way for a life to begin.** A start that writes its config's changes, a replay and a bundle apply a
+fact by the same code (`_change`), so what a bundle does live is what every later start does again. What
+differs is around it: a start may need several records and owes everything at its end, a bundle has
+one and owes its closings at once.
+
+| What was open | The options | Decided |
+|---|---|---|
+| when a check is built | before the record, so that one that cannot be built refuses the bundle; after the sync | after. What a check does as it begins depends on the release and on the machine, and a replay has to meet it anyway. The definition itself was judged by `check_of` before |
+| a check that raises as it begins | refuse the bundle, which is durable by then; take the fact back with another one; accept it, with the check out | accept. It is a problem like any quarantine, at `/status` and in the audit, and the other checks of the bundle run |
+| a bundle that fills the segment | roll at its end, as a batch does; leave that to the next batch | leave it, as a report of deliveries does. Cost: the segment is longer by one record |
+| a bundle too large for a record | several records, as a start; refuse | refuse. "As a whole" is what its client was promised |
+
+**What it costs** is one step for each pair of a new check and a live series that it takes, found through
+the registry's index of label pairs. The series that no new check takes cost nothing, and the log is not read. The seconds are internal
+(ADR [0046](0046-measure-what-transfers.md)); the rows are in
+[checks-cost.md](../bench/checks-cost.md):
+
+| A bundle of | on a shard with | Pairs | Seconds |
+|---|---:|---:|---:|
+| one check that takes every series | 100,000 series | 100,000 | 0.44 |
+| 257 checks that take one series each | 100,000 series | 257 | 0.03 |
+| 257 checks that take every series each | 10,000 series | 2,570,000 | 7.9 |
+
+**Not bounded:** the last row. The loop is held for as long as it takes, so with more series than
+that the ten seconds are passed and the client gives up waiting. The bundle is in force all the
+same, and sent again it is answered at once. The options were a limit of pairs in a bundle, a refusal
+that would depend on the series there happen to be, or none (this). A shard that is sent such bundles
+would change that.
 
 ### `subscribe` is for plain projections
 
