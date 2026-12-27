@@ -37,6 +37,7 @@ from gregoreo.ingest.application.store import TimeSeriesStore
 from tests import port_deliveries as reports
 from tests.faults import for_each_failure
 from tests.medium_tools import files
+from tests.port_bundles import BUNDLE, bundled, removed
 from tests.port_client import (
     NO_FACTS,
     StreamOver,
@@ -223,6 +224,30 @@ def test_an_id_never_given_ends_the_stream_as_a_bad_body_does(path: Path) -> Non
         assert over.value.ended.code == EndCode.BAD_BODY
         assert client.read() is None
         assert written(store) == [("a", 1, 1.0)]
+
+
+def test_a_bundle_ends_its_stream_while_the_store_takes_none(path: Path) -> None:
+    """Once `ingest` judges bundles this goes, and the exchanges of
+    vectors/port/bundle_exchanges/, played against a served `ingest`, take its place."""
+    medium = MemoryMedium()
+    with port_store(medium) as store, Loop(store, path) as loop:
+        client = loop.raw(OPENING + encode(labelled(1, "a")))
+        loop.settle()
+        owed, ack = frames_of(received(client)[0])
+        assert isinstance(owed, Owed.Summary)
+        assert isinstance(ack, Acknowledged)
+        assert (ack.up_to, written(store)) == (1, [("a", 1, 1.0)])
+        before = files(medium)
+        client.sendall(framed(BUNDLE, bundled(removed())))
+        loop.settle()
+        answer, ended = received(client)
+        # One frame: no acknowledgement of the bundle, so its fact stays open.
+        assert (frames_of(answer), ended) == (
+            [StreamEnded(EndCode.UNKNOWN_KIND, "a BUNDLE is not taken yet")],
+            True,
+        )
+        assert (files(medium), loop.connections) == (before, 0)
+        assert loop.client().report(labelled(2, "a")).up_to == 1
 
 
 def test_the_last_word_reaches_a_client_that_takes_a_byte_at_a_time(path: Path) -> None:

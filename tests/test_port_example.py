@@ -140,3 +140,20 @@ def test_the_page_gives_the_codes_of_a_delivery_and_no_promise_against_them() ->
     assert kinds["12"] == "both kinds of samples, DELIVERED, DELIVERY_FAILED"
     assert kinds["13"] == "DELIVERED, DELIVERY_FAILED"
     assert "never refused for its size" not in " ".join(page.split())
+
+
+def test_the_page_gives_the_bounds_of_a_bundle() -> None:
+    # A client refuses by itself what is over a bound, so it has them from here alone.
+    # tests/test_port_bundle_frames.py holds the codec to the same numbers.
+    page = PAGE.read_text(encoding="utf-8")
+    _, _, section = page.partition("\n### BUNDLE (5)\n")
+    assert "| COUNT | `u32` | 0 to 4,096 |" in section
+    kinds = re.findall(
+        r"^\| (\d+) \| (CHECK_\w+) \| [^|]+ \| ([\d,]+) bytes \|$", section, re.MULTILINE
+    )
+    assert kinds == [("1", "CHECK_DEFINED", "16,384"), ("2", "CHECK_REMOVED", "255")]
+    # 12 bytes, then 16 for each refusal, and the 100 texts there can be.
+    assert 12 + 4_096 * 16 + 100 * 256 == 91_148
+    assert "with every one of 4,096 facts refused the body has 91,148 bytes" in " ".join(
+        section.split()
+    )
