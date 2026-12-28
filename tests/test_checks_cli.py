@@ -15,6 +15,7 @@ import os
 import shutil
 import socket
 import sys
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, override
@@ -22,12 +23,15 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import DomainEvent, Recorded, SeriesDefined
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.bundle import Accepted, BundleRefusal, Refused
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.owed import Owed
-from gregoreo.facts.domain.port import Frame, ProblemClosed, ProblemOpen, StreamEnded
+from gregoreo.facts.domain.port import Frame, FromClient, ProblemClosed, ProblemOpen, StreamEnded
 from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.port_codec import encode
+from gregoreo.facts.infrastructure.port_connection import PortConnection
 from tests.answering_port import AnsweringPort, Said, ack
 from tests.bundling import change, in_force, on_disk, records_of
 from tests.check_facts import (
@@ -755,6 +759,24 @@ def test_a_silent_ingest_has_10_s_in_all(tool: Tool, log: dict[str, int]) -> Non
         assert port.connections == 2
 
 
+def test_a_bundle_after_a_refused_one_has_only_the_time_that_is_left(
+    tool: Tool, log: dict[str, int]
+) -> None:
+    # Each answer takes 6 s, so the second would come 12 s after the first bundle went out.
+    del log
+    with answering(_refused(1, 19, 9_000), Accepted(1, (9_000,))) as port:
+
+        def clock() -> float:
+            port.clock()
+            return 6.0 * len(port.frames)
+
+        where = ("--data", tool.data, "--socket", port.path)
+        file = tool.file("new.json", NEW_FILE)
+        ran = tool.run("define", file, *where, clock=clock, sleep=never)
+        assert len(port.frames) == 2
+        assert ran == _unknown(port.path, "none within 10 s", NEW_IDENTITY)
+
+
 def test_the_last_connection_has_only_the_time_that_is_left(
     tool: Tool, log: dict[str, int]
 ) -> None:
@@ -1166,7 +1188,7 @@ def test_a_bundle_that_ends_the_stream_after_a_lost_answer_is_in_doubt(
         )
 
 
-@pytest.mark.parametrize("audit", ["empty", "gone", "damaged", "a directory"])
+@pytest.mark.parametrize("audit", ["empty", "gone", "damaged", "a directory", "unreadable"])
 def test_a_removal_is_told_although_the_audit_does_not_say_its_lsn(
     tool: Tool, log: dict[str, int], data: Path, audit: str
 ) -> None:
@@ -1190,6 +1212,8 @@ def test_a_removal_is_told_although_the_audit_does_not_say_its_lsn(
                     path.write_bytes(damaged)
                 elif audit == "a directory":
                     path.mkdir()
+                elif audit == "unreadable":
+                    path.symlink_to(path)
             return port.clock()
 
         where = ("--data", data, "--socket", port.path)
@@ -1407,6 +1431,28 @@ def test_an_output_that_fails_changes_no_exit_code(
     assert in_force(ingest.store).keys() == {"hot"}
 
 
+def test_an_output_nothing_can_be_written_to_is_told_in_python_s_words(
+    tool: Tool, log: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Python refuses this one itself, so there is no error of the system to name.
+    del log
+    with open("/dev/null") as only_read, monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", only_read)
+        assert tool.list() == Ran(0, [], ["the output failed: not writable"])
+
+
+def test_an_output_that_fails_hides_nothing_else_there_is_to_tell(
+    tool: Tool, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data.mkdir()
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", None)
+        ran = tool.list()
+    none, failed = ran.err
+    assert (ran.code, none) == (0, f"no audit log in {data} yet")
+    assert failed.startswith("the output failed: ")
+
+
 def test_an_output_that_was_closed_changes_no_exit_code(
     ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1456,6 +1502,18 @@ def test_what_the_encoding_of_the_output_lacks_is_escaped(
     assert json.loads(as_json)[0]["check"] == name
 
 
+def test_an_output_without_an_encoding_lacks_nothing(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One in memory: it takes text as it is.
+    file = tool.file("a.json", _temp("żó", 1))
+    with monkeypatch.context() as patched:
+        output = io.StringIO()
+        patched.setattr(sys, "stdout", output)
+        assert tool.at(ingest, "define", file) == Ran(0, [], [])
+    assert output.getvalue().startswith("defined żó@")
+
+
 # --- Ctrl-C ---------------------------------------------------------------------------------
 
 
@@ -1485,6 +1543,25 @@ def test_ctrl_c_while_the_answer_is_waited_for(tool: Tool, log: dict[str, int]) 
         where = ("--data", tool.data, "--socket", port.path)
         ran = tool.run("define", tool.file("new.json", NEW_FILE), *where, clock=clock, sleep=never)
     assert ran == Ran(130, [], [f"interrupted: not known whether it was written; {LOOK}"])
+
+
+def test_ctrl_c_as_the_last_byte_goes_out(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `ingest` has the whole bundle from there on, and writes it with nobody left to tell.
+    send = PortConnection.send
+
+    def interrupted(connection: PortConnection, frame: FromClient) -> bool:
+        send(connection, frame)
+        raise KeyboardInterrupt
+
+    file = tool.file("hot.json", HOT)
+    with monkeypatch.context() as patched:
+        patched.setattr(PortConnection, "send", interrupted)
+        ran = tool.at(ingest, "define", file)
+    assert ran == Ran(130, [], [f"interrupted: not known whether it was written; {LOOK}"])
+    ingest.clock()
+    assert in_force(ingest.store).keys() == {"hot"}
 
 
 class Interrupted(io.StringIO):
@@ -1622,11 +1699,7 @@ def test_an_audit_that_is_not_ours_to_read_is_a_usage_error(
 ) -> None:
     del log
     (data / "audit.log").chmod(0)
-    ran = tool.list()
-    assert (ran.code, ran.out) == (2, [])
-    [line] = ran.err
-    assert line.startswith(f"data directory {data}: ")
-    assert "Permission denied" in line
+    assert tool.list() == Ran(2, [], [f"data directory {data}: audit.log: Permission denied"])
 
 
 @pytest.mark.parametrize("verb", ["define", "list"])
@@ -1645,4 +1718,53 @@ def test_a_damaged_audit_is_65(tool: Tool, log: dict[str, int], data: Path, verb
     assert (ran.code, ran.out) == (65, [])
     [line] = ran.err
     assert line.startswith(f"data directory {data}: audit.log can't be followed: ")
+    assert log
+
+
+@pytest.mark.parametrize("before", ["damaged elsewhere", "unreadable"])
+def test_damage_that_is_not_the_same_at_the_second_look_is_70(
+    tool: Tool,
+    log: dict[str, int],
+    data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+) -> None:
+    # A start of `ingest` changes the end of the file while it is read. So such damage is no
+    # verdict on the audit, as 65 is, and what is told of it is what the last look met: not the
+    # error of a disk that has answered since.
+    path = data / "audit.log"
+    ends = [path.stat().st_size]
+    with Shard(data) as shard:
+        store = shard.start()
+        for one in ({"new": NEW}, {"up": UP}):
+            change(store, one)
+            ends.append(path.stat().st_size)
+    whole = path.read_bytes()
+
+    def damage(end: int) -> None:
+        damaged = bytearray(whole)
+        damaged[end - 5] ^= 0xFF
+        path.unlink()
+        path.write_bytes(damaged)
+
+    if before == "unreadable":
+        path.unlink()
+        path.symlink_to(path)
+    else:
+        damage(ends[0])
+    since = deque([lambda: damage(ends[1])])
+    look = AuditFollower.poll
+
+    def poll(follower: AuditFollower) -> list[AuditEntry]:
+        found = look(follower)
+        assert follower.doubt is not None
+        if since:
+            since.popleft()()
+        return found
+
+    monkeypatch.setattr(AuditFollower, "poll", poll)
+    # The second write begins where the first ends.
+    said = f"data directory {data}: audit.log: WAL corrupted at LSN {ends[0]}"
+    assert tool.list() == Ran(70, [], [said])
+    assert not since
     assert log

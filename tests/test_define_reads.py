@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.define.in_force import read
+from gregoreo.define.in_force import following, read
 from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.ingest.application import TimeSeriesStore
@@ -91,6 +91,21 @@ def test_the_news_are_the_definitions_and_removals_of_the_checks_asked_about(
     assert {lsn for _, lsn in news(hot, "hot")} == {again}
     assert {lsn for _, lsn in news(hot, "hot", "new")} == {new, gone, again}
     assert news(0, "another") == []
+
+
+def test_a_reading_stays_as_it_was_when_the_next_is_made(
+    store: TimeSeriesStore, tmp_path: Path
+) -> None:
+    [hot] = change(store, {"hot": HOT_60})
+    with following(tmp_path) as reading:
+        first = reading()
+        [again] = change(store, {"hot": HOT_70})
+        second = reading()
+    assert (first.up_to, first.in_force["hot"].lsn, dict(first.replaced)) == (hot, hot, {})
+    assert [entry.lsn for entry in first.news(0, {"hot"})] == [hot]
+    assert (second.up_to, second.in_force["hot"].lsn) == (again, again)
+    assert dict(second.replaced) == {again: HOT_60_IDENTITY}
+    assert {entry.lsn for entry in second.news(0, {"hot"})} == {hot, again}
 
 
 def test_an_audit_cut_inside_the_entries_of_a_bundle_reads_to_the_last_whole_write(
