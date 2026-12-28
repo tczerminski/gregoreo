@@ -201,7 +201,8 @@ class History:
         return lsn
 
     def restart(self) -> None:
-        """The config has what is in force, for a start removes what its config lacks."""
+        """What is in force is defined again once the store is open, and that writes nothing: the
+        opener of the tests removes what it is not given. A start itself changes no check."""
         held = [check_of(entry.event.definition) for entry in self.store.defined()]
         self.store.close()
         self.store = self._opened(held)
