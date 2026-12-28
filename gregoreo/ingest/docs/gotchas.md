@@ -338,17 +338,24 @@ recorded. A gotcha that spans packages stays in the root
 
 - **You might expect:** a bundle to cost what its size says: at most one record of 64 KiB.
 - **What happens:** each new check is told of each live series that it takes, on the one thread, and
-  no sample is taken in until all are. 257 checks that each took all of 10,000 series held it for
-  7.9 seconds (an internal number of one laptop), and a client waits for ten. One check that took all
-  of 100,000 needed 0.44.
+  no sample is taken in until all are. 100 checks that each took all of 10,000 series held it for
+  3.4 to 4.5 seconds (internal numbers of one laptop), and a client waits for ten. One check that took all
+  of 100,000 needed 0.44. Finding the series costs too: over 100,000 of them 440 checks that brought
+  1,000,000 pairs took 17.2 seconds, and 362 checks of six labels that took none 21.7.
+- **The bound:** those 100 checks bring 1,000,000 pairs of a check and a series, the most that one bundle
+  may (`MAX_NEW_PAIRS`). One more is refused with 18. So whether a bundle passes depends on the
+  series there are, and a check that takes more than 1,000,000 cannot be defined at all. Bundles one after
+  another, and series that come later, are not bounded.
 - **And afterwards:** each pair of a check and a series it takes is 35 bytes in every later snapshot,
-  also with no sample seen, and some 270 bytes of memory (internal too). Those 257 checks make it
-  90.3 MB at the start of every segment.
+  also with no sample seen, and some 270 bytes of memory (internal too). Those 100 checks make it
+  35.4 MB at the start of every segment. And a start applies again each bundle in the hot tail, also
+  of checks removed since: 6.1, 11.6 and 17.9 seconds after one, two and three rounds of those 100 checks.
 - **What to do:** give a check the matcher it needs. Send many checks that take everything in several
   bundles: samples are taken in between.
 - **Why:** a check judges from its definition on, so it has to follow its series before the next sample
   (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
-- **Where:** `Lives.run` in `gregoreo/ingest/application/lives.py`,
+- **Where:** `Lives.run` in `gregoreo/ingest/application/lives.py`, `judge` in
+  `gregoreo/ingest/application/bundles.py`, `tests/test_bundle_pairs.py`,
   [docs/bench/checks-cost.md](../../../docs/bench/checks-cost.md).
 
 ### A check that comes back is defined again, with the same bytes

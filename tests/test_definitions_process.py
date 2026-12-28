@@ -38,7 +38,7 @@ from tests.proc import until
 from tests.shard_processes import CHECK, ShardProcesses, delivered
 from tests.sized_checks import matcher_of, sized
 from tests.stores import holds
-from tests.test_processes_killed import PER_REQUEST, Sender
+from tests.test_processes_killed import PER_REQUEST, Sender, times_of
 from tests.test_query_http import get, get_json
 
 type File = dict[str, Any]
@@ -99,10 +99,9 @@ def dying(config: Path, data: Path, socket: Path, moment: str, call: int) -> Ing
     """An `ingest` (tests/dying_ingest.py) that is dead, or serves as it made fewer calls."""
     command = (sys.executable, "-m", "tests.dying_ingest", moment, str(call))
     started = IngestProcess(config, data, socket, wait=False, command=command)
-    until(
-        lambda: started.address is not None or started.proc.poll() is not None,
-        "ingest to serve or to die",
-    )
+    if not started.bound_or_ended():
+        started.terminate(signal.SIGABRT)  # it says where each of its threads is
+        raise AssertionError(f"neither serves nor dies: {''.join(started.lines)}")
     return started
 
 
@@ -580,6 +579,8 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
                 found = verified(shard.data)
                 now = in_force(found)
                 assert now in (before, wanted), "a part of a bundle"
+                late = frozenset(sender.outdated)
+                assert not late & times_of(found.events, found.audit), "refused, and written"
                 undone += now != wanted
                 before = now
             if rng.random() < 0.7:  # else the same again
@@ -606,7 +607,11 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
     sending.result(30)
     shard.stop("ingest")
     found = verified(shard.data)
-    print(f"{kills} kills, {undone} before what was to change")
+    print(
+        f"{kills} kills, {undone} before what was to change,"
+        f" {len(sender.outdated)} requests too late"
+    )
+    assert not sender.outdated & times_of(found.events, found.audit)
 
     assert found.in_force == found.in_force_by_audit
     assert in_force(found) == {("hot", 0.8), ("warm", 0.7)}

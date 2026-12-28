@@ -568,7 +568,7 @@ every one of 4,096 reports refused the body has 91,148 bytes, and fits a frame.
 | 15 | another fact is in force than the one REPLACES names; LSN is that fact's, or 0 when none is in force | refused again |
 | 16 | the content is not valid, or is of semantics that `ingest` does not implement, or is another definition of the version in force, or a removal has REPLACES 0 | refused again |
 | 17 | a second report about one entity in the bundle; PLACE is of the second | refused again |
-| 18 | too many checks, or too many bytes of definitions; PLACE is of the first report with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
+| 18 | too many checks, too many bytes of definitions, or too many pairs of a check and a series; PLACE is of the first report with no room | may fit once there is room; if a removal made it, a first definition then gets 19. Too many pairs: may fit once some of it is in force, or fewer series are there |
 | 19 | something ended after READ_UP_TO; LSN is the newest end | refused again |
 | 20 | this is not the log that the client read: LOG_ID is another log's, or READ_UP_TO is beyond the end of this one; PLACE is 1 | refused again |
 
@@ -650,7 +650,7 @@ read past the newest end. It need not have written that fact, nor have read of i
 client's repeat is accepted with 1300 (rule 1), and with REPLACES 1300 it may then change `hot`. It
 replaces just what it had asked for.
 
-**Last, the room**, asked only when no report was refused, 18 before 12:
+**Last, the room**, asked only when no report was refused, in this order; the first that applies is the only one told:
 
 - 18: at most 100,000 checks may be defined, and all definitions in force together may have
   33,554,432 bytes. Both are counted in the state that the bundle would leave, so with 100,000
@@ -668,6 +668,11 @@ replaces just what it had asked for.
   n + 30. Reports that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
   the greatest. The sizes are here to plan by. Whether a bundle fits a client does not work out from
   them, as it cannot know which reports need a write: it reports the bundle, and reads 12.
+- 18 again, for the pairs: the definitions to be written may bring at most 1,000,000 pairs of a
+  check and a series that its matcher takes, by the series there are as the bundle is judged. A definition that is so
+  already brings none. A removal brings none, and makes no room here; nor does the definition that is replaced.
+  PLACE is of the first report with which the sum passes the bound. A bundle has one refusal of 18 at
+  most.
 
 **A lost answer.** `hot` is in force from 500. A client reports another threshold for it, with
 REPLACES 500. It is written at 900, the answer is lost, and the client reports the same bundle again:
@@ -704,7 +709,9 @@ check. The client reads again.
 - **16, 17:** the bundle has to be mended. One 16 depends on what is in force, and not on the report
   alone: a definition with other bytes than the one in force and the same version.
 - **12, 18:** the client says so to whoever asked. It never divides a bundle by itself: that would
-  give up "as a whole".
+  give up "as a whole". Whoever asked may: fewer checks to a bundle pass where 12, or 18 for
+  the pairs, refused them together. A single check that takes more than 1,000,000 series passes in no
+  bundle, and needs a narrower matcher.
 - **No answer, and STREAM_ENDED blames this frame** (codes 2 to 4): the client does not report it
   again. It would end every stream in the same way.
 - **No answer otherwise**, as the stream ended without one: the client reports **the identical
@@ -740,10 +747,15 @@ starts in a new directory, never in a copy.
 ### How long an answer takes
 
 No limit is set on it. `ingest` has one thread, and a bundle holds it until each new check has taken every
-series it matches: one step for each pair of a check and a series. The counts and times measured are in
+series it matches. That is one step for each pair of a check and a series, of which one bundle brings at most
+1,000,000 ("Last, the room"). That bounds the pairs and not the whole time: the matching costs time too, also
+where a check takes no series. On a shard of 100,000 series 440 checks that brought 1,000,000 pairs took 17.2 s, and
+362 that brought none 21.7 s, on one laptop. The counts and times measured are in
 [checks-cost.md](../../../docs/bench/checks-cost.md#a-bundle-that-defines-checks). All other clients wait
 as long, those that report samples too.
 
+A client that waits for ten seconds sees nothing in that time: no frame, and no end of the stream. A new
+connection is not served before the bundle is done either.
 A client may give up waiting, and closes the connection. That does not call the bundle back: it may be
 written all the same. So the client reports the identical bundle again, as after any lost answer, and that is
 safe. If the first was written and nobody changed its checks since, nothing is written again: each definition

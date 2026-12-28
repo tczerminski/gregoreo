@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain import CheckDefined, CheckQuarantined, CheckRemoved
-from gregoreo.facts.domain.bundle import Accepted, Bundle, Refused
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal, Refused
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
@@ -38,7 +38,7 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import OPENING, encode
 from gregoreo.ingest.application.store import TimeSeriesStore
-from tests.bundling import Read, end_of, in_force, on_disk
+from tests.bundling import Read, at_most_pairs, end_of, in_force, on_disk
 from tests.check_facts import (
     HOT_60,
     HOT_60_IDENTITY,
@@ -51,7 +51,16 @@ from tests.check_facts import (
 )
 from tests.definitions_kept import Kept
 from tests.medium_tools import PortSpy, files
-from tests.port_bundles import ACCEPTED, BUNDLE, accepted, bundled, defined, removed
+from tests.port_bundles import (
+    ACCEPTED,
+    BUNDLE,
+    REFUSED,
+    accepted,
+    bundled,
+    defined,
+    refused,
+    removed,
+)
 from tests.port_client import NO_REPORTS, PortClient, StreamOver, labelled, socket_directory
 from tests.port_serving import (
     LIMIT,
@@ -192,6 +201,35 @@ def test_a_refused_bundle_is_answered_by_refused_alone(shard: Shard, path: Path)
         assert not client.over()
         assert (on_disk(shard.data), store.defined()) == (before, ())
         assert loop.client().report(sample(2_000, 1.0)).up_to == 1
+
+
+def test_too_many_pairs_are_refused_on_the_wire_and_fewer_checks_then_pass(
+    shard: Shard, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = Calls()
+    store = shard.start(None, ops=calls)
+    shard.sample(1_000, 62.0)
+    at_most_pairs(monkeypatch, 1)
+    with Loop(store, path) as loop:
+        client = loop.raw(OPENING)
+        loop.settle()
+        before = on_disk(shard.data)
+        both = Bundle(store.log_id, end_of(store), (define(HOT_60), define(NEW)))
+        [refusal] = store.report_bundle(both)
+        assert isinstance(refusal, BundleRefusal)
+        noted(loop.listener.accepted[0], calls)
+        client.sendall(of(store, defined(HOT_60), defined(NEW)))
+        assert calls.since(loop.settle) == ([SENT], 0)
+        # OWED of nothing, then UP_TO 2 and one refusal: PLACE 2, CODE 18, no LSN, its text.
+        told_so = framed(REFUSED, refused(2, (2, 18, 0, refusal.text)))
+        assert received(client) == (framed(132, bytes(16)) + told_so, False)
+        assert on_disk(shard.data) == before
+        # The stream goes on, and its count with it.
+        for up_to, definition in ((3, HOT_60), (4, NEW)):
+            fact = end_of(store) + FIRST
+            client.sendall(of(store, defined(definition)))
+            loop.settle()
+            assert received(client) == (framed(ACCEPTED, accepted(up_to, fact)), False)
 
 
 def test_every_refusal_of_a_bundle_is_told(path: Path) -> None:

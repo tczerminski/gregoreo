@@ -67,10 +67,11 @@ class Allowance:
     """
 
     # Seconds. As long as the port's other clients wait for one answer. A bundle takes
-    # `ingest` a step for each pair of a new check and a series: 0.4 s for one check of 100,000
-    # series, and 8 to 14 s for 257 that each take all of 10,000 (docs/bench/checks-cost.md).
-    # So a bundle of the second kind can end as "not known". The option was to wait longer,
-    # and leave a person before a silent terminal whenever `ingest` is down.
+    # `ingest` the finding of each new check's series, and a step for each pair of the two: 0.4 s
+    # for one check of 100,000 series, and 3 to 17 s for the 1,000,000 pairs that one bundle may
+    # bring at most (docs/bench/checks-cost.md). So a large bundle on a large shard can end as
+    # "not known". The option was to wait longer, and leave a person before a silent
+    # terminal whenever `ingest` is down.
     SECONDS = 10
     # Between two tries, always the same. The port's page has a client that never gives up
     # wait longer each time. This one is gone after a hundred cheap connects at most.

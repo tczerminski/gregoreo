@@ -4,9 +4,10 @@ if it is a write.
 
 Only the process itself knows that moment, and a signal from outside lands where the machine
 lets it. All else is `python -m gregoreo ingest` (tests/ingest_process.py, `ingest_over`). It
-goes on, and serves, if it makes fewer calls.
+goes on, and serves, if it makes fewer calls. SIGABRT has it say where each thread is.
 """
 
+import faulthandler
 import os
 import signal
 import sys
@@ -60,4 +61,5 @@ class Dying(FileOps):
 if __name__ == "__main__":
     moment, last, *arguments = sys.argv[1:]
     assert moment in ("whole", "half")
+    faulthandler.enable()
     ingest_over(Dying(moment, int(last)), arguments)

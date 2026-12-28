@@ -26,14 +26,18 @@ sweeps' affair (tests/test_owed_after_a_restart.py).
 import itertools
 import json
 import random
+import re
+import signal
 import threading
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from gregoreo.facts.domain import DomainEvent, Recorded, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
@@ -42,14 +46,16 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.delivery import NotificationName
+from gregoreo.ingest.application.config import load_config
 from tests.audit_entries import name_of
 from tests.background import in_background
 from tests.deliver_runs import deliver
-from tests.ingest_process import series, status, write
+from tests.ingest_process import answered, series, status
 from tests.port_client import socket_directory
+from tests.proc import status as state_of
 from tests.proc import until
 from tests.shard_processes import CHECK, FIRES, ShardProcesses
-from tests.stores import audit_writes
+from tests.stores import audit_writes, disk_events, holds
 from tests.test_end_to_end import HEALTHY
 from tests.test_query_http import get
 
@@ -70,22 +76,46 @@ def shard(tmp_path: Path) -> Iterator[ShardProcesses]:
             made.close()
 
 
+def outlived(body: str, samples: int, sent: int, heard: int, ttl: int) -> bool:
+    """Whether the `body` of a 400 says of every sample of a request that it is too old, and
+    truly: they are all of `sent`, and at `heard`, when the answer came, that was over the TTL
+    ago. The oldest time it names must be one that `ingest` can have had until then."""
+    lines = body.splitlines()
+    if len(lines) != samples:
+        return False
+    for index, line in enumerate(lines):
+        said = re.fullmatch(rf"sample {index}: sample at {sent} is older than (\d+)", line)
+        if said is None or not sent < int(said[1]) <= heard - ttl:
+            return False
+    return True
+
+
 class Sender:
-    """Sends requests until told to stop; `taken` hosts are in requests that got a 204."""
+    """Sends requests until told to stop; `taken` hosts are in requests that got a 204.
+
+    On a machine with much else to do a request may wait for longer than a short TTL, and is
+    then refused, rightly. It is sent again with a new time. `outdated` has the time of each
+    request refused so, which no other has: a request is sent after the answer to the one before,
+    and one that is taken waits for the disk. No sample of these times may be in the log."""
 
     def __init__(self, shard: ShardProcesses) -> None:
         self._shard = shard
+        self._ttl = load_config(shard.config).retention.ttl_ms
         self.taken: list[str] = []
         self.again = 0  # requests that had to be sent again
+        self.outdated: set[int] = set()
         self.stopping = threading.Event()
 
     def run(self) -> None:
         while not self.stopping.is_set():
-            first = len(self.taken)
+            first, outdated = len(self.taken), len(self.outdated)
             hosts = [f"h{n:05}" for n in range(first, first + PER_REQUEST)]
             while not self._sent(hosts):
                 self.again += 1
-                assert not self.stopping.wait(0.02), "stopped with a request nobody took"
+                refused, outdated = len(self.outdated) > outdated, len(self.outdated)
+                # One that was too late is no fault of who serves: it goes once more.
+                stopped = self.stopping.wait(0.02)
+                assert refused or not stopped, "stopped with a request nobody took"
             self.taken += hosts
 
     def _sent(self, hosts: list[str]) -> bool:
@@ -97,11 +127,25 @@ class Sender:
         if address is None:  # not up yet
             return False
         try:
-            code = write(f"http://{address}", batch)
+            code, body = answered(f"http://{address}", batch)
         except OSError:  # the gateway was killed
             return False
-        assert code in (204, 503), code
+        if code == 400:
+            heard = int(time.time() * 1000)
+            assert outlived(body, len(hosts), now, heard, self._ttl), (body, now, heard)
+            self.outdated.add(now)
+            return False
+        assert code in (204, 503), (code, body)
         return code == 204
+
+
+def times_of(events: Iterable[Recorded[DomainEvent]], audit: Iterable[AuditEntry]) -> set[int]:
+    """Of each sample in the log, and of what the audit says that samples decided."""
+    return {one.event.sample.timestamp for one in events if holds(one, SampleAppended)} | {
+        entry.timestamp
+        for entry in audit
+        if isinstance(entry, TransitionEntry) and entry.sample is not None
+    }
 
 
 def _run(shard: ShardProcesses, kills: int) -> None:
@@ -210,6 +254,7 @@ def _run(shard: ShardProcesses, kills: int) -> None:
         if isinstance(entry, TransitionEntry) and entry.to_state.value == "firing"
     }
     assert set(sender.taken) <= fired
+    assert not sender.outdated & times_of(disk_events(shard.data), entries)
     assert [name.check for name in decided if name.group is None] == ["hot"] * redefined
     # It met what it is for.
     lines = list(_journaled(shard.journal))
@@ -275,6 +320,82 @@ def _journaled(journal: Path) -> Iterator[tuple[int, str, str | None]]:
         except json.JSONDecodeError:  # the end, or a line that a kill cut
             continue
         yield its["lsn"], its["version"], its["group"]["host"] if "group" in its else None
+
+
+def _said(index: int, at: int, oldest: int) -> str:
+    return f"sample {index}: sample at {at} is older than {oldest}\n"
+
+
+def test_a_request_that_outlived_the_ttl_is_told_from_any_other_that_is_refused() -> None:
+    """Sent at 5,000 and answered at 7,600 with a TTL of 2,000: `ingest` took it for too old
+    between 7,001 and then."""
+
+    def _judged(body: str, heard: int = 7_600) -> bool:
+        return outlived(body, 2, 5_000, heard, 2_000)
+
+    both = _said(0, 5_000, 5_001) + _said(1, 5_000, 5_001)
+    assert _judged(both)
+    assert _judged(_said(0, 5_000, 5_600) + _said(1, 5_000, 5_600))
+    assert _judged(both, 7_001)
+    # It was not over the TTL ago, whatever is said of it.
+    assert not _judged(both, 7_000)
+    assert not _judged(_said(0, 5_000, 5_601) + _said(1, 5_000, 5_601))
+    assert not _judged(_said(0, 5_000, 5_000) + _said(1, 5_000, 5_000))
+    # Not of every sample, or of another, or something else.
+    assert not _judged("")
+    assert not _judged(_said(0, 5_000, 5_001))
+    assert not _judged(both + _said(2, 5_000, 5_001))
+    assert not _judged(_said(0, 5_000, 5_001) * 2)
+    assert not _judged(_said(0, 5_000, 5_001) + _said(1, 4_999, 5_001))
+    assert not _judged(_said(0, 5_000, 5_001) + "sample 1: 256 labels are too many\n")
+
+
+@pytest.mark.process
+def test_a_request_that_outlives_the_ttl_is_refused_and_taken_when_sent_again(
+    tmp_path: Path,
+) -> None:
+    """`ingest` stands still for longer than the TTL while a request is on its way."""
+    with socket_directory() as directory:
+        shard = ShardProcesses(tmp_path, directory, ("ingest", "gateway"), retention="2s")
+        try:
+            shard.processes["ingest"].listening()
+            shard.processes["gateway"].listening()
+            ingest = shard.processes["ingest"].proc
+            sender = Sender(shard)
+            sending = in_background(sender.run)
+
+            def _passed(moment: float) -> bool:
+                return time.monotonic() > moment
+
+            def taken_more() -> None:
+                goal = len(sender.taken) + 2 * PER_REQUEST
+                until(lambda: sending.done() or len(sender.taken) >= goal, "requests to be taken")
+
+            taken_more()
+            for _ in range(5):  # a machine that stalls has the gateway give up first: 503
+                ingest.send_signal(signal.SIGSTOP)
+                until(lambda: state_of(ingest.pid, "State") == "T", "ingest to stand still")
+                until(partial(_passed, time.monotonic() + 3), "the TTL to pass")
+                ingest.send_signal(signal.SIGCONT)
+                taken_more()
+                if sender.outdated or sending.done():
+                    break
+            sender.stopping.set()
+            sending.result(30)
+            shard.stop("ingest")
+        finally:
+            shard.close()
+        assert sender.outdated
+        hosts = {
+            one.event.series_id: dict(one.event.labels.pairs)["host"]
+            for one in disk_events(shard.data)
+            if holds(one, SeriesDefined)
+        }
+        assert [*hosts.values()] == sender.taken
+        entries = [entry for write in audit_writes(shard.data).values() for entry in write]
+        times = times_of(disk_events(shard.data), entries)
+        assert times
+        assert not sender.outdated & times
 
 
 @pytest.mark.process

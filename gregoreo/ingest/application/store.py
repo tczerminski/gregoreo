@@ -1106,7 +1106,7 @@ class TimeSeriesStore:
         An exception can leave memory behind the log, as the record may be durable by then:
         nothing may go on with the store after one. `log_failure_exits` ends the process."""
         log, at = self._writable(), self._clock()
-        judged = judge(bundle, self._entities, log, at)
+        judged = judge(bundle, self._entities, self._lives, log, at)
         if isinstance(judged, tuple):
             return judged
         record: list[Recorded[Bundle.Fact]] = []

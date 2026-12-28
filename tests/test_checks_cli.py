@@ -33,7 +33,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.port_codec import encode
 from gregoreo.facts.infrastructure.port_connection import PortConnection
 from tests.answering_port import AnsweringPort, Said, ack
-from tests.bundling import change, in_force, on_disk, records_of
+from tests.bundling import at_most_pairs, change, in_force, on_disk, records_of
 from tests.check_facts import (
     CPU_80_IDENTITY,
     CPU_90,
@@ -962,6 +962,24 @@ def test_a_refusal_that_a_new_reading_does_not_mend_stops_it(
         ran = tool.at(port, "remove", "hot", "cpu_high")
         assert port.connections == 1
     assert ran == Ran(65, [], ["hot: another", "cpu_high: no room", "nothing was written"])
+
+
+def test_too_many_pairs_name_the_file_and_a_command_for_each_then_passes(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each of the two takes both series, and three pairs may come at once.
+    for host in "ab":
+        ingest.store.append({"__name__": "temp", "host": host}, AT, 1.0)
+    at_most_pairs(monkeypatch, 3)
+    files = [tool.file("hot.json", HOT), tool.file("new.json", NEW_FILE)]
+    ran = tool.at(ingest, "define", *files)
+    [bundle] = ingest.bundles  # and not sent again
+    [refusal] = ingest.store.report_bundle(bundle)
+    assert isinstance(refusal, BundleRefusal)
+    assert ran == Ran(65, [], [f"{files[1]}: {refusal.text}", "nothing was written"])
+    assert in_force(ingest.store) == {}
+    assert [tool.at(ingest, "define", file).code for file in files] == [0, 0]
+    assert in_force(ingest.store).keys() == {"hot", "new"}
 
 
 def test_a_log_that_is_not_the_one_read_stops_it(

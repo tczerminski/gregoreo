@@ -27,7 +27,15 @@ from tests.background import in_background
 from tests.bundling import Read, on_disk, records_of
 from tests.check_facts import HOT_60_IDENTITY, UP_IDENTITY
 from tests.given_checks import File, check_from
-from tests.ingest_process import GREGOREO, ROOT, IngestProcess, series, status, write
+from tests.ingest_process import (
+    GREGOREO,
+    ROOT,
+    IngestProcess,
+    answered,
+    series,
+    status,
+    write,
+)
 from tests.port_client import socket_directory
 from tests.proc import status as state_of
 from tests.proc import until
@@ -101,6 +109,24 @@ def test_checks_are_defined_listed_and_removed(shard: Path) -> None:
             ingest.proc.wait(10)
 
 
+def test_a_start_that_stands_still_is_no_slow_one(shard: Path) -> None:
+    """What the tests that start an `ingest` on a busy machine go by."""
+    where = shard / "config", shard / "data", shard / "port"
+    # Before the first thing that it writes.
+    command = (sys.executable, "-m", "tests.held_ingest", "", "1")
+    ingest = IngestProcess(*where, wait=False, command=command)
+    try:
+        until(lambda: state_of(ingest.proc.pid, "State") == "T", "ingest to stand still")
+        assert not ingest.bound_or_ended(0.05)
+        ingest.proc.send_signal(signal.SIGCONT)
+        assert ingest.bound_or_ended()
+        assert ingest.address is not None
+        assert ingest.terminate() == 0
+    finally:
+        ingest.proc.kill()
+        ingest.proc.wait(10)
+
+
 def test_a_pipe_that_closed_is_no_traceback(shard: Path) -> None:
     ingest = IngestProcess(shard / "config", shard / "data", shard / "port")
     try:
@@ -141,6 +167,10 @@ def _files(directory: Path, checks: Sequence[File]) -> list[Path]:
 
 def _identity(check: File) -> str:
     return check_from(check).identity
+
+
+def _now() -> int:
+    return int(time.time() * 1000)
 
 
 def _settled(processes: ShardProcesses, gateway: str) -> None:
@@ -418,3 +448,117 @@ def test_a_bundle_whose_client_has_left_is_written_once() -> None:
         assert sent() == 204
         _settled(processes, gateway)
         assert [len(facts) for _, _, facts in records_of(processes.data)] == [1]
+
+
+def test_a_bundle_that_holds_ingest_for_longer_than_the_command_waits_is_there_afterwards() -> None:
+    """`ingest` has the bundle in the log, and not in the audit, when the command gives up. So the
+    log has it and `list` does not: "not known" is all that can be said."""
+    with _whole_shard() as (directory, processes):
+        processes.processes["ingest"].listening()
+        processes.stop("ingest")
+        # The bundle's record is the first write that has its definition, the audit's the second.
+        command = (sys.executable, "-m", "tests.held_ingest", '"name":"warm"', "2")
+        ingest = IngestProcess(processes.config, processes.data, processes.socket, command=command)
+        processes.processes["ingest"] = ingest
+        gateway = f"http://{processes.processes['gateway'].listening()}"
+        both: list[File] = [CHECK, CHECK | {"name": "warm", "threshold": 0.7}]
+        files = _files(directory, both)
+
+        def facts() -> list[int]:
+            return [len(its) for _, _, its in records_of(processes.data)]
+
+        code, out, err = _ran(directory, "define", *files)
+        assert state_of(ingest.proc.pid, "State") == "T"
+        assert (code, out) == (75, "")
+        assert "not known whether it was written" in err
+        assert facts() == [2]
+        code, out, err = _ran(directory, "list")
+        assert (code, out) == (0, "")
+        assert "no check is in force" in err
+
+        ingest.proc.send_signal(signal.SIGCONT)
+        until(lambda: Read.of(processes.data).in_force, "the bundle to be told of")
+        before, lsns = on_disk(processes.data), Read.of(processes.data).in_force
+        its = [f"{_identity(check)} at LSN {lsns[check['name']]}" for check in both]
+        assert _ran(directory, "list") == (0, "".join(f"{one}\n" for one in its), "")
+        again = "".join(f"unchanged {one}\n" for one in its)
+        assert _ran(directory, "define", *files) == (0, again, "")
+        assert on_disk(processes.data) == before
+        assert write(gateway, [series({"__name__": "temp", "host": "a"}, _now(), FIRES)]) == 204
+        _settled(processes, gateway)
+        assert facts() == [2]
+        assert told(processes.journal) == fired(["a", "a"])
+
+
+def test_a_bundle_of_just_under_a_million_pairs_costs_no_sender_a_sample() -> None:
+    """The greatest bundle that there may be, while others send. It holds `ingest` for some
+    seconds, and on a slow machine for longer than the gateway or the command waits: they are
+    told that nothing is known, and ask again."""
+    count, each, checks, senders = 9_990, 999, 100, 4
+    start = _now() - 3_600_000
+
+    with _whole_shard() as (directory, processes):
+        gateway = f"http://{processes.processes['gateway'].listening()}"
+        processes.processes["ingest"].listening()
+
+        def answer(batch: Sequence[TimeSeries]) -> bool:
+            # Longer than the gateway waits for `ingest`: it is the one to answer.
+            code, body = answered(gateway, batch, timeout=30)
+            assert code in (204, 503), (code, body)
+            return code == 204
+
+        for first in range(0, count, each):
+            hosts = [f"h{n:04}" for n in range(first, first + each)]
+            batch = [series({"__name__": "temp", "host": host}, start, 0.0) for host in hosts]
+            until(functools.partial(answer, batch), "the series to be there")
+
+        stopping = threading.Event()
+        taken: dict[str, list[int]] = {f"h{n:04}": [] for n in range(senders)}
+
+        def send(host: str) -> None:
+            for at in itertools.count(start + 1):
+                if stopping.is_set():
+                    return
+                batch = [series({"__name__": "temp", "host": host}, at, 0.0)]
+                while not answer(batch):
+                    pass
+                taken[host].append(at)
+
+        def more() -> None:
+            """Each sender is taken twice more, so once from now on."""
+            goals = {host: len(its) + 2 for host, its in taken.items()}
+            until(
+                lambda: (
+                    any(one.done() for one in sending)
+                    or all(len(taken[host]) >= goal for host, goal in goals.items())
+                ),
+                "every sender to be answered",
+            )
+
+        sending = [in_background(send, host) for host in taken]
+        try:
+            more()
+            wanted = [CHECK | {"name": f"c{n:02}", "threshold": 2.0} for n in range(checks)]
+            files = _files(directory, wanted)
+            ran = _ran(directory, "define", *files)
+            for _ in range(4):
+                if ran[0] != 75:
+                    break
+                ran = _ran(directory, "define", *files)
+            code, out, err = ran
+            assert (code, err, len(out.splitlines())) == (0, "", checks)
+            more()
+        finally:
+            stopping.set()
+        for one in sending:
+            one.result(60)
+        _settled(processes, gateway)
+
+        assert [len(facts) for _, _, facts in records_of(processes.data)] == [checks]
+        found: dict[str, list[int]] = {}
+        for _, host, at in _sampled(processes.data):
+            found.setdefault(host, []).append(at)
+        assert len(found) == count
+        assert {host: found[host] for host in taken} == {
+            host: [start, *its] for host, its in taken.items()
+        }

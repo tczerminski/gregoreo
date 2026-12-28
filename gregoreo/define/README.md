@@ -68,7 +68,9 @@ next sample of a series that is over the threshold, and a debounce counts from t
 
 **One command is all or nothing.** Several files, or several names, are one bundle: `ingest` writes
 every one or none. What does not fit one bundle is refused and never divided. A bundle takes 257
-definitions of 250 bytes.
+definitions of 250 bytes. And its definitions may bring at most 1,000,000 pairs of a check and a series
+that it takes, or the command ends with 65 and names the file that was one too many. Define fewer checks
+with one command then. One check that takes more series than that needs a narrower matcher.
 
 ### A check's file
 
@@ -112,6 +114,14 @@ The line says one of two things.
 - **"not known whether it was written"**: the bundle went out and no answer came. **Look with
   `gregoreo checks list` before running the command again.** If the list shows what was asked for,
   it is done.
+
+**If the list does not show it, `ingest` may still be at work on it.** The command waits for 10 s, and a large
+bundle can take longer. Then the line on stderr has `no answer (none within 10 s)`. The bundle is in the log first,
+and in the audit, which `list` reads, only when every check has its series. In between `list` may say
+that no check is in force, though the bundle will hold, also after a crash. Until `ingest` is done it takes no samples
+either, and the gateway answers their senders with 503. So wait until samples are taken again, and look
+again. If the list still does not show it, run the command again: the same definitions are written once, if
+nobody else changed them in between.
 
 Why look first: the command run again is no repeat. While it runs, it sends the identical bundle
 again, and `ingest` sees by the LSNs in it that something changed since. A new run reads the audit
@@ -166,8 +176,14 @@ it runs, as `explain` does.
   once, whichever of the two was.
 - **Somebody else changes the same check at the same time:** one of the two gets 65 and the
   definition that is in force. Nobody's change is undone in silence.
-- **A definition that takes `ingest` longer than 10 s** gives 75, though it may be written. The cost of
-  a definition: [checks-cost.md](../../docs/bench/checks-cost.md#a-bundle-that-defines-checks).
+- **A definition that takes `ingest` longer than 10 s** gives 75, though it may be written. The bound of
+  1,000,000 pairs limits the pairs and not the whole time: finding the series of each check costs time too. On
+  one laptop a million pairs took 3.4 to 4.8 s on a shard of 10,000 series and 17.2 s on one of 100,000, where 362
+  checks that took no series at all needed 21.7 s. So on a large shard give fewer checks to one command. The cost of a definition: [checks-cost.md](../../docs/bench/checks-cost.md#a-bundle-that-defines-checks).
+- **Checks defined and removed again and again make the next start of `ingest` longer.** It applies again every
+  bundle in the log's hot tail, those of removed checks too: 6.1, 11.6 and 17.9 s after one, two and three rounds
+  of 100 checks over 10,000 series. That ends as new samples fill the segments. Until `ingest` has started, the
+  command says that it was not reached.
 - **No authentication.** Who may write to the socket may define checks: it has mode 0600, so that is the
   user `ingest` runs as.
 

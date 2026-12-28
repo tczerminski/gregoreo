@@ -269,6 +269,7 @@ flowchart LR
   entities --> twice{{"another fact is in force than the client knew, or something ended since it read → the whole bundle is refused, nothing written"}}:::policy
   entities --> noroom{{"over 100,000 checks, or 33,554,432 bytes of definitions, and more than before → the whole bundle is refused, 18, nothing written"}}:::policy
   report --> large{{"more than one record holds → the whole bundle is refused, nothing written"}}:::policy
+  report --> pairs{{"its definitions bring over 1,000,000 pairs of a check and a series → the whole bundle is refused, 18, nothing written"}}:::policy
   report -->|passed| removed[CheckRemoved, cites the CheckDefined it ends]:::event
   report -->|passed| defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event
   removed --> entities

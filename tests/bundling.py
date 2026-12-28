@@ -4,17 +4,28 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore, bundles
 from tests.bundle_bytes import Told
 from tests.definitions_kept import records
 from tests.given_checks import File, definitions_of
 from tests.port_client import PortClient
 from tests.reported_kinds import define, remove
 from tests.stores import audit_writes, log_of, report_what_differs
+
+
+def at_most_pairs(patched: pytest.MonkeyPatch, bound: int) -> None:
+    """From now on a bundle's definitions may bring so many pairs of a check and a series.
+
+    The seam is the public constant, read at each bundle, as `MAX_CHECKS` is: the real bound costs
+    some 270 MB to reach. Not `raising`, so that without it a test tells what a store does that has
+    no bound. That the constant is there, and is 1,000,000, is held in tests/test_bundle_pairs.py."""
+    patched.setattr(bundles, "MAX_NEW_PAIRS", bound, raising=False)
 
 
 def end_of(store: TimeSeriesStore) -> int:

@@ -26,6 +26,13 @@ def status(pid: int, field: str) -> str:
     return next(line.split()[1] for line in text.splitlines() if line.startswith(field + ":"))
 
 
+def ran_for(pid: int) -> int:
+    """How long it had a processor, in ticks (/proc/<pid>/stat, utime and stime)."""
+    # After its name, which may have anything in it.
+    fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    return int(fields[11]) + int(fields[12])
+
+
 def threads(pid: int) -> int:
     return int(status(pid, "Threads"))
 

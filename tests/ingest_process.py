@@ -41,6 +41,7 @@ from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.adapters.port.serving import serve
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from tests.proc import ran_for
 from tests.rw_reference import Series, encode_write_request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,9 +94,25 @@ class ServerProcess:
                     self._listening.set()
         self._listening.set()  # the process ended: stop waiting
 
+    def bound_or_ended(self, timeout: float = 20.0) -> bool:
+        """Wait until it is bound or has ended; False if it stands still instead.
+
+        A start reads the whole audit: 18 s of a processor for 34.5 MB, and 42 to 53 s by the
+        clock where 23 processes wanted 10 of them. No fixed time tells a slow start from one
+        that hangs, so one that had a processor since it was last looked at is waited for again,
+        ten times at most."""
+        ran = 0
+        for _ in range(10):
+            if self._listening.wait(timeout):
+                return True
+            before, ran = ran, ran_for(self.proc.pid)
+            if ran == before:
+                return False
+        return False
+
     def listening(self, timeout: float = 20.0) -> str:
         """Its address, once it is bound (an AssertionError if it never is)."""
-        if not self._listening.wait(timeout) or self.address is None:
+        if not self.bound_or_ended(timeout) or self.address is None:
             self.proc.kill()
             self._drain.join(10)
             raise AssertionError(f"it did not start: {''.join(self.lines)}")
@@ -188,6 +205,11 @@ class Gateway(ServerProcess):
 
 def write(url: str, series: Sequence[Series], timeout: float = 10.0) -> int:
     """POST remote write to `url`; the HTTP status (an OSError if no answer came)."""
+    return answered(url, series, timeout)[0]
+
+
+def answered(url: str, series: Sequence[Series], timeout: float = 10.0) -> tuple[int, str]:
+    """As `write`: the HTTP status, and the body."""
     request = urllib.request.Request(
         url + WRITE_PATH,
         data=encode_write_request(series),
@@ -199,11 +221,10 @@ def write(url: str, series: Sequence[Series], timeout: float = 10.0) -> int:
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
-            code: int = answer.status
-            return code
+            return answer.status, answer.read().decode()
     except urllib.error.HTTPError as error:
         with error:  # its body is a temporary file: closed, not left to the collector
-            return error.code
+            return error.code, error.read().decode()
 
 
 def status(url: str) -> tuple[int, dict[str, Any]]:

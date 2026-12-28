@@ -55,6 +55,7 @@ from gregoreo.ingest.domain import defined_checks
 from gregoreo.verify import verify_log
 from tests.bundling import (
     accepted,
+    at_most_pairs,
     bundle_of,
     change,
     changes,
@@ -726,6 +727,17 @@ def test_more_than_a_shard_may_hold_leaves_everything(
         patched.setattr(defined_checks, "MAX_DEFINITIONS_BYTES", held + (place - 1) * size)
         bundle = bundle_of(refusing.shard.store, *map(define, three))
         refusing.refuses(bundle, (place, 18, 0))
+
+
+@PLACES
+def test_more_pairs_than_a_bundle_may_bring_leaves_everything(
+    refusing: _Refusing, monkeypatch: pytest.MonkeyPatch, place: int
+) -> None:
+    """`HOT_65` and `NEW` take the one series there is, and one pair may come. So the second of
+    the two is named, wherever they stand. The two reports that then pass bring just one."""
+    at_most_pairs(monkeypatch, 1)
+    bundle = bundle_of(refusing.shard.store, *refusing.at(place, define(NEW)))
+    refusing.refuses(bundle, (max(place, 2), 18, 0))
 
 
 @PLACES
