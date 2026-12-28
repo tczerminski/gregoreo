@@ -177,6 +177,8 @@ NEW_MODULES = [
     "gregoreo/define/source.py",
     "gregoreo/define/in_force.py",
     "gregoreo/define/report.py",
+    "gregoreo/define/exchange.py",
+    "gregoreo/define/command.py",
     # The launcher, which only wires.
     "gregoreo/__main__.py",
 ]

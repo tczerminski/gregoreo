@@ -97,6 +97,10 @@ ONE_FAULT = [
         "an integer is now a count of samples, not milliseconds",
     ),
     (_with(b=1, a=2), "unknown key 'a', 'b'"),
+    (
+        _with(**dict.fromkeys("hgfedcba", 1)),
+        "unknown key 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'",
+    ),
     (_without("name"), "missing 'name'"),
     (_without("matcher"), "missing 'matcher'"),
     (_without("threshold"), "missing 'threshold'"),
@@ -178,6 +182,11 @@ def test_a_key_given_twice_is_refused_wherever_it_stands(
     refusal: Refusal, content: str, key: str
 ) -> None:
     assert refusal(content) == f"{key!r} is given twice"
+
+
+def test_of_two_keys_given_twice_the_first_is_named(refusal: Refusal) -> None:
+    content = _with()[:-1] + ', "threshold": 1, "name": "b"}'
+    assert refusal(content) == "'threshold' is given twice"
 
 
 def test_one_key_in_two_objects_is_not_given_twice(tmp_path: Path) -> None:

@@ -503,6 +503,22 @@ def test_ingest_not_reached(tool: Tool, log: dict[str, int], data: Path) -> None
     assert on_disk(data) == before
 
 
+def test_a_time_that_is_over_before_the_first_try_sends_nothing(
+    tool: Tool, log: dict[str, int]
+) -> None:
+    # To the instant: with none of it left there is none to connect in.
+    del log
+    file = tool.file("new.json", NEW_FILE)
+    with answering() as port:
+        times = itertools.chain([0.0], itertools.repeat(10.0))
+        where = ("--data", tool.data, "--socket", port.path)
+        ran = tool.run("define", file, *where, clock=lambda: next(times), sleep=never)
+        port.clock()
+        assert port.connections == 0
+    assert (ran.code, ran.out) == (75, [])
+    assert "; nothing was written; start `ingest`" in ran.err[0]
+
+
 def test_a_socket_nobody_listens_at_is_an_ingest_not_reached(
     tool: Tool, log: dict[str, int], data: Path
 ) -> None:
@@ -971,6 +987,17 @@ def test_a_removal_is_told_although_the_audit_does_not_say_its_lsn(
     assert ran == Ran(0, [f"removed {HOT_60_IDENTITY}"], [])
 
 
+def test_a_removal_before_the_reading_is_not_told_as_this_one(tool: Tool, data: Path) -> None:
+    # `hot` was removed once, long ago, and defined again. The audit does not say yet that it is
+    # removed now, and the old LSN would be a wrong answer.
+    with open_disk_store(data, clock=lambda: AT) as store:
+        for definition in (HOT_60, None, HOT_60):
+            change(store, {"hot": definition})
+    with answering(Accepted(1, (0,))) as port:
+        ran = tool.at(port, "remove", "hot")
+    assert ran == Ran(0, [f"removed {HOT_60_IDENTITY}"], [])
+
+
 # --- a check that cannot run --------------------------------------------------------------
 
 
@@ -1023,6 +1050,28 @@ def test_a_problem_that_is_over_or_of_another_is_not_told(tool: Tool, log: dict[
     with answering(said) as port:
         ran = tool.at(port, "define", tool.file("new.json", NEW_FILE))
     assert ran == Ran(0, [f"defined {NEW_IDENTITY} at LSN 900"], [])
+
+
+def test_what_is_told_of_problems_is_what_stands_at_the_answer(
+    tool: Tool, log: dict[str, int]
+) -> None:
+    # Two quarantines of the two checks: one is told and taken back, beside one never told of.
+    # And a problem of another kind that names a check is no quarantine.
+    del log
+    why = ErrorValue("KeyError", "gone")
+    up = {"type": "threshold", "name": "up", "matcher": {"__name__": "up"}, "threshold": 0.5}
+    opened = [
+        ProblemOpen(Problem(at, "check_quarantined", identity, at, AT, why, None), 0)
+        for at, identity in ((700, NEW_IDENTITY), (800, UP_IDENTITY))
+    ]
+    other = ProblemOpen(Problem(810, "delivery_failed", NEW_IDENTITY, 810, AT, why, None), 0)
+    closed = ProblemClosed(700), ProblemClosed(9)
+    with answering(Said(*opened, other, *closed, Accepted(2, (900, 900)))) as port:
+        ran = tool.at(port, "define", tool.file("new.json", NEW_FILE), tool.file("up.json", up))
+    assert (ran.code, len(ran.out)) == (0, 2)
+    assert ran.err == [
+        f"quarantined {UP_IDENTITY}: KeyError: gone; it judges nothing until it is redefined or removed"
+    ]
 
 
 # --- list -----------------------------------------------------------------------------
@@ -1080,15 +1129,18 @@ def test_a_name_is_printed_as_it_is_typed(ingest: Port, tool: Tool, name: str) -
 
 def test_a_name_cannot_write_to_the_terminal(ingest: Port, tool: Tool) -> None:
     # A line break would forge a line of the tool's own, an escape sequence colour or erase it.
-    name = "a\nremoved b\x1b[2K\u202e"
+    name = "a\nremoved b\x1b[2K\x7f\u202e"
     file = tool.file("a.json", _temp(name, 1))
-    shown = "a\\nremoved b\\x1b[2K\\u202e"
+    shown = "a\\nremoved b\\x1b[2K\\x7f\\u202e"
     [line] = tool.at(ingest, "define", file).out
     assert line.startswith(f"defined {shown}@")
     assert tool.list().out == [line.removeprefix("defined ")]
     ran = tool.at(ingest, "remove", f"{name}!")
     assert ran.err[0] == f"{shown}!: no check of this name is in force"
-    assert json.loads("".join(tool.list("--json").out))[0]["check"] == name
+    # In JSON's own spelling there, for whoever parses it.
+    answer = "".join(tool.list("--json").out)
+    assert answer.isprintable()
+    assert json.loads(answer)[0]["check"] == name
 
 
 def test_the_reader_of_the_output_may_be_gone(
@@ -1104,6 +1156,19 @@ def test_the_reader_of_the_output_may_be_gone(
         listed = tool.list()
     assert (ran, listed) == (Ran(0, [], []), Ran(0, [], []))
     assert in_force(ingest.store).keys() == {"hot"}
+
+
+def test_a_reader_that_is_gone_costs_no_descriptor(
+    tool: Tool, log: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del log
+    reading, writing = os.pipe()
+    os.close(reading)
+    with open(writing, "w") as gone, monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", gone)
+        before = len(os.listdir("/proc/self/fd"))
+        assert tool.list() == Ran(0, [], [])
+        assert len(os.listdir("/proc/self/fd")) == before
 
 
 # --- arguments ----------------------------------------------------------------------------
