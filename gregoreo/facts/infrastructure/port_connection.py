@@ -7,8 +7,8 @@ It is here because the gateway, `deliver` and `gregoreo checks` are clients, and
 anything of another. Options were a copy in each (three readings of one page), a client
 here that also counts reports and checks acknowledgements (the gateway's exchange is about ids,
 `deliver`'s about names and that of `gregoreo checks` about one bundle, so it would serve each
-with the others' parts) or the socket
-alone (this). Cost: the few lines of an exchange are alike in three places.
+with the others' parts) or the socket alone (this). Cost: the few lines of an exchange are
+alike in three places.
 """
 
 import select

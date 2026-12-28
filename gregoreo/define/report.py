@@ -59,7 +59,8 @@ def report(
     """Have `ingest` write all that is `asked` or nothing: definitions only or removals only,
     each about another check.
 
-    The lines to print: one for each, and one for each of their checks that is quarantined. Stopped when nothing came of it; Damaged and OSError are `read`'s.
+    The lines to print: one for each, and one for each of their checks that is quarantined.
+    Stopped when nothing came of it; Damaged and OSError are `read`'s.
     """
     allowance = Allowance(clock, sleep)
     checks = {one.check for one in asked}
