@@ -114,6 +114,16 @@ D-all, an internal number as the seconds are), so it would need about 7 GB.
 A pair costs after the bundle too: 35 bytes in every later snapshot, also when no sample of the
 series was seen. After D-all each segment begins with a snapshot of 90.3 MB.
 
+What a bundle of definitions of 250 bytes each writes to the log, on a shard without a series:
+
+| Row | Definitions | Bytes written | Writes | Syncs |
+|---|---:|---:|---:|---:|
+| W1 | 1 | 283 | 1 | 1 |
+| W10 | 10 | 2,569 | 1 | 1 |
+| W257 | 257 | 65,307 | 1 | 1 |
+
+A record has 29 bytes and 254 for each definition. The 257 of the last row are the most that fit one.
+
 **The number that led to this.** Before, a check that began was given the samples of the hot tail. One
 pass over a full one, two segments of 64 MiB with 5.4 million samples, took 18.4 s, and 17.7 s in
 another run. `ingest` has one thread and its clients wait ten seconds for an acknowledgement, so no

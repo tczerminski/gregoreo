@@ -16,6 +16,10 @@ And one bundle, reported to a running store whose series have a sample each:
   definition; these are shorter;
 - `D-all`: 257 checks, each of which takes every series.
 
+And what a bundle of definitions of 250 bytes writes to the log, on a shard without a series:
+
+- `W1`, `W10`, `W257`: it defines so many checks. 257 are the most that one record holds.
+
 Of a bundle: `pairs`, of a new check and a series it takes, worked out and not measured;
 `apply_calls`, how often the checks were given anything; and the reads of the log.
 
@@ -221,6 +225,33 @@ def bundle(series: int, matchers: Sequence[Mapping[str, str]]) -> dict[str, Any]
     return {"apply_calls": next(calls), "reads": cost["reads"], "seconds": cost["seconds"]}
 
 
+def bundle_written(count: int) -> dict[str, Any]:
+    """What a bundle that defines `count` checks, each in 250 bytes, writes to the log."""
+    size = 250
+    reports = tuple(
+        Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(check))
+        for check in _checks(count, _matcher(size))
+    )
+    ops = SegmentReads()
+    with (
+        tempfile.TemporaryDirectory() as data,
+        DiskMedium(data, base_of, ops=ops) as medium,
+        open_store(medium, _config(SEGMENT_SIZE), lambda: EPOCH) as store,
+    ):
+        before = ops.written, ops.writes, ops.syncs
+        cost = _cost(ops, lambda: store.report_bundle(Bundle(store.log_id, 0, reports)))
+        if len(store.defined()) != count:
+            raise AssertionError("the bundle was refused")
+        return {
+            "definitions": count,
+            "definition_bytes": size,
+            "bytes_written": ops.written - before[0],
+            "writes": ops.writes - before[1],
+            "syncs": ops.syncs - before[2],
+            "seconds": cost["seconds"],
+        }
+
+
 def run(shards: Sequence[tuple[int, int]], series: int) -> dict[str, dict[str, Any]]:
     """Every row, by its name."""
     rows = {}
@@ -232,4 +263,6 @@ def run(shards: Sequence[tuple[int, int]], series: int) -> dict[str, dict[str, A
     rows["D1"] = {"pairs": series, **bundle(series, [_CPU])}
     rows["D257"] = {"pairs": _BUNDLED, **bundle(series, one_each)}
     rows["D-all"] = {"pairs": _BUNDLED * series, **bundle(series, [_CPU] * _BUNDLED)}
+    for count in (1, 10, _BUNDLED):
+        rows[f"W{count}"] = bundle_written(count)
     return rows
