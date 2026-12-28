@@ -1,6 +1,7 @@
 # 89. Checks come only through the port, and judge from their definition on
 
-- Status: Accepted. The command that reports checks, `gregoreo checks`, is planned.
+- Status: Accepted; amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): the command
+  that reports checks exists
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (no config has a check,
   and one that comes announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in

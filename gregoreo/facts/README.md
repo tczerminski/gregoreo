@@ -34,7 +34,7 @@ share only what is in this package.
   `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
   and the audit's follower with its second look (`audit_follower.py`,
   `second_look.py`), the bytes of the ingest port's frames, both ways
-  (`port_codec.py`), and the socket its two clients, the gateway and `deliver`,
+  (`port_codec.py`), and the socket its three clients, the gateway, `deliver` and `gregoreo checks`,
   report on (`port_connection.py`). Which file holds which format:
   [formats.md](docs/formats.md).
 - `docs/`: the series phase machine drawn as marble diagrams

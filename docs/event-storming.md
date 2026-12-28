@@ -251,11 +251,17 @@ A client reports a bundle of definitions and removals. `Entities` judges it as a
 (`judge`, ADR 0088): what to write, or every refusal, so that a bundle sent again undoes nobody's
 change. The running store takes it (`report_bundle`, ADR 0089): one record, then each fact is applied
 as a replay applies it, then the quarantines of its checks that raised as they came, and one audit. A `Stream` of the ingest port hands it the
-client's frame and answers with ACCEPTED or REFUSED. A command that reports one is planned.
+client's frame and answers with ACCEPTED or REFUSED.
+
+A person's client is `gregoreo checks` (ADR 0090). It reads from the audit what is in force, and reports what
+it was asked for as one bundle, which names that.
 
 ```mermaid
 flowchart LR
-  client([client of the ingest port]):::actor --> port{{"Stream: a frame of BUNDLE → one report of the whole; accepted → the LSN of each fact, refused → every refusal"}}:::policy
+  person([a person]):::actor -->|define, remove| tool{{"gregoreo checks: read what is in force, report one bundle; no answer → the identical bundle again, for 10 s; one of its checks was changed meanwhile → stop"}}:::policy
+  auditlog[audit.log]:::aggregate -->|read-only| tool
+  tool --> port
+  client([another client of the ingest port]):::actor --> port{{"Stream: a frame of BUNDLE → one report of the whole; accepted → the LSN of each fact, refused → every refusal"}}:::policy
   port --> report[report_bundle: define checks, remove checks]:::command
   report -->|judge| entities[Entities: the newest end]:::aggregate
   entities -->|what is in force| names[DefinedChecks: which definition of each name is in force]:::aggregate

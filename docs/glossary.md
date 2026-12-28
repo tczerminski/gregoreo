@@ -416,6 +416,11 @@ writes one for a client that reports it, and none at a start.
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
+**Check file (`compile_check`).** What a person writes to define a check: a JSON object with the
+check's keys, times as `"10s"`, and what it does not need left out. `gregoreo checks define` makes the
+*canonical definition* of it, or refuses it. It is not in the log, and nothing reads it again.
+→ `define/source.py`, [define's README](../gregoreo/define/README.md#a-checks-file)
+
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
 its definition (`Check.identity`). Change any parameter and it is a new
@@ -467,6 +472,12 @@ initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
 [`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
+
+**Checks command (`gregoreo checks`, `gregoreo/define/`).** The tool with which a person defines, removes
+and lists checks. A client of the *ingest port*: it reads what is *in force* from the audit, reports
+one *bundle*, and ends. Not a process.
+→ [gregoreo/define/README.md](../gregoreo/define/README.md),
+[ADR 0090](adr/0090-checks-are-defined-with-a-command.md)
 
 **Cause (today none; planned: the `cause` object in answers).** What
 caused a *fact*: one *signature* tag from the closed list its kind
@@ -603,7 +614,7 @@ and calls the `compose.run` of `deliver` and of `gateway`. Not a port and not an
 
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
-place of the first error alone, as `load_config` and `check_of` give it. Static (syntax, types,
+place of the first error alone, as `compile_check` gives it for a *check file*. Static (syntax, types,
 cycles, the state budget; fast enough for CI) and data-aware (matchers
 that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
@@ -1196,9 +1207,9 @@ mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 **Ingest port (`PortServer`, `listen`).** `ingest`'s one inbound port and the only way in, on a Unix
 domain socket (`--socket`): clients send *reports*, and `ingest` writes a fact for each, or refuses
 it, or answers that it is so already. A connection is a *stream* of *frames*, and each frame becomes
-one call of the store. It takes samples and *reported deliveries* today. Planned: the other kinds
-(check definitions, wall-clock ticks, TTL drops), each validated its own way. Its client for the
-senders' HTTP is the *gateway*.
+one call of the store. It takes samples, *reported deliveries* and *bundles* of checks' definitions and removals today. Planned: the other kinds
+(wall-clock ticks, TTL drops), each validated its own way. Its client for the
+senders' HTTP is the *gateway*, and for a person's checks the *checks command*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),

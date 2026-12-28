@@ -4,7 +4,8 @@
   [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` mounts the socket and has 30 s
   to stop, and a test starts the stack; amended 2026-12-28 by
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): a config has
-  no checks
+  no checks; amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): the service
+  `define`
 - Date: 2026-12-25
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md) (`ingest` is the only
   writer), [0052](0052-linux-only.md) (Linux only),
@@ -96,3 +97,9 @@ the standard library only. It is for trying gregoreo on one host, not for produc
 sends a sample to the gateway, and finds its alert in `query`'s answer and in `deliver`'s journal,
 before and after `ingest` is made anew. `tests/test_compose_services.py` holds the mounts, the
 socket's path, the time to stop and the missing `restart`, in the gate.
+
+## Amended 2026-12-28: a service for the command that defines checks
+
+`define` runs `gregoreo checks` (ADR [0090](0090-checks-are-defined-with-a-command.md)) from the one image,
+with the config, the data and the socket, all read-only. It is no process, so it has the profile
+`tools`, and a bare `up` starts four containers as before.

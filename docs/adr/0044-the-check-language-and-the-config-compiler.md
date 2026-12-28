@@ -11,6 +11,8 @@
   takes samples, and what goes through it is a "reported fact", no longer a
   "submission" (Decision 7). Amended
   2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
+  Amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): a definition is refused at
+  the port, and before that by the command (Decision 6).
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)
@@ -325,9 +327,11 @@ This replaces today's raise-on-first-error config loading. Options were
 keeping the first error (simple, but a config with five mistakes takes
 five round trips through CI) or all diagnostics (chosen).
 
-**`ingest` still refuses an invalid config at load**, through the same
-library: the single writer never trusts validation done outside it. One
-implementation of the rules, used in two places.
+**`ingest` still refuses an invalid definition**, at the port with code 16, through the same
+library: the single writer never trusts validation done outside it. Before that
+the command that defines checks refuses it, and names the file (ADR
+[0090](0090-checks-are-defined-with-a-command.md)). One implementation of the rules, used in
+two places. (Amended 2026-12-28: a config has no checks, so none is refused at load.)
 
 **Two levels:**
 

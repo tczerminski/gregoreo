@@ -452,7 +452,7 @@ A directory that holds `tenant.json`, the file's former name, is refused
 (ADR [0074](adr/0074-shard-not-tenant.md)).
 
 A directory with anything by the name `checks` is refused too, an empty directory
-included. The refusal says to define them with `gregoreo checks define`, which is planned.
+included. The refusal says to define them with [`gregoreo checks define`](#defining-checks-gregoreo-checks).
 
 ### Checks
 
@@ -468,7 +468,7 @@ changes no check, whatever its config. `query` and `explain` take the definition
 check, with a definition of its own, and the alerts decided before the edit are still explained by the
 rule that decided them.
 
-No command reports a bundle yet (planned: `gregoreo checks define`, which reads a check from a file).
+[`gregoreo checks`](#defining-checks-gregoreo-checks) reports them, from a check's file.
 At most 100,000 checks can be defined at once, in at most 33,554,432 bytes together.
 
 A definition is JSON in one spelling, its *canonical* form, with every key there. It is shown
@@ -510,6 +510,31 @@ indented here:
 
 `canonical` in `gregoreo/facts/domain/checks/definition.py` writes these bytes of a `Check`, and
 `check_of` reads them.
+
+### Defining checks: `gregoreo checks`
+
+```sh
+uv run python -m gregoreo checks define config/cpu_high.json --data data --socket run/port
+uv run python -m gregoreo checks list --data data
+uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
+```
+
+`define` takes files, `remove` names, one or more: all of a command passes or nothing does. `ingest` has to
+run for both. `list` reads the audit alone, and `--json` prints it as JSON. A check judges from its
+definition on: an alert opens at the next sample of a series over the threshold, and a debounce counts from
+there. The form of a check's file, what is printed, and what happens when others change the same
+checks: [gregoreo/define/README.md](../gregoreo/define/README.md) (ADR
+[0090](adr/0090-checks-are-defined-with-a-command.md)).
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | it is so now, what was so already included. Also for a check that is quarantined at once: it is defined, and a line on stderr says what is wrong with it |
+| 2 | unusable arguments, `--data` and `--socket` included |
+| 65 | refused: a file that is no check, a name with no check in force, a refusal of `ingest`, a check that somebody else changed meanwhile, or a damaged audit |
+| 70 | a disk error at `--data`, or `ingest` cannot read the bundle, which is a bug |
+| 75 | no answer of `ingest` within 10 s. The line on stderr says whether nothing was written, or that this is not known: then look with `list` before running the command again ([why](../gregoreo/define/README.md#after-a-75)) |
 
 ### Running `ingest`
 
@@ -832,8 +857,9 @@ gregoreo/
 ├── deliver/           # follows the audit, journals each notification owed and reports it; compose.py wires it
 ├── gateway/           # takes HTTP (remote write, text), reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
+├── define/            # defines, removes and lists checks through the ingest port, a tool too
 ├── __init__.py        # a docstring; imports nothing from gregoreo
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway | checks
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
@@ -841,6 +867,6 @@ docs/bench/            # the latest master's benchmark charts, committed by CI; 
 [facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
 [query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
 [deliver](../gregoreo/deliver/README.md), [gateway](../gregoreo/gateway/README.md),
-[verify](../gregoreo/verify/README.md).
+[verify](../gregoreo/verify/README.md), [define](../gregoreo/define/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

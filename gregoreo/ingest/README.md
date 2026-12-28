@@ -150,7 +150,7 @@ bytes fill a record.
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
   which the [gateway](../gateway/README.md) reports for the senders that speak HTTP,
   deliveries, which [`deliver`](../deliver/README.md) reports, and bundles of definitions and
-  removals of checks. No tool of gregoreo reports those yet (planned: `gregoreo checks`).
+  removals of checks, which a person reports with [`gregoreo checks`](../define/README.md).
   Planned: the other processes send their reports through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR

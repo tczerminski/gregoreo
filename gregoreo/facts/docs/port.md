@@ -515,7 +515,10 @@ client may use the LSN of a definition as the REPLACES of its next report about 
 somebody changed the check since, that report is refused.
 
 A check that fails while it is brought up to date is quarantined, and its bundle stays accepted. The
-client is told by PROBLEM_OPEN, before ACCEPTED like any news of the state.
+client is told by PROBLEM_OPEN, before ACCEPTED like any news of the state. On its first bundle of a
+stream it is told every open problem, those of other checks too. Its own are those whose SUBJECT is the
+identity of a check that it defined: the name, `@`, and the first 16 hex digits of the SHA-256 of the
+definition's bytes.
 
 A definition written at 900, the first report of its stream:
 
@@ -688,10 +691,9 @@ check. The client reads again.
   definitions and removals above the old READ_UP_TO of any check of the bundle, not only of the
   refused ones. A fact whose LSN the client was given in ACCEPTED is its own, and no news to it.
   - There is none: the client may by itself report the same decisions as a new bundle, with the
-    LOG_ID, READ_UP_TO and REPLACES of the new reading. Three times at most, then a person looks. If
-    the audit does not yet reach the LSN in the refusal, it is behind; reading it again a little
-    later helps. With 15 and LSN 0 there is no LSN to wait for: the client reads again, and stops
-    after its three tries.
+    LOG_ID, READ_UP_TO and REPLACES of the new reading. Three times at most, then a person looks.
+    It need not wait for the audit: `ingest` writes that before it answers anybody, so a reading begun
+    after the refusal has the fact that the refusal is about.
   - There is one: somebody else decided about that check since. A person decides what holds. A
     client that took over the new LSN by itself would undo that decision, which is what the
     rules are there to prevent. It is not enough that the same is in force as before: `new` above
@@ -699,7 +701,8 @@ check. The client reads again.
 - **20:** everything the client has read, every REPLACES included, is about another log, or about more
   than this one holds, as after a copy was put back. It does not report again by itself: it reads the
   audit anew, and what it wanted is decided anew.
-- **16, 17:** the bundle has to be mended.
+- **16, 17:** the bundle has to be mended. One 16 depends on what is in force, and not on the report
+  alone: a definition with other bytes than the one in force and the same version.
 - **12, 18:** the client says so to whoever asked. It never divides a bundle by itself: that would
   give up "as a whole".
 - **No answer, and STREAM_ENDED blames this frame** (codes 2 to 4): the client does not report it
@@ -746,7 +749,9 @@ written all the same. So the client reports the identical bundle again, as after
 safe. If the first was written and nobody changed its checks since, nothing is written again: each definition
 gets the LSN it got then, and each removal 0.
 
-Before it connects again a client waits, and longer after each failure in a row. So it does after a
+Before it connects again a client waits. One that never gives up waits longer after each failure in a
+row. One that gives up soon may wait the same short time after each: `gregoreo checks` waits 0.1 s, for 10 s
+in all (ADR [0090](../../../docs/adr/0090-checks-are-defined-with-a-command.md)). So a client waits after a
 connection that was closed without a word, too, which is also what it sees while `ingest` has no room
 for one more (see "Connection"). The gateway has no such delay, as it repeats nothing: it connects when its next
 request comes.
@@ -764,7 +769,8 @@ any rule of this list (see SAMPLES for what ends the stream first).
 4. With scrapers configured: a replica label alone is 5, a cluster label alone
    is 6. A sample from a scraper that is not its cluster's leader is accepted
    and not written. The replica label is removed from the others, so rule 7 does
-   not judge it.
+   not judge it. As this comes before rule 9, a sample of a series whose labels are too large is accepted
+   from such a scraper, without a write, while the same one from the leader gets 12.
 5. With retention configured: older than the retention time is 9, further ahead
    than the allowed margin is 10.
 6. Not after the newest sample of its series: accepted without a write if the
