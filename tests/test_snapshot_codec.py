@@ -46,7 +46,8 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_delivery_failed,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
-from tests.check_facts import NEW_IDENTITY, UP_DEFINED, UP_IDENTITY
+from tests import bundle_bytes, definitions_section
+from tests.check_facts import NEW, NEW_IDENTITY, UP_DEFINED, UP_IDENTITY
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
@@ -577,6 +578,11 @@ def _body(
 
 # `UP` in force since LSN 500, in a snapshot at 1000: what an alert has to be of.
 _UP_IN_FORCE = struct.pack("<QI", 0, 1) + struct.pack("<QI", 500, len(UP_DEFINED)) + UP_DEFINED
+# And `NEW` since 700.
+_BOTH_IN_FORCE = definitions_section.section(
+    definitions_section.item(700, bundle_bytes.stored_of(NEW)),
+    definitions_section.item(500, UP_DEFINED),
+)
 
 
 def _row(
@@ -793,6 +799,7 @@ def test_the_alerts_of_a_snapshot_are_a_count_and_the_rows() -> None:
         ((_row(lsn=0),), _UP_IN_FORCE, UP_IDENTITY),
         ((_row(lsn=-(2**63)),), _UP_IN_FORCE, UP_IDENTITY),
         ((_row(), _row(group=_n(1, _str("h"), _str("a")), lsn=499)), _UP_IN_FORCE, UP_IDENTITY),
+        ((_row(NEW_IDENTITY, lsn=699), _row()), _BOTH_IN_FORCE, NEW_IDENTITY),
     ],
     ids=[
         "no definition at all",
@@ -806,6 +813,7 @@ def test_the_alerts_of_a_snapshot_are_a_count_and_the_rows() -> None:
         "at 0",
         "the least there is",
         "one sound, one before it",
+        "before its definition, after another check's",
     ],
 )
 def test_an_alert_of_no_definition_in_force_is_refused(

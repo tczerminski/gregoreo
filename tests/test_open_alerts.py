@@ -46,7 +46,7 @@ from tests.check_facts import (
     UP_IDENTITY,
 )
 from tests.reported_kinds import OF_ONE_IDENTITY, ONE_IDENTITY
-from tests.shard_starts import Shard, made
+from tests.shard_starts import TEMP_A, TEMP_B, Shard, made
 from tests.stores import forge_snapshots, log_of, writer_of
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -112,7 +112,15 @@ def _report(shard: Shard, *lsns: int) -> None:
     assert shard.store.report_delivered(reports) == []
 
 
-def _told(shard: Shard, identity: str, lsn: int, state: Alert.State) -> None:
+def _told(
+    shard: Shard,
+    identity: str,
+    lsn: int,
+    state: Alert.State,
+    *,
+    group: Labels | None = ALL,
+    last: bool = True,
+) -> None:
     """The log says, after all that it has, that a receiver was told of this alert."""
     check, _, version = identity.partition("@")
     shard.stop()
@@ -122,8 +130,8 @@ def _told(shard: Shard, identity: str, lsn: int, state: Alert.State) -> None:
             for _ in log.recover()[1]:
                 pass
             log.finish_recovery()
-            name = NotificationName(check, version, ALL, lsn)
-            log.append(Delivered((Delivery(name, state, shard.now, ()),)))
+            name = NotificationName(check, version, group, lsn)
+            log.append(Delivered((Delivery(name, state, shard.now, (), last=last),)))
         finally:
             log.close()
 
@@ -284,6 +292,38 @@ def test_a_delivery_counts_from_the_lsn_of_the_definition_in_force_on(
     assert _rows(shard) == ((HOT_60_IDENTITY, ALL, defined + of, FIRING),) * counts
 
 
+@STARTS
+def test_a_delivery_of_another_version_counts_for_none(shard: Shard, *, full_read: bool) -> None:
+    """Though it names an LSN of the version in force, which the check has under the same name."""
+    change(shard.store, {"hot": HOT_60})
+    [defined] = change(shard.store, {"hot": HOT_65})
+    shard.sample(1_000, 90.0)
+    _told(shard, HOT_60_IDENTITY, defined, FIRING)
+    shard.start(None, _built, full_read=full_read)
+    assert _held(shard) == {HOT_65_IDENTITY: 0}
+    assert _rows(shard) == ()
+
+
+@STARTS
+def test_a_closing_or_a_part_that_was_delivered_opens_and_closes_nothing(
+    shard: Shard, *, full_read: bool
+) -> None:
+    """A check's closing names no group, and is not the alert of a check that is not split; and
+    of a notification that goes in parts the last one counts."""
+    [defined] = change(shard.store, {"hot": HOT_60})
+    _told(shard, HOT_60_IDENTITY, defined, FIRING, last=False)
+    shard.start(None, _built, full_read=full_read)
+    assert _rows(shard) == ()
+    fired = shard.sample(1_000, 66.0)
+    later = shard.sample(2_000, 66.0)
+    _told(shard, HOT_60_IDENTITY, later, OK, group=None)
+    _told(shard, HOT_60_IDENTITY, later, OK, last=False)
+    shard.start(None, _built, full_read=full_read)
+    assert _rows(shard) == ((HOT_60_IDENTITY, ALL, fired, FIRING),)
+    shard.sample(3_000, 90.0)
+    assert _held(shard) == {HOT_60_IDENTITY: 1}
+
+
 @pytest.mark.parametrize("told", [False, True], ids=["owed", "delivered"])
 def test_what_receivers_were_told_is_open_though_a_start_does_not_decide_it(
     shard: Shard, *, told: bool
@@ -337,6 +377,46 @@ def test_a_delivery_of_an_earlier_decision_reopens_no_alert(
     assert _rows(shard) == row
     shard.sample(3_000, 90.0)
     assert _held(shard) == {HOT_60_IDENTITY: 0}
+
+
+BY_HOST = HOT_60.replace(b'"matcher"', b'"independent_by":["host"],"matcher"')
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["one segment", "from a snapshot"])
+def test_each_alert_of_a_split_check_counts(shard: Shard, *, rolled: bool) -> None:
+    """And a snapshot has them in the order of their groups, not in that of the decisions."""
+    change(shard.store, {"hot": BY_HOST})
+    identity = shard.snapshot().definitions["hot"].event.identity
+    fired_b = shard.sample(1_000, 66.0, TEMP_B)
+    fired_a = shard.sample(1_000, 66.0, TEMP_A)
+    if rolled:
+        _roll(shard)
+    assert _rows(shard) == (
+        (identity, Labels.of({"host": "a"}), fired_a, FIRING),
+        (identity, Labels.of({"host": "b"}), fired_b, FIRING),
+    )
+    shard.sample(2_000, 90.0)
+    assert _held(shard) == {identity: 2}
+
+
+UP2 = UP.replace(b'"name":"up"', b'"name":"up2"')
+
+
+@pytest.mark.parametrize("then", [None, UP_07], ids=["removed", "redefined"])
+@pytest.mark.parametrize("ended", [False, True], ids=["open", "ok"])
+def test_an_end_takes_every_alert_of_its_check_and_none_of_another(
+    shard: Shard, then: bytes | None, *, ended: bool
+) -> None:
+    """One that is OK too, and none of a check whose name begins with the name of this one."""
+    change(shard.store, {"up": UP, "up2": UP2})
+    identity = shard.snapshot().definitions["up2"].event.identity
+    decided, state = shard.sample(1_000, 0.9, UP_A), FIRING
+    if ended:
+        decided, state = shard.sample(2_000, 0.1, UP_A), OK
+    rows: Rows = ((identity, ALL, decided, state), (UP_IDENTITY, ALL, decided, state))
+    assert _rows(shard) == rows
+    change(shard.store, {"up": then})
+    assert _rows(shard) == rows[:1]
 
 
 # --- what is kept, and how much ---------------------------------------------------------------
