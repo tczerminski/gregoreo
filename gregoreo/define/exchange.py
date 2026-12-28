@@ -157,7 +157,8 @@ def exchange(
         try:
             connection = connect(socket, left, clock=allowance.clock)
         except PermissionError as error:
-            # Another user's. It will be no more ours when the time is over.
+            # Another user's. It will be no more ours when the time is over. It comes from the
+            # system's connect and from nowhere else, so it has a number and a `strerror`.
             why = f"socket {socket}: {error.strerror}"
             raise Stopped(EXIT_USAGE, why, *fate.lines()) from None
         except OSError as error:

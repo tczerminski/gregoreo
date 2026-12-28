@@ -188,7 +188,7 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
             out, err = _report(data, Path(arguments.socket))
         as_json = arguments.verb == "list" and arguments.json
         failed = _say(sys.stdout, out, _json_spelling if as_json else _python_spelling)
-        if failed:
+        if failed:  # never empty: Python's own errors have a text as the system's do
             err = [*err, f"the output failed: {failed}"]
         _say(sys.stderr, err)
         return 0
@@ -207,6 +207,8 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
         )
         return EXIT_REFUSED
     except OSError as error:
+        # `strerror` is there: the system's errors have a number and its text, and `following`
+        # makes its own of a number and a text too.
         _say(sys.stderr, [f"data directory {data}: {error.strerror}", *fate.lines()])
         # The path as it was given cannot work: 2, as for every command. Else the disk.
         unusable = isinstance(error, FileNotFoundError | NotADirectoryError | PermissionError)

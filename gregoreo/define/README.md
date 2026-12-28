@@ -99,7 +99,7 @@ two files that differ in layout alone are one check.
 | 65 | refused, and nothing was changed by it, or the line says that this is not known: a file that is no check, a name with no check in force, a refusal of `ingest`, a check that somebody else changed meanwhile, or a damaged audit |
 | 70 | `--data` cannot be read (a disk error), or `ingest` cannot read the bundle, which is a bug. The line on stderr says what became of a bundle that was sent |
 | 75 | no answer of `ingest` within 10 s: it was not reached, or it was and it is not known whether the bundle was written. The line on stderr says which |
-| 130 | Ctrl-C. The line says "nothing was written" if nothing was sent yet, and else that it is not known. In the first 0.3 s or so, while Python still loads the command, Ctrl-C ends it with Python's own traceback; nothing was sent then |
+| 130 | Ctrl-C. The line says "nothing was written" if nothing was sent yet, and else that it is not known. While Python still loads the command, Ctrl-C ends it with Python's own traceback; nothing was sent then |
 
 An output that fails changes no exit code: the code tells what became of the checks. A full disk or a closed
 stdout is told on stderr, `the output failed: ...`. What the output's encoding lacks is escaped.

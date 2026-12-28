@@ -53,8 +53,8 @@ bring back a check that somebody removed since. The option was for the command t
 `ingest` may still write the bundle after the look, so the answer would be a guess. It is said however the
 command ends once a try went unanswered: at a refusal, at an `ingest` that cannot read the bundle, at an
 audit that fails. After Ctrl-C (130) it is said as soon as a bundle went out, also if an answer came:
-one rule, which is never wrong. The line comes once the command runs. While Python still loads it, for
-some 0.3 s, Ctrl-C ends it with Python's own traceback, and nothing was sent.
+one rule, which is never wrong. The line comes once the command runs. While Python still loads it,
+Ctrl-C ends it with Python's own traceback, and nothing was sent.
 
 **6. After a refusal because something changed (15, 19), it reads again.** If one of its own checks was
 changed, it stops with 65 and says what is in force: a person decides which holds. If not, it reports
