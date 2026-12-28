@@ -83,7 +83,8 @@ The ceilings:
   `banners.py`, the banners cut out of `fragments.py`: 600 each;
 - `marble_fold.py`, the fold of a diagram cut out of `marbles.py`: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
-- every module of the gateway's hexagon, listed by name: 600 each.
+- every module of the gateway's hexagon, listed by name: 600 each;
+- the modules of `define`, the tool that defines, removes and lists checks: 600 each.
 """
 
 from pathlib import Path
@@ -172,6 +173,12 @@ NEW_MODULES = [
     "gregoreo/gateway/adapters/http/status.py",
     "gregoreo/gateway/adapters/http/text_format.py",
     "gregoreo/gateway/compose.py",
+    # The tool that is a client of the ingest port.
+    "gregoreo/define/source.py",
+    "gregoreo/define/in_force.py",
+    "gregoreo/define/report.py",
+    # The launcher, which only wires.
+    "gregoreo/__main__.py",
 ]
 
 

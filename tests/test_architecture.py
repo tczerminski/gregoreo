@@ -3,7 +3,7 @@
 gregoreo is one directory per process (docs/adr/0065): `facts/`, the shared
 language, every process imports and that imports none of them; the
 processes `ingest`, `query`, `compact`, `deliver` and `gateway`; the
-read-only tool `verify/`; the launcher `__main__.py`, the one module that wires several
+read-only tool `verify/`; the tool `define/`, a client of the ingest port; the launcher `__main__.py`, the one module that wires several
 processes; and `__init__.py`, which imports nothing, so importing one
 process never loads another (the compaction child imports `ingest`'s
 modules by name and would otherwise load `query` too).
@@ -27,19 +27,21 @@ after `from`, and `X.Y` of `from X import Y` when `X.Y` is a module of
 the tree (so `from gregoreo.ingest import infrastructure` is an import of
 `gregoreo.ingest.infrastructure`).
 
-1. Every module lives in `facts/`, a `P/` or `verify/`, or is
+1. Every module lives in `facts/`, a `P/`, `verify/` or `define/`, or is
    `__init__.py` or `__main__.py`; no other directory is directly under
    `gregoreo/`. `__pycache__` is ignored, except a directory that holds
    only `__pycache__` (the ghost of a deleted package, which still imports
    as an empty namespace package), refused wherever it is.
 2. `gregoreo/__init__.py` imports nothing from gregoreo; nothing imports
    `gregoreo.__main__`; nothing but `__main__.py` (and `verify/` itself)
-   imports `gregoreo.verify`. "Only `__main__.py` and `verify/` import
+   imports `gregoreo.verify`, and so for `gregoreo.define`. "Only `__main__.py` and `verify/` import
    more than one process" is not checked a second time: rule 1 puts every
    other module in a package, and rule 3 holds each package to itself.
 3. `P/` imports from gregoreo only `gregoreo.facts…` and `gregoreo.P…`;
    `facts/` only `gregoreo.facts…`; `verify/` only `gregoreo.facts…`,
-   `gregoreo.ingest…`, `gregoreo.compact…` and `gregoreo.verify…`.
+   `gregoreo.ingest…`, `gregoreo.compact…` and `gregoreo.verify…`;
+   `define/` only `gregoreo.facts…` and `gregoreo.define…`: a client knows what the
+   pages of the port and of the audit say, and nothing of `ingest`.
 4. `X/domain/` imports only the standard library
    (`sys.stdlib_module_names`), `gregoreo.facts.domain…` and
    `gregoreo.X.domain…`. Any standard module, `socket` and `time` too:
@@ -92,7 +94,7 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    (`type(medium)(path)`); a private member that holds the open files
    (`reader._log`); a file of the log opened without these classes
    (`open(path, "ab")`, `FileOps`).
-10. Each package present (`facts`, `verify`, each process that exists) has
+10. Each package present (`facts`, `verify`, `define`, each process that exists) has
     a `README.md` and a `docs/` holding a `.md`. Besides `docs/`, the
     query's `static/` and `__pycache__` (and what they hold), every
     directory under `gregoreo/` is a Python package (has `__init__.py`).
@@ -137,18 +139,20 @@ from tests.test_check_purity import ESCAPES, followed, imports
 
 ROOT = Path(__file__).resolve().parent.parent
 PROCESSES = ("ingest", "query", "compact", "deliver", "gateway")
-PACKAGES = ("facts", *PROCESSES, "verify")
+TOOLS = ("verify", "define")
+PACKAGES = ("facts", *PROCESSES, *TOOLS)
 # What each package may import from gregoreo (rule 3).
 REACH = {
     "facts": ("facts",),
     **{process: ("facts", process) for process in PROCESSES},
     "verify": ("facts", "ingest", "compact", "verify"),
+    "define": ("facts", "define"),
 }
 STATIC = "gregoreo/query/adapters/http/static"
 
 RULES = {
-    1: "every module lives in facts/, a process, verify/, __init__.py or __main__.py",
-    2: "the root imports nothing, nothing imports the launcher, only it imports verify",
+    1: "every module lives in facts/, a process, a tool, __init__.py or __main__.py",
+    2: "the root imports nothing, nothing imports the launcher, only it imports a tool",
     3: "a package imports only facts and itself (verify also ingest and compact)",
     4: "a domain imports only the standard library, facts' domain and its own",
     5: "an application imports only the domains and its own application",
@@ -350,10 +354,11 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
         broken = {
             2: (name == "gregoreo" and ours)
             or _under(target, "gregoreo.__main__")
-            or (
-                _under(target, "gregoreo.verify")
+            or any(
+                _under(target, f"gregoreo.{tool}")
                 and name != "gregoreo.__main__"
-                and not _under(name, "gregoreo.verify")
+                and not _under(name, f"gregoreo.{tool}")
+                for tool in TOOLS
             ),
             3: package in REACH
             and ours
@@ -566,6 +571,8 @@ def test_every_module_of_the_package_is_scanned() -> None:
     assert {
         "gregoreo",
         "gregoreo.__main__",
+        "gregoreo.define.in_force",
+        "gregoreo.define.source",
         "gregoreo.facts.domain.checks.check",
         "gregoreo.facts.domain.checks.series_phase_machine",
         "gregoreo.gateway.adapters.http.http_gateway",
@@ -632,6 +639,7 @@ CLEAN = {
     "gregoreo/__main__.py": "",
     "gregoreo/query/__init__.py": "",
     "gregoreo/compact/__init__.py": "",
+    "gregoreo/define/__init__.py": "",
     "gregoreo/verify/__init__.py": "log = LogReader(medium, full_read=True)\n",
     "gregoreo/ingest/infrastructure/log_writer.py": (
         "from gregoreo.facts.infrastructure.compacted import Built\n"
@@ -745,15 +753,16 @@ def test_nothing_imports_the_launcher(tmp_path: Path) -> None:
     ]
 
 
-def test_only_the_launcher_imports_verify(tmp_path: Path) -> None:
-    lines = _lines(tmp_path, {"gregoreo/query/x.py": "import gregoreo.verify\n"})
+@pytest.mark.parametrize("tool", TOOLS)
+def test_only_the_launcher_imports_a_tool(tmp_path: Path, tool: str) -> None:
+    lines = _lines(tmp_path, {"gregoreo/query/x.py": f"import gregoreo.{tool}\n"})
     assert lines == [
-        _import("gregoreo.query.x", "gregoreo.verify", 2),
-        _import("gregoreo.query.x", "gregoreo.verify", 3),
+        _import("gregoreo.query.x", f"gregoreo.{tool}", 2),
+        _import("gregoreo.query.x", f"gregoreo.{tool}", 3),
     ]
     files = {
-        "gregoreo/__main__.py": "import gregoreo.verify\n",
-        "gregoreo/verify/x.py": "from gregoreo.verify import y\n",
+        "gregoreo/__main__.py": f"import gregoreo.{tool}\n",
+        f"gregoreo/{tool}/x.py": f"from gregoreo.{tool} import y\n",
     }
     assert _lines(tmp_path, files) == []
 
@@ -783,6 +792,23 @@ def test_verify_imports_facts_ingest_and_compact_only(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == []
     assert _lines(tmp_path, {"gregoreo/verify/x.py": "import gregoreo.query\n"}) == [
         _import("gregoreo.verify.x", "gregoreo.query", 3)
+    ]
+
+
+def test_define_imports_facts_only(tmp_path: Path) -> None:
+    # Were it to need more, the page of the port would not be enough for a client.
+    files = {
+        "gregoreo/define/x.py": (
+            "from gregoreo.facts.infrastructure import wal\n"
+            "import gregoreo.ingest.application.config\n"
+            "import gregoreo.query.domain\n"
+            "import gregoreo.gateway\n"
+        )
+    }
+    assert _lines(tmp_path, files) == [
+        _import("gregoreo.define.x", "gregoreo.ingest.application.config", 3),
+        _import("gregoreo.define.x", "gregoreo.query.domain", 3),
+        _import("gregoreo.define.x", "gregoreo.gateway", 3),
     ]
 
 

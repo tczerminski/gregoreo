@@ -65,6 +65,7 @@ def _commands(config: Path, data: Path) -> dict[str, list[str]]:
     return {
         "ingest": ["ingest", "--config", str(config), "--data", str(data), "--socket", "s"],
         "verify": ["verify", "--data", str(data)],
+        "checks": ["checks", "list", "--data", str(data)],
         "explain": ["explain", "hot", "--data", str(data)],
         "query": ["query", "--data", str(data), "--port", "0"],
         "gateway": ["gateway", "--socket", str(data / "port"), "--port", "0"],
@@ -115,7 +116,7 @@ def _run(argv: list[str]) -> int | None:
 
 @pytest.mark.parametrize("platform", OTHER_PLATFORMS)
 @pytest.mark.parametrize("layout", [_empty, _populated], ids=["empty", "populated"])
-@pytest.mark.parametrize("command", ["ingest", "verify", "explain", "query", "gateway"])
+@pytest.mark.parametrize("command", ["ingest", "verify", "checks", "explain", "query", "gateway"])
 def test_every_command_refuses_another_platform_and_changes_nothing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
