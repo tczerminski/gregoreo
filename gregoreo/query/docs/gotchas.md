@@ -205,7 +205,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   page exists.
 - **What happens:** the audit is kept and the samples are not. Once retention
   has deleted the sample of a decision, its diagram is not drawn, and the
-  section says that the series has no retained sample at that time. The
+  section says that the series has no retained sample at that time. When all
+  that the check judged up to the chart's end is deleted and later samples are
+  there, it says "none of the samples that the check judged is in this chart". The
   other decision's diagram is drawn while its sample is there. In a group of
   several series, a closing by another series than the one drawn (the
   opening's) is not drawn either, and the section says so.

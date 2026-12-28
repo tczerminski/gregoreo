@@ -284,6 +284,13 @@ def episode_page(
     listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
     points, whole, lsns = samples
+    marbles = (
+        # Said here, as only the page knows where its chart ends (judged_samples.py).
+        '<p class="none" data-empty="">no diagram: none of the samples that the check judged'
+        " is in this chart</p>"
+        if points and points[0][0] >= chart["end"]
+        else diagrams(evidence, points, decisions, unsent, whole=whole, lsns=lsns)
+    )
     facts = placed(evidence, places)
     body = (
         as_of_header(assets, evidence["lsn"], newer)
@@ -297,8 +304,7 @@ def episode_page(
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, points, decisions, unsent, whole=whole, lsns=lsns)}"
-        f"</section>"
+        f"{marbles}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
         f'<div class="column">{judged(evidence)}</div></div></main>{listener}'
     )

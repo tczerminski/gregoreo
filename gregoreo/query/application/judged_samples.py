@@ -28,10 +28,12 @@ audit was read, so there is nothing to bound it by.
 """
 
 import math
+import sys
 from typing import NamedTuple, Protocol
 
 from gregoreo.facts.domain.checks.phases import SeriesPhase
 from gregoreo.query.application.chart import (
+    DEFAULT_SPAN_MS,
     ChartAnswer,
     LogMoved,
     LogRefused,
@@ -65,6 +67,8 @@ class JudgedSamples(NamedTuple):
     """Samples of the series drawn, [t, value], that the alert's definition judged."""
 
     points: list[Point]
+    """Those of the chart and before it. When there is none, later ones, if any is retained: they
+    decide no diagram, and the page says that they are not in its chart (alert_page.py)."""
     whole: bool
     """Whether the first is known to be the first it judged. Else a wait may have begun before."""
     lsns: range
@@ -98,9 +102,11 @@ def judged_samples(
     last: int | None = None
     try:
         before = log.last_sample(selector, begun, as_of=opening)
-        if ended is not None and ended > begun:
-            last = log.last_sample(selector, ended, as_of=opening)
         lsns = log.life(selector, opening)
+        if ended is not None and ended > begun:
+            # Not past the drop of the series: a later segment knows nothing of it, and would
+            # say that it had no sample.
+            last = log.last_sample(selector, min(ended, lsns.stop), as_of=opening)
     except LogMoved, LogRefused:
         return _NONE
     until: float = math.inf
@@ -133,6 +139,7 @@ def judged_samples(
     points = _within(chart)
     start = chart["start"]
     span = opened - start
+    whole = False
     while known_from(definition, points, opened, SeriesPhase.OK) is None:
         since = max(first, start - span)
         older = episode_chart(log, evidence, None, (since, start), places={})
@@ -140,6 +147,17 @@ def judged_samples(
         if older["note"] is not None or older["beyond_retention"]:
             break  # some of it could not be read, or is deleted
         if since == first:
-            return JudgedSamples(points, whole=True, lsns=lsns)
+            whole = True
+            break
         start, span = since, 2 * span
-    return JudgedSamples(points, whole=False, lsns=lsns)
+    # Retention deletes the oldest first, so with none left up to the chart's end there may be
+    # later ones. Only whether there is one matters, so the windows double here too: a series that
+    # is still written has one soon after what was deleted, and is not read to its end. One
+    # with nothing left costs about 45 empty windows. The option was a sentence that is true
+    # either way, which would not tell what retention took.
+    start, span, note = chart["end"], DEFAULT_SPAN_MS, None
+    while not points and note is None and start <= min(until, sys.maxsize):
+        later = episode_chart(log, evidence, None, (start, start + span), places={})
+        points, note = _within(later), later["note"]
+        start, span = start + span, 2 * span
+    return JudgedSamples(points, whole, lsns)
