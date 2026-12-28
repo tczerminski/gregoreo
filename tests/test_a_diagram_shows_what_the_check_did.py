@@ -45,6 +45,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_series_cache
+from gregoreo.query.application.alert_page import fitted
 from gregoreo.query.application.chart import LogRefused, Selector, SeriesPass
 from gregoreo.query.application.judged_samples import JudgedSamples, judged_samples
 from gregoreo.query.application.series_cache import SeriesCache
@@ -331,6 +332,14 @@ def test_no_sample_is_drawn_that_the_check_did_not_judge(tmp_path: Path, story: 
     assert _line(section, "open") == opening
     assert _line(section, "resolve") == resolving
     assert withheld_in(section) == []
+
+
+def test_the_first_sample_after_the_definition_is_of_the_wait(tmp_path: Path) -> None:
+    """It comes a millisecond after the last one that the check did not judge."""
+    before: list[Step] = [(0, 9_998, 0.9), (0, 9_999, 0.9)]
+    wait: list[Step] = [(0, 10_000, 0.9), (0, 15_000, 0.9), (0, 20_000, 0.9)]
+    [page] = _after(tmp_path / "data", [*before, _up(0.5, Samples(3)), *wait])
+    assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
 
 
 def test_a_nan_in_a_wait_is_not_where_it_began(tmp_path: Path) -> None:
@@ -673,6 +682,11 @@ def _asked_for(
         return log, judged_samples(log, page.evidence, page.check, chart)
 
 
+def test_nothing_is_read_when_the_chart_has_the_beginning_of_the_wait(tmp_path: Path) -> None:
+    log, _ = _asked_for(tmp_path / "data", [_up(0.5), *_core_0((3_600, 0.1), (3_605, 0.9))])
+    assert log.reads == 0
+
+
 @pytest.mark.parametrize("before", [500, 3_000])
 def test_what_is_read_for_a_wait_is_in_proportion_to_it(tmp_path: Path, before: int) -> None:
     """The series was above the threshold for long. It fell once, and the wait of the next alert
@@ -686,7 +700,7 @@ def test_what_is_read_for_a_wait_is_in_proportion_to_it(tmp_path: Path, before: 
     ]
     log, samples = _asked_for(tmp_path / "data", steps)
     assert (fell * 1_000, 0.1) in samples.points
-    assert log.samples <= 4 * 50
+    assert log.samples <= 2 * 50
 
 
 def test_a_wait_since_the_definition_is_read_once_and_in_few_reads(tmp_path: Path) -> None:
@@ -701,11 +715,17 @@ def test_a_wait_since_the_definition_is_read_once_and_in_few_reads(tmp_path: Pat
     assert log.reads <= 15
 
 
-@pytest.mark.parametrize("first", [3_100, 2_900], ids=["just before the chart", "long before it"])
-def test_a_sample_that_could_not_be_read_is_not_taken_for_none(tmp_path: Path, first: int) -> None:
+@pytest.mark.parametrize(
+    ("before", "first"),
+    [([], 3_100), ([], 2_900), (_core_0((3_050, 0.9)), 3_100)],
+    ids=["just before the chart", "long before it", "just after the definition"],
+)
+def test_a_sample_that_could_not_be_read_is_not_taken_for_none(
+    tmp_path: Path, before: list[Step], first: int
+) -> None:
     """The wait began at the first sample. The chart starts at 3305 s."""
     steps = [_up(0.5, Samples(3)), *_core_0((first, 0.9), (3_400, 0.9), (3_605, 0.9))]
-    _, samples = _asked_for(tmp_path / "data", steps, refuses=first * 1_000)
+    _, samples = _asked_for(tmp_path / "data", [*before, *steps], refuses=first * 1_000)
     assert not samples.whole
 
 
@@ -738,6 +758,63 @@ def test_the_chart_holds_the_opening_and_the_closing(tmp_path: Path, *, behind: 
     assert max(opened, closed) < page.chart["end"]
     assert [hour + 5_000, 0.9] in page.chart["points"]
     assert _line(page.section, "open") == FIRED
+
+
+# What was done, the newest sample if the alert is open, and the seconds that the page's chart is
+# from and to. An alert of 20 s has 10 s before it and after it.
+FITTED: dict[str, tuple[list[Step], int | None, tuple[float, float]]] = {
+    "as long again": (
+        [_up(0.5), *_core_0((90, 0.1), (100, 0.1), (105, 0.9), (125, 0.1))],
+        None,
+        (95, 135),
+    ),
+    "back to where the wait began": (
+        [
+            _up(0.5, Samples(3)),
+            *_core_0((50, 0.1), (100, 0.1), (105, 0.9), (110, 0.9), (115, 0.9), (125, 0.1)),
+        ],
+        None,
+        (100, 130),
+    ),
+    "a second at least": (
+        [_up(0.5), (0, 104_900, 0.1), (0, 105_000, 0.9), (0, 105_500, 0.1)],
+        None,
+        (104, 106.5),
+    ),
+    "closed by a clock behind": (
+        [
+            _up(0.5),
+            *[(0, 3_600_000, 0.1), (1, 3_580_000, 0.1), (0, 3_605_000, 0.9), (1, 3_590_000, 0.9)],
+            *[(0, 3_610_000, 0.1), (1, 3_595_000, 0.1)],
+        ],
+        None,
+        (3_590, 3_610),
+    ),
+    "to the newest sample while it is on": (
+        [_up(0.5), *_core_0((100, 0.1), (105, 0.9), (125, 0.9))],
+        125_000,
+        (95, 125.001),
+    ),
+    "in the window of the answer": (
+        [_up(0.5), *_core_0((400, 0.1), (900, 0.1), (1_000, 0.9), (2_000, 0.1))],
+        None,
+        (700, 2_300),
+    ),
+}
+
+
+@pytest.mark.parametrize("story", FITTED)
+def test_the_chart_of_the_page_is_fitted_to_the_alert(tmp_path: Path, story: str) -> None:
+    steps, newest, (start, end) = FITTED[story]
+    data = tmp_path / "data"
+    _after(data, steps)
+    with query_of(data) as live:
+        [episode] = answer_of(caught_up(live), "/api/checks/up")["episodes"]
+        asked = "up", episode["group_key"], episode["opened"]["lsn"]
+        evidence, chart = live.alert(*asked), live.series(*asked)
+    assert evidence is not None
+    assert chart is not None
+    assert fitted(evidence, chart, newest) == (start * 1_000, end * 1_000)
 
 
 # --- a model ------------------------------------------------------------------------------
