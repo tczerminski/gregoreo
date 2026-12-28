@@ -43,10 +43,9 @@ from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.ingest.application.config import Config
 from tests.delivering import Unreachable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, shard_config, warm
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 
 T0 = 1_734_000_000_000
 """The first sample's data time: a year before the writer's clock (WALL)."""

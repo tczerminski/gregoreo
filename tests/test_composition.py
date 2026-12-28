@@ -32,11 +32,11 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import TimeSeriesStore, open_store
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests import stores
 from tests.port_serving import gateway_status
-from tests.stores import disk_events, memory_events, open_memory_store
+from tests.stores import Config, disk_events, memory_events, open_memory_store, open_store
 
 CPU = {"__name__": "cpu"}
 

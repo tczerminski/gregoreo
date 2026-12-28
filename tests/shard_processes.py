@@ -16,6 +16,8 @@ from typing import Any
 
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.delivery import NotificationName
+from tests.bundling import report
+from tests.given_checks import File, give
 from tests.ingest_process import (
     GREGOREO,
     ROOT,
@@ -40,8 +42,7 @@ FIRES, RESOLVES = 0.95, 0.5
 
 def write_config(tmp_path: Path, **shard: Any) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     (directory / "shard.json").write_text(json.dumps(shard))
     return directory
 
@@ -54,11 +55,15 @@ class ShardProcesses:
         tmp_path: Path,
         directory: Path,
         names: Sequence[str] = ("ingest", "gateway", "deliver", "query"),
+        checks: Sequence[File] = (CHECK,),
         **shard: Any,
     ) -> None:
+        """`checks`: in the log before anything starts."""
         self.config = write_config(tmp_path, **shard)
         self.data, self.journal = tmp_path / "data", tmp_path / "journal.jsonl"
         self.data.mkdir()
+        if checks:
+            give(self.config, self.data, *checks)
         self.socket = directory / "port"
         self.processes: dict[str, ServerProcess] = {}
         for name in names:
@@ -76,6 +81,11 @@ class ShardProcesses:
             "query": (*data, "--port", "0"),
         }[name]
         self.processes[name] = ServerProcess([*GREGOREO, name, *arguments])
+
+    def define(self, *checks: File) -> None:
+        """These checks in force, and no others, by a client of the `ingest` that serves."""
+        self.processes["ingest"].listening()
+        report(self.socket, self.data, *checks)
 
     def kill(self, name: str) -> None:
         its = self.processes[name].proc

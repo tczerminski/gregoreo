@@ -33,7 +33,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted, WriteAheadLog
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import (
@@ -51,6 +51,7 @@ from tests.explain_store import WALL, Receipts, hot, shard_config, warm
 from tests.explain_store import A as TEMP_A
 from tests.readers import open_explorer
 from tests.stores import (
+    Config,
     compact_inline,
     log_of,
     medium_of,

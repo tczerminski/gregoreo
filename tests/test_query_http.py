@@ -26,7 +26,6 @@ import pytest
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
-from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import (
     Reply,
     Stream,
@@ -40,7 +39,7 @@ from tests.explain_store import WALL, A, Receipts
 from tests.page_tools import answered
 from tests.readers import open_live_shard
 from tests.serving import WAIT
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 from tests.test_live_shard import KEEPALIVE, audit_writer, fired, lsns_of, restored, wait_until
 
 KEY_A = group_key(Labels.of({"host": "a"}))

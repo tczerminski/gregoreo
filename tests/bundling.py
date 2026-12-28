@@ -1,18 +1,20 @@
 """Bundles reported to a store by a client that has read all of its log."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
-from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.bundle_bytes import Told
 from tests.definitions_kept import records
+from tests.given_checks import File, definitions_of
+from tests.port_client import PortClient
 from tests.reported_kinds import define, remove
-from tests.stores import audit_writes, log_of
+from tests.stores import audit_writes, log_of, report_what_differs
 
 
 def end_of(store: TimeSeriesStore) -> int:
@@ -76,6 +78,7 @@ class Read:
     log_id: bytes
     read_up_to: int
     in_force: Mapping[str, int]
+    definitions: Mapping[str, bytes]  # of those in force, by name too
 
     @classmethod
     def of(cls, data: Path) -> Read:
@@ -87,15 +90,17 @@ class Read:
                 audit.close()
         entries = [entry for write in audit_writes(data).values() for entry in write]
         held: dict[str, int] = {}
+        definitions: dict[str, bytes] = {}
         for entry in entries:
             match entry:
                 case CheckDefinedEntry(lsn=lsn, defined=defined):
                     held[defined.check] = lsn
+                    definitions[defined.check] = defined.definition
                 case CheckRemovedEntry(lsn=lsn, check=check) if held.get(check) != lsn:
-                    del held[check]
+                    del held[check], definitions[check]
                 case _:
                     pass
-        return cls(header[1:], entries[-1].lsn if entries else 0, held)
+        return cls(header[1:], entries[-1].lsn if entries else 0, held, definitions)
 
     def bundle(self, *reports: Bundle.Report) -> Bundle:
         """Of these reports, decided by this read."""
@@ -106,3 +111,19 @@ def records_of(data: Path) -> list[tuple[int, int, list[Told]]]:
     """The BUNDLE records of a data directory: LSN, AT and facts."""
     with DiskMedium(data, base_of, read_only=True) as medium:
         return records(medium)
+
+
+def report(socket: Path, data: Path, *files: File) -> None:
+    """These checks in force, and no others: a client that has the audit of `data` and the
+    socket of the `ingest` that runs, and nothing else, reports what differs."""
+    read = Read.of(data)
+    held = {name: (lsn, read.definitions[name]) for name, lsn in read.in_force.items()}
+    with PortClient.connected(socket) as client:
+
+        def _answered(
+            read_up_to: int, reports: Sequence[Bundle.Report]
+        ) -> Sequence[int | BundleRefusal]:
+            answer = client.report_bundle(Bundle(read.log_id, read_up_to, tuple(reports)))
+            return answer.lsns if isinstance(answer, Accepted) else answer.refusals
+
+        report_what_differs(held, definitions_of(files), read.read_up_to, _answered)

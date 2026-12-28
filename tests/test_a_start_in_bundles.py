@@ -1,8 +1,11 @@
-"""A start writes what its config changes as bundles: as many facts to a record as fit, in one
-order, the removals by name and then the definitions by name (docs/adr/0087).
+"""More changes than one record holds. A client puts as many reports into a bundle as fit, in
+one order, the removals by name and then the definitions by name (docs/adr/0087), and the refusal
+of a bundle that is too large says how many that are: it names the first one with no room.
 
-A record is one write and one sync, and the audit gets what it decided in one write after it.
-So a crash leaves some of the first records, each whole, and the next start writes the rest.
+A "start with checks" here is a start and then such a client, the tests' own
+(`leave_in_force`, tests/stores.py): no start writes a fact about a check. A record is one write
+and one sync, and the audit gets what it decided in one write after it. So a crash leaves some of
+the first records, each whole, and the client of the next start reports the rest.
 
 What fits is worked out by hand. A record's payload has at most 65,536 bytes: 12 of its own,
 then of each fact KIND and SIGNATURE, 2 bytes, 8 for the distance to what it cites, if it cites
@@ -101,7 +104,7 @@ def _start(medium: Medium, *checks: Check, at: int = LATER, size: int = 64 << 20
 
 
 def _traced(data: Path, *checks: Check) -> list[tuple[str, str]]:
-    """What a start with these checks calls from its first write on: before it, it syncs what
+    """What a start with these checks (see the top) calls from its first write on: before it, it syncs what
     it has read."""
     trace = Trace()
     with DiskMedium(data, base_of, ops=trace) as medium:

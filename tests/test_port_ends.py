@@ -566,7 +566,7 @@ class _Operator:
 
 def _served(medium: MemoryMedium, size: int) -> TimeSeriesStore:
     """A start that is told of no check: those of the log stay as they are."""
-    return open_memory_store(medium, clock=lambda: AT, segment_size=size, definitions=None)
+    return open_memory_store(medium, clock=lambda: AT, segment_size=size)
 
 
 # Segments that never fill, and some that roll at every batch of samples.

@@ -386,7 +386,6 @@ def test_nothing_after_the_closing_is_drawn_when_a_start_could_not_run_the_check
             lambda: WALL,
             retention=None,
             scrapers=None,
-            definitions={"up": _up(0.5)},
             check_of=_refused,
         ) as store,
     ):

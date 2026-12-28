@@ -31,7 +31,6 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import sse_frame
 from gregoreo.query.application import live_shard
 from gregoreo.query.application.board_watch import BoardWatch, still_overdue
@@ -48,7 +47,7 @@ from tests.audit_entries import (
 from tests.explain_store import WALL, A, B, hot
 from tests.gateway_peers import Clock
 from tests.readers import DefinedOnly, open_live_shard
-from tests.stores import audit_writes, open_disk_store
+from tests.stores import Config, audit_writes, open_disk_store
 from tests.test_board_watch import Wall
 from tests.test_live_shard import KEEPALIVE, wait_until
 from tests.test_live_stream import Gate, follow_in_thread

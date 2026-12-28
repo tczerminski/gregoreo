@@ -55,7 +55,6 @@ from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.ingest.application.config import Config
 from gregoreo.query.application import facts
 from gregoreo.query.application.evidence import (
     PENDING,
@@ -126,7 +125,7 @@ from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND, every_kind
 from tests.port_serving import gateway_status
 from tests.readers import GivenAudit, open_explorer
-from tests.stores import audit_writes, open_disk_store
+from tests.stores import Config, audit_writes, open_disk_store
 
 CAUSES = ("sample", "defined check", "dropped series", "removed check")
 """The one vocabulary of `cause` in an answer's facts and decisions: what
@@ -232,7 +231,6 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data:
             "definition": {
                 "lsn": defined_at,
                 "definition": hot().definition(),
-                "source": "config",
                 "note": None,
             },
             "group": {"host": "a"},
@@ -483,7 +481,6 @@ def test_an_alert_of_a_check_that_no_longer_runs_keeps_its_definition(data: Path
     assert found["definition"] == {
         "lsn": defined_at,
         "definition": hot().definition(),
-        "source": "config",
         "note": None,
     }
 
@@ -600,7 +597,6 @@ def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
     assert found["definition"] == {
         "lsn": 1,
         "definition": {"threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
-        "source": "config",
         "note": None,
     }
 
@@ -1155,7 +1151,6 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data: Path)
                 "identity": f"hot@{version}",
                 "lsn": facts[0].lsn,
                 "definition": hot().definition(),
-                "source": "config",
                 "note": None,
             }
         ],
@@ -1199,7 +1194,6 @@ def test_a_removed_check_keeps_its_definitions_and_its_period_ends(data: Path) -
             "identity": identity,
             "lsn": None,
             "definition": None,
-            "source": None,
             "note": NOT_RECORDED.format(identity),
         }
     ]

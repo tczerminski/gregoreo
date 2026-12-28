@@ -1,4 +1,4 @@
-"""A start brings checks, and one of them raises as it begins.
+"""A bundle brings checks, and one of them raises as it begins.
 
 Its definition and its quarantine are in two records. Between them the check is in force, and
 nothing says that it is out. If the audit has the definition by then and the process ends, the
@@ -6,8 +6,9 @@ next start may find the check well, and the page of the check never says that it
 quarantines are written right after the record with the definitions they are about, before the
 next record, and the audit gets them all, with what the definitions decided, in one write.
 
-Each start here is cut at every write, and at every system call of a disk, and the next has
-the same checks, which no longer raise.
+Each start here goes on to a client that reports what the test wants in force and is not there
+(tests/stores.py). It is cut at every write, and at every system call of a disk, and the next
+has the same checks, which no longer raise.
 """
 
 from collections import Counter
@@ -72,7 +73,7 @@ def _open(medium: Medium, checks: list[Check], at: int = 7) -> TimeSeriesStore:
 
 @dataclass(frozen=True)
 class Start:
-    """A start to cut: the checks before it, those it brings, and those that raise in it. Every
+    """A start to cut: the checks before it, those its client brings, and those that raise in it. Every
     check fires for host a, which is at 1.0, and none for host b. `series`: what they match."""
 
     before: Config
@@ -91,7 +92,7 @@ class Start:
         _open(medium, self.checks(self.raising)).close()
 
     def checks(self, raising: Iterable[str] = ()) -> list[Check]:
-        """Those it brings, well but for the ones that raise."""
+        """Those its client brings, well but for the ones that raise."""
         return _checks(self.config, raising, self.series)
 
 
@@ -215,7 +216,7 @@ def test_a_power_cut_at_any_call_and_a_check_well_again_owe_what_the_audit_says(
 @starts
 def test_a_start_cut_and_begun_again_cut_too_leaves_the_two_equal(start: Start) -> None:
     """The check raises in both starts. The second finds the definition of the first in the log,
-    perhaps with no quarantine and in no audit: it is a definition like those the start writes,
+    perhaps with no quarantine and in no audit: it is a definition like those a bundle brings,
     so its quarantine is due before the next record, and in one write of the audit with it."""
 
     def _cut(medium: MemoryMedium, write: int) -> tuple[MemoryMedium, bool]:
@@ -344,17 +345,17 @@ def test_the_quarantines_of_a_record_come_before_the_next_record(tmp_path: Path)
     ]
 
 
-def test_a_check_in_force_that_raises_in_the_replay_is_quarantined_after_the_definitions(
+def test_a_check_in_force_that_raises_in_the_replay_is_quarantined_before_any_bundle(
     tmp_path: Path,
 ) -> None:
     """Its definition is in the audit since another start: there is nothing to keep it
-    together with. It comes first by its name, and still last."""
+    together with, and the start says it before it takes a client."""
     in_force = Start({"a": 0.5}, dict.fromkeys("abc", 0.5), frozenset("a"))
     facts, writes = _started(tmp_path, in_force)
-    assert facts == [("defined", "b"), ("defined", "c"), ("quarantined", "a")]
+    assert facts == [("quarantined", "a"), ("defined", "b"), ("defined", "c")]
     assert writes == [
-        [("defined", "b"), ("defined", "c")],
         [("quarantined", "a")],
+        [("defined", "b"), ("defined", "c")],
     ]
 
 
@@ -365,14 +366,14 @@ def test_one_in_force_and_one_that_comes_are_each_quarantined_in_their_place(
         tmp_path, Start({"a": 0.5}, dict.fromkeys("abc", 0.5), frozenset("ab"))
     )
     assert facts == [
+        ("quarantined", "a"),
         ("defined", "b"),
         ("defined", "c"),
         ("quarantined", "b"),
-        ("quarantined", "a"),
     ]
     assert writes == [
-        [("defined", "b"), ("defined", "c"), ("quarantined", "b")],
         [("quarantined", "a")],
+        [("defined", "b"), ("defined", "c"), ("quarantined", "b")],
     ]
 
 

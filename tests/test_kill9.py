@@ -52,6 +52,7 @@ from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefine
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.background import in_background
+from tests.given_checks import give
 from tests.ingest_process import Gateway, IngestProcess
 from tests.kill_rule import (
     ANSWER_S,
@@ -145,6 +146,7 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
+    give(config, data, CHECK)
     rng = random.Random(SEED)
     out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False

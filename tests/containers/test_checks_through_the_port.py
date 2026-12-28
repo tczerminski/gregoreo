@@ -158,8 +158,6 @@ def test_checks_change_while_prometheus_and_vmagent_send(
     assert scraper.metric("prometheus_remote_storage_samples_failed_total") == 0
     assert agent.metric("vmagent_remotewrite_packets_dropped_total") == 0
 
-    # Every check of the port is removed by now, so that a start with the config's finds
-    # nothing to change.
     contents = gregoreo.read_back()
     assert_one_definition_per_series(contents)
     assert assert_acked_are_in_the_wal(gregoreo, contents) > 0

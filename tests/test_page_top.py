@@ -585,31 +585,25 @@ def test_an_alert_pages_status_card_says_current_status_only_while_open(board: B
     assert seen >= {"open", "sample"}, seen
 
 
-def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board: Board) -> None:  # noqa: F811
-    """Under each definition's JSON stood a line "config". Every definition is one
-    of a config, which `ingest` recorded, so the line said nothing. The source is
-    in the identity line's tooltip ("<identity> · definition from the config"),
-    and no text of the version says it. The evidence answer keeps its `source`."""
+def test_nothing_says_where_a_definition_is_from(board: Board) -> None:  # noqa: F811
+    """Every definition is from the log, so to say so says nothing: the answer has no key for it,
+    and the identity's tooltip is the identity alone."""
     seen = 0
     for i, alert in enumerate(board.alerts):
-        e = alert["evidence"]
+        entry = alert["evidence"]["definition"]
+        if entry is None:
+            continue
+        assert "source" not in entry, i
         section = main_of(tree(alert["html"])).by_id("definitions")
         for version in section.having("data-identity"):
             identity = version.attrs["data-identity"]
-            entry = e["definition"]
-            if entry is None:
-                continue
-            assert identity == e["identity"], i
             seen += 1
-            source = entry["source"]
-            assert source == "config", (i, identity, entry)
-            [line] = [
-                n for n in _elements(version) if n.attrs.get("title", "").startswith(identity)
+            titles = [
+                title
+                for n in _elements(version)
+                if (title := n.attrs.get("title", "")).startswith(identity)
             ]
-            assert f"definition from the {source}" in line.attrs["title"], (i, line.attrs)
-            pre = one(version.tagged("pre"), "pre")
-            shown = [_own_text(n) for n in version.walk() if pre not in (n, *n.ancestors())]
-            assert not any(_check_mentions(text, source) for text in shown), (i, shown)
+            assert titles == [identity], i
     assert seen
 
 

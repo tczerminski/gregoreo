@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
+from tests.given_checks import give
 from tests.ingest_process import Gateway, IngestProcess, series
 from tests.test_answer_keys import Seen, expected, walk
 from tests.test_end_to_end import CHECK, DEADLINE, SERIES, killed, listening, start, terminate
@@ -50,10 +51,10 @@ def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
     gateway: Gateway,
 ) -> None:
     config = tmp_path / "config"
-    (config / "checks").mkdir(parents=True)
-    (config / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    config.mkdir()
     data = tmp_path / "data"
     data.mkdir()
+    give(config, data, CHECK)
     ingest = IngestProcess(config, data, gateway.path)
     query = start("query", "--data", str(data), "--port", "0")
     try:

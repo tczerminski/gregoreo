@@ -1,6 +1,9 @@
-"""Checks have an identity of name and content, and load from JSON files."""
+"""A shard's settings load from its config directory, and checks do not. A check has an
+identity of name and content."""
 
 import json
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -48,34 +51,9 @@ def test_any_parameter_change_is_a_new_version() -> None:
         assert changed.version != base.version
 
 
-def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path: Path) -> None:
-    write(
-        tmp_path,
-        "checks/cpu.json",
-        {
-            "type": "threshold",
-            "name": "cpu",
-            "matcher": {"host": "a", "__name__": "cpu"},
-            "threshold": 0.90,
-            "debounce": "30ms",
-            "max_gap": "60ms",
-        },
-    )
-    write(
-        tmp_path,
-        "checks/flap.json",
-        '{"type": "threshold", "name": "flap", "matcher": {}, "threshold": 1, "debounce": 3}',
-    )
-    config = load_config(tmp_path)
-    cpu, flap = config.checks
-    built = Check("cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60)
-    assert cpu.version == built.version
-    assert flap.version == Check("flap", {}, 1.0, debounce=Samples(3)).version
-
-
 def test_shard_defaults(tmp_path: Path) -> None:
     config = load_config(tmp_path)
-    assert config == Config(Retention(15 * DAY_MS), 64 << 20, ())
+    assert config == Config(Retention(15 * DAY_MS), 64 << 20)
     assert config.retention.max_disk_bytes is None
     assert config.retention.future_margin_ms == 600_000
     assert load_config(tmp_path).retention.ttl_ms == 15 * 24 * 3600 * 1000
@@ -256,9 +234,9 @@ def test_the_former_name_is_refused_beside_a_shard_file(tmp_path: Path, shard: s
     _former_name_refused(tmp_path)
 
 
-def test_the_former_name_is_refused_before_a_bad_check_file(tmp_path: Path) -> None:
+def test_the_former_name_is_refused_before_a_checks_entry(tmp_path: Path) -> None:
     write(tmp_path, "tenant.json", {"retention": "90d"})
-    write(tmp_path, "checks/cpu.json", "{not json")
+    write(tmp_path, "checks/cpu.json", "{}")
     _former_name_refused(tmp_path)
 
 
@@ -311,68 +289,108 @@ def test_a_shard_file_that_is_a_symlink_loads(tmp_path: Path) -> None:
     assert load_config(tmp_path).retention.ttl_ms == 90 * DAY_MS
 
 
-GOOD = {"type": "threshold", "name": "cpu", "matcher": {}, "threshold": 0.9}
+# --- numbers past the largest float ------------------------------------------------
+#
+# json.loads reads one as infinity. Each key refuses it by its own rule.
 
 
-def rejected(tmp_path: Path, check: object, match: str = "cpu.json") -> None:
-    write(tmp_path, "checks/cpu.json", check)
-    with pytest.raises(ValueError, match=match):
+SHARD_DURATION = "is not a duration like '15d' (units ms, s, m, h, d)"
+PAST_MAX_IN_THE_SHARD_FILE = [
+    ('{"retention": 1e400}', f"inf {SHARD_DURATION}"),
+    ('{"retention": -1e400}', f"-inf {SHARD_DURATION}"),
+    ('{"future_margin": 1e400}', f"inf {SHARD_DURATION}"),
+    ('{"max_disk_bytes": 1e400}', "'max_disk_bytes' must be a positive integer"),
+    ('{"segment_size": 1e400}', "'segment_size' must be a positive integer"),
+    ('{"scrapers": 1e400}', "'scrapers' must be an object"),
+    ('{"scrapers": {"cluster_label": 1e400}}', "'scrapers.cluster_label' must be a string"),
+    ('{"scrapers": {"replica_label": 1e400}}', "'scrapers.replica_label' must be a string"),
+    ('{"scrapers": {"failover_timeout": 1e400}}', f"inf {SHARD_DURATION}"),
+    ("1e400", "expected a JSON object"),
+]
+
+
+@pytest.mark.parametrize(("content", "message"), PAST_MAX_IN_THE_SHARD_FILE)
+def test_a_number_past_the_largest_float_in_the_shard_file_reads_as_before(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    path = tmp_path / "shard.json"
+    path.write_text(content)
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: ") as refused:
         load_config(tmp_path)
+    assert str(refused.value) == f"{path}: {message}"
 
 
-def test_unknown_key_is_rejected_with_the_file_name(tmp_path: Path) -> None:
-    rejected(tmp_path, GOOD | {"treshold": 1})
+# --- checks are not read from a config (docs/adr/0089) ------------------------------
+#
+# Refused, never ignored: whoever writes a check there would take it to run.
 
 
-def test_unknown_type_is_rejected_with_the_file_name(tmp_path: Path) -> None:
-    rejected(tmp_path, GOOD | {"type": "anomaly"})
-    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "type"})
+def _file(checks: Path) -> None:
+    checks.write_text("{}")
 
 
-def test_wrongly_typed_parameter_is_rejected(tmp_path: Path) -> None:
-    rejected(tmp_path, GOOD | {"threshold": "0.9"})
-    rejected(tmp_path, GOOD | {"threshold": True})
-    rejected(tmp_path, GOOD | {"debounce": 1.5})
-    rejected(tmp_path, GOOD | {"max_gap": "1"})
-    rejected(tmp_path, GOOD | {"name": 3})
-    rejected(tmp_path, GOOD | {"matcher": {"host": 1}})
-    rejected(tmp_path, GOOD | {"matcher": []})
+def _hot(checks: Path) -> None:
+    checks.mkdir()
+    (checks / "hot.json").write_text(
+        '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}'
+    )
 
 
-@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
-def test_non_finite_threshold_is_rejected(tmp_path: Path, bad: str) -> None:
-    text = f'{{"type": "threshold", "name": "cpu", "matcher": {{}}, "threshold": {bad}}}'
-    rejected(tmp_path, text)
+def _link(checks: Path) -> None:
+    (checks.parent.parent / "elsewhere").mkdir()
+    checks.symlink_to(checks.parent.parent / "elsewhere")
 
 
-def test_missing_parameter_is_rejected(tmp_path: Path) -> None:
-    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "threshold"})
-    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "name"})
+def _dangling(checks: Path) -> None:
+    checks.symlink_to(checks.parent / "gone")
 
 
-def test_a_check_that_refuses_its_parameters_is_rejected_with_the_file_name(tmp_path: Path) -> None:
-    rejected(tmp_path, GOOD | {"debounce": -1})
+def _closed(checks: Path) -> None:
+    checks.mkdir(mode=0)
 
 
-def test_n_of_m_type_is_refused_with_a_hint(tmp_path: Path) -> None:
-    old = {**GOOD, "type": "n_of_m", "n": 3, "m": 5}
-    rejected(tmp_path, old, match=r'cpu\.json.*n_of_m.*removed.*"threshold".*"debounce": <count>')
+# What may stand in a config directory by the name `checks`.
+CHECKS_ENTRIES = {
+    "a check": _hot,
+    "an empty directory": Path.mkdir,
+    "a directory nobody may read": _closed,
+    "a file": _file,
+    "a link": _link,
+    "a link that leads nowhere": _dangling,
+}
 
 
-def test_two_files_with_one_check_name_are_rejected(tmp_path: Path) -> None:
-    write(tmp_path, "checks/a.json", GOOD)
-    write(tmp_path, "checks/b.json", GOOD)
-    with pytest.raises(
-        ValueError, match=r"/b\.json: check name 'cpu' is already used by .*/a\.json$"
-    ):
-        load_config(tmp_path)
+def checks_refused(directory: Path) -> str:
+    """What is said of a config directory with a `checks` entry."""
+    return (
+        f"{directory}/checks: checks are not read from a config; "
+        "define them with `gregoreo checks define`"
+    )
 
 
-def test_checks_load_in_file_name_order_and_other_files_are_ignored(tmp_path: Path) -> None:
-    write(tmp_path, "checks/b.json", GOOD | {"name": "b"})
-    write(tmp_path, "checks/a.json", GOOD | {"name": "a"})
-    write(tmp_path, "checks/notes.txt", "not a check")
-    assert [c.name for c in load_config(tmp_path).checks] == ["a", "b"]
+@pytest.mark.parametrize("make", CHECKS_ENTRIES.values(), ids=CHECKS_ENTRIES.keys())
+@pytest.mark.parametrize("shard", [None, '{"retention": "90d"}', "{not json"])
+def test_a_checks_entry_is_refused_whatever_it_is(
+    tmp_path: Path, make: Callable[[Path], None], shard: str | None
+) -> None:
+    """Beside a settings file too, and before that is read."""
+    config = tmp_path / "config"
+    config.mkdir()
+    if shard is not None:
+        write(config, "shard.json", shard)
+    make(config / "checks")
+    with pytest.raises(ValueError, match="checks are not read") as refused:
+        load_config(config)
+    assert str(refused.value) == checks_refused(config)
+
+
+@pytest.mark.parametrize("name", ["checks.json", "check", "Checks", "hot.json"])
+def test_an_entry_of_another_name_is_no_checks_entry(tmp_path: Path, name: str) -> None:
+    write(tmp_path, name, "{}")
+    assert load_config(tmp_path) == Config(Retention(15 * DAY_MS), 64 << 20)
+
+
+# --- a check's version ----------------------------------------------------------------
 
 
 def test_transitions_and_deliveries_carry_the_version() -> None:
@@ -391,89 +409,3 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     log = LogWriter(medium)
     delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
     assert [d.name.version for e in delivered for d in e.deliveries] == [check.version]
-
-
-def loaded(tmp_path: Path, **extra: object) -> Check:
-    write(tmp_path, "checks/cpu.json", GOOD | extra)
-    (check,) = load_config(tmp_path).checks
-    assert isinstance(check, Check)
-    return check
-
-
-def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
-    check = loaded(tmp_path, debounce=3, resolve_debounce=2)
-    assert check.debounce == Samples(3)
-    assert check.resolve_debounce == Samples(2)
-    assert loaded(tmp_path).debounce is None
-    assert loaded(tmp_path).resolve_debounce is None
-
-
-@pytest.mark.parametrize(
-    ("text", "ms"), [("30s", 30_000), ("500ms", 500), ("5m", 300_000), ("1h", 3_600_000)]
-)
-def test_debounce_string_is_a_duration(tmp_path: Path, text: str, ms: int) -> None:
-    check = loaded(tmp_path, debounce=text, resolve_debounce=text)
-    assert check.debounce == Duration(ms)
-    assert check.resolve_debounce == Duration(ms)
-
-
-def test_max_gap_is_a_duration_string(tmp_path: Path) -> None:
-    assert loaded(tmp_path, max_gap="60s").max_gap == 60_000
-    assert loaded(tmp_path).max_gap is None
-    rejected(tmp_path, GOOD | {"max_gap": 60}, match=r"cpu\.json.*max_gap.*\"60s\"")
-
-
-@pytest.mark.parametrize("key", ["debounce", "resolve_debounce"])
-@pytest.mark.parametrize(
-    "bad", [True, 3.0, "3", "30 s", "-5s", "5x", 0, "0s", "1m30s", None, 2**32, f"{2**63}ms"]
-)
-def test_near_miss_debounce_values_are_refused(tmp_path: Path, key: str, bad: object) -> None:
-    rejected(tmp_path, GOOD | {key: bad}, match=rf"cpu\.json.*{key}")
-
-
-@pytest.mark.parametrize("bad", [0, None, "0s", "0ms", "0m", "0h"])
-def test_zero_debounce_says_to_omit_it(tmp_path: Path, bad: int | str | None) -> None:
-    rejected(tmp_path, GOOD | {"debounce": bad}, match="omit it for no debounce")
-
-
-def test_count_too_large_to_ever_fire_says_so(tmp_path: Path) -> None:
-    assert loaded(tmp_path, debounce=2**32 - 1).debounce == Samples(2**32 - 1)
-    rejected(tmp_path, GOOD | {"debounce": 2**32}, match="too large")
-
-
-def test_duration_over_the_timestamp_range_says_so(tmp_path: Path) -> None:
-    assert loaded(tmp_path, debounce=f"{2**63 - 1}ms").debounce == Duration(2**63 - 1)
-    rejected(tmp_path, GOOD | {"max_gap": f"{2**63}ms"}, match="too large")
-    # One digit more than the most, in the largest unit too.
-    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}ms"}, match=r"cpu\.json.*max_gap.*too large")
-    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}h"}, match=r"cpu\.json.*max_gap.*too large")
-
-
-def test_a_duration_with_more_digits_than_int_converts_names_file_and_key(tmp_path: Path) -> None:
-    # int() refuses a string of over 4300 digits with an error of its own,
-    # which names neither the file nor the key.
-    huge = "1" * 4301 + "ms"
-    rejected(tmp_path, GOOD | {"debounce": huge}, match=r"cpu\.json.*'debounce'.*too large")
-
-
-def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path: Path) -> None:
-    rejected(tmp_path, '{"type": "threshold", "debounce": ' + "1" * 4301 + "}")
-
-
-@pytest.mark.parametrize("bad", [False, 0.0])
-def test_false_and_zero_point_zero_are_wrong_types_not_zero(
-    tmp_path: Path, *, bad: bool | float
-) -> None:
-    # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
-    rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")
-
-
-@pytest.mark.parametrize(
-    ("old", "new"), [("for_duration", "debounce"), ("resolve_for", "resolve_debounce")]
-)
-def test_old_keys_are_refused_with_their_replacement(tmp_path: Path, old: str, new: str) -> None:
-    rejected(tmp_path, GOOD | {old: 30}, match=rf"cpu\.json.*{old}.*{new}")
-    # The old keys held milliseconds: renamed by hand, 30000 would be samples.
-    rejected(
-        tmp_path, GOOD | {old: 30}, match="an integer is now a count of samples, not milliseconds"
-    )

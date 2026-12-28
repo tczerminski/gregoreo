@@ -109,7 +109,7 @@ def medium() -> MemoryMedium:
     [
         (
             TimeSeriesStore,
-            ["log", "projections", "clock", "retention", "scrapers", "definitions", "check_of"],
+            ["log", "projections", "clock", "retention", "scrapers", "check_of"],
         ),
         (open_store, ["medium", "config", "clock", "projections"]),
         (
@@ -121,13 +121,12 @@ def medium() -> MemoryMedium:
                 "segment_size",
                 "retention",
                 "scrapers",
-                "definitions",
                 "check_of",
             ],
         ),
         (
             open_store_over,
-            ["log", "projections", "clock", "retention", "scrapers", "definitions", "check_of"],
+            ["log", "projections", "clock", "retention", "scrapers", "check_of"],
         ),
     ],
     ids=["TimeSeriesStore", "open_store", "open_memory_store", "open_store_over"],

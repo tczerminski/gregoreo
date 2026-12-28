@@ -28,7 +28,6 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.application.config import Config
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
@@ -42,7 +41,7 @@ from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
 from tests.readers import DefinedOnly, open_explorer, open_live_shard
 from tests.serving import WAIT
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
 
 KEY_A = group_key(Labels.of({"host": "a"}))

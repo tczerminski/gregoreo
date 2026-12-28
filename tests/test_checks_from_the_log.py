@@ -71,7 +71,14 @@ from tests.check_facts import (
     UP,
 )
 from tests.shard_starts import TEMP, TEMP_A, TEMP_B, Fed, Lives, Shard
-from tests.stores import append_reported, compact_inline, copied, log_of, open_disk_store
+from tests.stores import (
+    append_reported,
+    compact_inline,
+    copied,
+    leave_in_force,
+    log_of,
+    open_disk_store,
+)
 from tests.test_a_start_in_bundles import Trace
 
 OTHER = {"__name__": "other"}
@@ -115,9 +122,9 @@ def test_a_restart_runs_what_the_log_defines(shard: Shard) -> None:
     assert lives.samples() == [(HOT_60_IDENTITY, [fired])]
 
 
-def test_a_start_with_no_config_runs_what_the_log_defines_and_writes_nothing(shard: Shard) -> None:
-    """`definitions` is what a config wants in force. With none given nobody wants a change,
-    which is not the same as a config with no check: that one removes them."""
+def test_a_start_alone_runs_what_the_log_defines_and_writes_nothing(shard: Shard) -> None:
+    """With no definitions given nobody wants a change, which is not the same as a client that
+    wants no check: that one removes them."""
     shard.start({"hot": HOT_60})
     shard.sample(1_000, 59.0)
     before = _files(shard)
@@ -364,10 +371,10 @@ def test_a_version_that_ended_decides_nothing_at_a_drop(
         ]
 
     medium = MemoryMedium()
-    with open_memory_store(medium, definitions={"hot": HOT_60}) as store:
+    with leave_in_force(open_memory_store(medium), {"hot": HOT_60}) as store:
         store.append(TEMP_A, 1_000, 66.0)
     for definitions in then:
-        open_memory_store(medium, definitions=definitions).close()
+        leave_in_force(open_memory_store(medium), definitions).close()
     store = open_memory_store(medium)
     store.append(TEMP_A, 2_000, 66.0)
     cut = copied(medium)
@@ -820,21 +827,22 @@ def test_what_a_check_of_another_release_decided_is_owed_no_more(
         assert _files(shard) == files
 
 
-def test_bytes_that_cannot_run_are_no_problem_once_the_config_replaces_them(shard: Shard) -> None:
-    """The release that raises `EVALUATION_SEMANTICS` meets every definition so, and its
-    config brings the new ones in the same start: none is in force after it."""
+def test_bytes_that_cannot_run_are_no_problem_once_a_client_replaces_them(shard: Shard) -> None:
+    """The release that raises `EVALUATION_SEMANTICS` meets every definition so. It says so of
+    each, until a client brings the new ones: none is in force after it."""
     shard.start({})
     shard.stop()
     [foreign] = _defined_by_hand(shard, OTHER_SEMANTICS)
     shard.start({"up": UP})
-    assert shard.facts(CheckQuarantined) == []
+    [out] = shard.facts(CheckQuarantined)
+    assert (out.event.identity, out.event.failed_lsn) == (OTHER_SEMANTICS_IDENTITY, foreign)
+    assert foreign < out.lsn < shard.defined("up")
     assert shard.store.problems() == ()
     assert shard.owed() == [(OTHER_SEMANTICS_IDENTITY, "closing", shard.defined("up"))]
     before = _files(shard)
     shard.start({"up": UP})  # it ended in what this start replays
     assert _files(shard) == before
     assert shard.store.problems() == ()
-    assert foreign < shard.defined("up")
 
 
 # --- what is refused, and what a start costs -------------------------------------------------

@@ -1,8 +1,8 @@
 """The definitions of the checks through real processes: `ingest` is started again and again
-with another config, and killed on the way; `query`, `explain` and `verify` are given the data
-directory alone (docs/adr/0085, docs/adr/0086).
+and given other checks through its port, and killed on the way; `query`, `explain` and `verify`
+are given the data directory alone (docs/adr/0085, docs/adr/0086, docs/adr/0089).
 
-What is expected is written by hand: the facts that each start adds to the log, and the
+What is expected is written by hand: the facts that each bundle adds to the log, and the
 identities (tests/check_facts.py). At every stop of `ingest`, by a signal or by a kill,
 `verify` finds nothing wrong, and `deliver` tells of a check that went once.
 """
@@ -28,10 +28,12 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.verify import verify_log
 from tests.background import in_background
+from tests.bundling import report
 from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY
 from tests.definitions_kept import Kept
+from tests.given_checks import give
 from tests.ingest_process import GREGOREO, ROOT, IngestProcess, ServerProcess, series, write
-from tests.port_client import socket_directory
+from tests.port_client import StreamOver, socket_directory
 from tests.proc import until
 from tests.shard_processes import CHECK, ShardProcesses, delivered
 from tests.sized_checks import matcher_of, sized
@@ -62,14 +64,6 @@ MEM: File = {
 MEM_IDENTITY = "mem@d4c8bccb4786dd3c"
 # Four of the greatest definitions there are: three fill a record.
 GREATEST = [sized(name, 16_384) for name in "abcd"]
-
-
-def configure(config: Path, *checks: File) -> None:
-    directory = config / "checks"
-    for path in directory.iterdir():
-        path.unlink()
-    for check in checks:
-        (directory / f"{check['name']}.json").write_text(json.dumps(check))
 
 
 def gregoreo(command: str, *arguments: object) -> str:
@@ -112,6 +106,20 @@ def dying(config: Path, data: Path, socket: Path, moment: str, call: int) -> Ing
     return started
 
 
+def reported(process: IngestProcess, data: Path, socket: Path, *checks: File) -> bool:
+    """Whether `process` took what leaves these checks in force, and no others. If not, it was
+    killed, before it served or on the way."""
+    if process.address is not None:
+        try:
+            report(socket, data, *checks)
+        except StreamOver, OSError:
+            pass
+        else:
+            return True
+    assert process.proc.wait(30) == -signal.SIGKILL, process.lines
+    return False
+
+
 def told(facts: Sequence[tuple[int, Any]]) -> list[str]:
     """Each definition by its identity, each removal by the identity it ends, after a "-"."""
     return [("-" if isinstance(event, CheckRemoved) else "") + event.identity for _, event in facts]
@@ -130,7 +138,7 @@ def directory() -> Iterator[Path]:
         yield made
 
 
-# --- a config changed, and changed back -----------------------------------------------------
+# --- checks changed, and changed back -------------------------------------------------------
 
 
 @pytest.mark.process
@@ -138,11 +146,11 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
     tmp_path: Path, directory: Path
 ) -> None:
     """One `query` runs all along. What it answers is what one started at the end answers."""
-    shard = ShardProcesses(tmp_path, directory, ["gateway", "query"])
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "query"], ())
     clock = itertools.count(int(time.time() * 1000) - 600_000, 10_000)
     query = f"http://{shard.processes['query'].listening()}"
     gateway = f"http://{shard.processes['gateway'].listening()}"
-    # What each start is given, what it adds to the log, and the identity then in force.
+    # What is wanted after each start, what that adds to the log, and the identity then in force.
     steps: list[tuple[list[File], list[str], str | None]] = [
         (
             [UP, CPU_90],
@@ -160,9 +168,8 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
         opened: list[str] = []  # the identity that opened each alert, the oldest first
         known: set[str] = set()
         for checks, added, live in steps:
-            configure(shard.config, *checks)
             shard.start("ingest")
-            shard.processes["ingest"].listening()
+            shard.define(*checks)
             for value in (95.0, 95.0, 10.0):  # it fires after 10 s, and resolves at once
                 send_cpu(gateway, next(clock), value)
             expected += added
@@ -220,20 +227,20 @@ def test_each_alert_is_told_by_the_rule_it_was_decided_by_whatever_ran_since(
         shard.close()
 
 
-# --- two facts of one start that both decide --------------------------------------------------
+# --- two facts of one bundle that both decide -------------------------------------------------
 
 
 @pytest.mark.process
-def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
+def test_a_removal_and_a_redefinition_of_one_bundle_are_each_told_once(
     tmp_path: Path, directory: Path
 ) -> None:
-    """Alerts of `mem` and `hot` are open. `ingest` starts with `mem` taken out and `hot` given
+    """Alerts of `mem` and `hot` are open. A bundle takes `mem` out and gives `hot`
     another threshold, while `deliver`, the gateway and `query` run on. The removal closes
     `mem` and the definition closes `hot`, each at its own LSN. The new `hot` opens an alert at
     the first sample it gets."""
     hot, later = CHECK, CHECK | {"threshold": 0.8}
     mem = CHECK | {"name": "mem"}
-    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver", "query"])
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver", "query"], ())
     gateway = f"http://{shard.processes['gateway'].listening()}"
     query = f"http://{shard.processes['query'].listening()}"
 
@@ -243,9 +250,8 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         return [json.loads(line) for line in shard.journal.read_bytes().splitlines()]
 
     def started(*checks: File) -> None:
-        configure(shard.config, *checks)
         shard.start("ingest")
-        shard.processes["ingest"].listening()
+        shard.define(*checks)
 
     try:
         started(hot, mem)
@@ -256,7 +262,7 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
         shard.stop("ingest")
         before = verified(shard.data)
         started(later)
-        until(lambda: len(lines()) >= 4, "the two closings of the start in the journal")
+        until(lambda: len(lines()) >= 4, "the two closings of the bundle in the journal")
         assert len(lines()) == 4  # and no alert
         after = [series(labels, int(time.time() * 1000), 0.95)]
         until(lambda: write(gateway, after) == 204, "a 204")
@@ -310,7 +316,7 @@ def test_a_removal_and_a_redefinition_of_one_start_are_each_told_once(
 
 
 @pytest.mark.process
-def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver_that_is_killed(
+def test_many_firing_checks_redefined_at_once_are_told_in_order_by_a_deliver_that_is_killed(
     tmp_path: Path, directory: Path
 ) -> None:
     """300 redefinitions are two records of the log, and what the first decided is one write of
@@ -328,7 +334,7 @@ def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver
             for one in made
         ]
 
-    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver"])
+    shard = ShardProcesses(tmp_path, directory, ["gateway", "deliver"], ())
     gateway = f"http://{shard.processes['gateway'].listening()}"
 
     def lines() -> list[tuple[int, str, str]]:
@@ -337,9 +343,8 @@ def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver
         return [(one["lsn"], one["notification"], one["check"]) for one in said]
 
     def started(threshold: float) -> None:
-        configure(shard.config, *files(threshold))
         shard.start("ingest")
-        shard.processes["ingest"].listening()
+        shard.define(*files(threshold))
 
     def nothing_owed() -> bool:
         return bool(json.loads(get(gateway, "/status")[2])["owed"]["count"] == 0)
@@ -373,7 +378,7 @@ def test_a_start_that_redefines_many_firing_checks_is_told_in_order_by_a_deliver
         shard.close()
 
 
-# --- killed inside a start ------------------------------------------------------------------
+# --- killed inside a change -----------------------------------------------------------------
 
 CHANGED = ["-" + UP_IDENTITY, CPU_80_IDENTITY, MEM_IDENTITY]
 
@@ -398,13 +403,13 @@ CHANGED = ["-" + UP_IDENTITY, CPU_80_IDENTITY, MEM_IDENTITY]
         ),
     ],
     ids=[
-        "a first start",
-        "a changed config",
-        "a changed config, half a write",
-        "a first start of two records",
+        "the first checks",
+        "changed checks",
+        "changed checks, half a write",
+        "the first checks, in two records",
     ],
 )
-def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_ends(
+def test_an_ingest_killed_at_any_call_of_a_change_leaves_what_a_repeat_ends(
     tmp_path: Path,
     directory: Path,
     moment: str,
@@ -413,25 +418,22 @@ def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_e
     added: list[str],
     ends: list[int],
 ) -> None:
-    """`ends`: how many of the facts are in the log after each record of the start."""
+    """`ends`: how many of the facts are in the log after each record of the change. The
+    calls are those of a start and of what a client then reports; after a kill it reads the
+    audit and reports again."""
     config, seed, socket = tmp_path / "config", tmp_path / "seed", directory / "port"
-    (config / "checks").mkdir(parents=True)
+    config.mkdir()
     seed.mkdir()
     if before:
-        configure(config, *before)
-        assert IngestProcess(config, seed, socket).terminate() == 0
-    configure(config, *then)
+        give(config, seed, *before)
     whole = [*([CPU_90_IDENTITY, UP_IDENTITY] if before else []), *added]
     left = set()  # how many facts a kill left, in the log and in the audit
     for call in itertools.count(1):
         data = tmp_path / f"data-{call}"
         shutil.copytree(seed, data)
         process = dying(config, data, socket, moment, call)
-        survived = process.address is not None
-        if survived:
-            assert process.terminate() == 0
-        else:
-            assert process.proc.returncode == -signal.SIGKILL, process.lines
+        survived = reported(process, data, socket, *then) and process.terminate() == 0
+        assert survived or process.proc.returncode == -signal.SIGKILL, process.lines
         if any((data / "wal").glob("*.seg")):
             found = kept(data)
             assert told(found.said) == whole[: len(found.facts)]
@@ -439,7 +441,9 @@ def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_e
             left.add((len(found.facts) - len(before), len(found.audited) - len(before)))
         if before:
             verified(data)
-        assert IngestProcess(config, data, socket).terminate() == 0
+        again = IngestProcess(config, data, socket)
+        assert reported(again, data, socket, *then)
+        assert again.terminate() == 0
         found = verified(data)
         assert told(found.said) == told(found.audited) == whole
         assert found.in_force == found.in_force_by_audit
@@ -456,20 +460,18 @@ def test_an_ingest_killed_at_any_call_of_a_defining_start_leaves_what_the_next_e
 def test_a_definition_a_kill_left_is_removed_and_told_of_after_its_segment_went(
     tmp_path: Path, directory: Path
 ) -> None:
-    """`ingest` is killed right after the definition of `mem`, the first thing it wrote. It
-    starts with `mem` all the same, and writes nothing: the definition was in force from its
-    record on. The disk limit deletes the segment that record is in; then `mem` is taken out,
+    """`ingest` is killed right after the definition of `mem` was audited. A client that asks
+    for `mem` again has nothing to report: the definition was in force from its record on. The disk limit deletes the segment that record is in; then `mem` is taken out,
     and its removal cites what only the snapshots and the audit still have."""
     shard = ShardProcesses(
-        tmp_path, directory, ["gateway"], segment_size=1024, max_disk_bytes=12_000
+        tmp_path, directory, ["gateway"], (), segment_size=1024, max_disk_bytes=12_000
     )
     gateway = f"http://{shard.processes['gateway'].listening()}"
     clock = itertools.count(int(time.time() * 1000) - 600_000, 100)
 
     def started(*checks: File) -> None:
-        configure(shard.config, *checks)
         shard.start("ingest")
-        shard.processes["ingest"].listening()
+        shard.define(*checks)
 
     def send_until_deleted(lsn: int) -> None:
         """Until no file of a segment has what was written at `lsn`."""
@@ -484,14 +486,14 @@ def test_a_definition_a_kill_left_is_removed_and_told_of_after_its_segment_went(
     try:
         started(UP)
         shard.stop("ingest")
-        configure(shard.config, UP, MEM)
         seed = tmp_path / "seed"
         shutil.copytree(shard.data, seed)
         for call in itertools.count(1):
             shutil.rmtree(shard.data)
             shutil.copytree(seed, shard.data)
             process = dying(shard.config, shard.data, shard.socket, "whole", call)
-            assert process.address is None, "no kill left the definition"
+            took = reported(process, shard.data, shard.socket, UP, MEM)
+            assert not took or process.terminate() != 0, "no kill left the definition"
             if told(verified(shard.data).audited)[-1] == MEM_IDENTITY:
                 break
         lone = verified(shard.data).facts[-1]
@@ -526,12 +528,12 @@ def test_a_definition_a_kill_left_is_removed_and_told_of_after_its_segment_went(
         shard.close()
 
 
-# --- killed anywhere, while the config changes ----------------------------------------------
+# --- killed anywhere, while the checks change -----------------------------------------------
 
 HOT = CHECK
 HOTTER = CHECK | {"threshold": 0.8}
 WARM = CHECK | {"name": "warm", "matcher": {"__name__": "temp"}, "threshold": 0.7}
-CONFIGS: list[list[File]] = [[HOT], [HOTTER], [HOT, WARM], [WARM], [HOTTER, WARM], []]
+CHOICES: list[list[File]] = [[HOT], [HOTTER], [HOT, WARM], [WARM], [HOTTER, WARM], []]
 
 
 def rules_of(files: Sequence[File]) -> set[tuple[str, float]]:
@@ -544,7 +546,7 @@ def in_force(found: Kept) -> set[tuple[str, float]]:
 
 
 def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
-    """How many of the kills left nothing of what a start was to write."""
+    """How many of the kills left nothing of what a client was to change."""
     rng = random.Random(seed)
     print(f"seed {seed}")
     sender = Sender(shard)
@@ -577,33 +579,34 @@ def _killed_while_changing(shard: ShardProcesses, kills: int, seed: int) -> int:
             if any((shard.data / "wal").glob("*")):
                 found = verified(shard.data)
                 now = in_force(found)
-                assert now in (before, wanted), "a part of what a start writes"
+                assert now in (before, wanted), "a part of a bundle"
                 undone += now != wanted
                 before = now
             if rng.random() < 0.7:  # else the same again
-                running = rng.choice(CONFIGS)
-            configure(shard.config, *running)
+                running = rng.choice(CHOICES)
             wanted = rules_of(running)
-            # Every second one is killed at one of the calls of its start, which a
-            # signal from here hardly ever meets before the record of a start.
+            # Every second one is killed at one of the calls of its start and of the bundle
+            # after it, which a signal from here hardly ever meets.
             if kill % 4 in (1, 2):
                 which = rng.choice(["whole", "half"]), rng.randint(1, 20)
                 its = dying(shard.config, shard.data, shard.socket, *which)
                 shard.processes["ingest"] = its
+                reported(its, shard.data, shard.socket, *running)
             else:
                 shard.start("ingest")
+                shard.define(*running)
         running = [HOTTER, WARM]
         taken_more(1)
         shard.kill("ingest")
-        configure(shard.config, *running)
         shard.start("ingest")
+        shard.define(*running)
         taken_more(1)
     finally:
         sender.stopping.set()
     sending.result(30)
     shard.stop("ingest")
     found = verified(shard.data)
-    print(f"{kills} kills, {undone} before what a start writes")
+    print(f"{kills} kills, {undone} before what was to change")
 
     assert found.in_force == found.in_force_by_audit
     assert in_force(found) == {("hot", 0.8), ("warm", 0.7)}
@@ -645,10 +648,10 @@ def small(tmp_path: Path, directory: Path) -> Iterator[ShardProcesses]:
 
 
 @pytest.mark.process
-def test_kills_while_the_config_changes_leave_no_check_undefined(small: ShardProcesses) -> None:
+def test_kills_while_the_checks_change_leave_no_check_undefined(small: ShardProcesses) -> None:
     _killed_while_changing(small, kills=24, seed=20261226)
 
 
 @pytest.mark.timelapse
-def test_two_hundred_kills_while_the_config_changes(small: ShardProcesses) -> None:
+def test_two_hundred_kills_while_the_checks_change(small: ShardProcesses) -> None:
     assert _killed_while_changing(small, kills=200, seed=20261227) > 0

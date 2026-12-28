@@ -128,8 +128,8 @@ PARTS = {
         "lsn check version identity definition group group_key opened closed"
         " quarantined_since blocked_by facts deliveries pending",
     ),
-    "DefinitionEntry": _part(EVIDENCE, "DefinitionEntry", "lsn definition source note"),
-    "CheckDefinition": _part(EVIDENCE, "CheckDefinition", "identity lsn definition source note"),
+    "DefinitionEntry": _part(EVIDENCE, "DefinitionEntry", "lsn definition note"),
+    "CheckDefinition": _part(EVIDENCE, "CheckDefinition", "identity lsn definition note"),
     "Opened": _part(EVIDENCE, "Opened", "lsn at clock cause identity inputs"),
     "Closed": _part(EVIDENCE, "Closed", "lsn at clock cause identity inputs drop"),
     "QuarantinedSince": _part(EVIDENCE, "QuarantinedSince", "derived failed_lsn until fact"),

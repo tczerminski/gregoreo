@@ -11,7 +11,7 @@ A diagram is a fenced block with the language `marble`, in a Markdown file:
     ```
 
 One line is one row, `name:` and then whitespace-separated columns; one
-column is one sample. `check:` is the check, in the words of a check file;
+column is one sample. `check:` is the check, `debounce` a count or a time (`30s`);
 `series:` (a name per column) and `t:` (the data time of each column in
 seconds) are optional inputs; `value:` holds the samples (`NaN` is a NaN);
 `count:`, `phase:`, `fact:` and `notify:` are what the check is expected to
@@ -49,20 +49,17 @@ diagram claims.
 Why the check is fed through `Check.apply`, with real log entries:
 that is the real entry point, so NaN filtering, per-series state and the
 alert's "first series in, last series out" rule are the code's own, not a
-second copy in the helper. And why the check line reuses config.py's
-parsers for `debounce`, `resolve_debounce` and `max_gap`: one grammar, so
-a diagram is written in the words of a check file and can't accept
-something the config refuses. They are private functions of config.py,
-which takes the file path only to put it in an error message; a diagram
-passes its own `file:line` there, so a refusal names the diagram's line.
+second copy in the helper. The check line has a grammar of its own for
+`debounce`, `resolve_debounce` and `max_gap` (`debounce_of`, `ms_of`): a
+definition has numbers alone, and `30s` reads better than 30000.
 
 This is a test helper: no code in gregoreo/ knows about it.
 """
 
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -74,8 +71,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesPhaseChanged, SeriesState
-from gregoreo.facts.domain.checks.debounce import Debounce
-from gregoreo.ingest.application.config import parse_debounce, parse_duration
+from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
@@ -172,21 +168,32 @@ def check_spec(text: str, where: str) -> CheckSpec:
         if key not in found:
             return None
         word = found[key]
-        # As in a check file: an integer is a count, a string is a duration.
-        return _parse(parse_debounce, int(word) if word.isdigit() else word, key, where)
+        return _parse(debounce_of, int(word) if word.isdigit() else word, key, where)
 
-    max_gap = (
-        _parse(parse_duration, found["max_gap"], "max_gap", where) if "max_gap" in found else None
-    )
+    max_gap = _parse(ms_of, found["max_gap"], "max_gap", where) if "max_gap" in found else None
     return CheckSpec(threshold, debounce("debounce"), debounce("resolve_debounce"), max_gap)
 
 
-def _parse[T](parser: Callable[[object, str, Path], T], value: object, key: str, where: str) -> T:
-    """Config's parser, with its error (which starts with the path it is given) as ours."""
+def ms_of(word: object) -> int:
+    """`30s` in milliseconds: one number and one unit of ms, s, m, h."""
+    found = re.fullmatch(r"([1-9][0-9]*)(ms|s|m|h)", str(word))
+    if found is None:
+        raise ValueError(f"must be a duration like 30s, not {word!r}")
+    return int(found[1]) * {"ms": 1, "s": 1_000, "m": 60_000, "h": 3_600_000}[found[2]]
+
+
+def debounce_of(value: int | str) -> Debounce:
+    """An integer is a count of samples, a string a duration."""
+    if value == 0:
+        raise ValueError("is 0, omit it for no debounce")
+    return Samples(value) if isinstance(value, int) else Duration(ms_of(value))
+
+
+def _parse[V, T](parser: Callable[[V], T], value: V, key: str, where: str) -> T:
     try:
-        return parser(value, key, Path(where))
+        return parser(value)
     except ValueError as error:
-        raise MarbleError(str(error)) from None
+        raise MarbleError(f"{where}: {key!r} {error}") from None
 
 
 def _token_ok(row: str, token: str) -> str | None:

@@ -40,7 +40,7 @@ def _compared(text: str) -> float:
 
 
 def _entry(lsn: int, definition: bytes) -> Row:
-    return {"lsn": lsn, "definition": json.loads(definition), "source": "config", "note": None}
+    return {"lsn": lsn, "definition": json.loads(definition), "note": None}
 
 
 def threshold_of(definition: bytes) -> float:
@@ -125,7 +125,7 @@ class Told:
         """Those that the check's answer lists, by LSN, and its page the same ones."""
         listed = self.answer["definitions"]
         for entry in listed:
-            assert (entry["source"], entry["note"]) == ("config", None)
+            assert entry["note"] is None
         section = self.page().by_id("definitions")
         on_page = [json.loads(pre.text()) for pre in section.tagged("pre")]
         assert on_page == [entry["definition"] for entry in listed]

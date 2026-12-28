@@ -60,10 +60,9 @@ from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentInfo, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
@@ -72,6 +71,7 @@ from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.forked import Forked
 from tests.stores import (
+    Config,
     KeepingLog,
     compact_inline,
     copied,
@@ -81,6 +81,7 @@ from tests.stores import (
     memory_events,
     open_full_read_store,
     open_keeping_store,
+    open_store,
     open_test_configured_store,
     open_test_store,
     read_segment,

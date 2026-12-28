@@ -26,7 +26,6 @@ from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.definitions import ParsedDefinition
@@ -39,6 +38,7 @@ from tests.background import in_background
 from tests.definitions_in_force import InForce, append_fact
 from tests.page_tools import answered
 from tests.serving import WAIT
+from tests.stores import Config
 
 AT = 1_765_000_000_000
 

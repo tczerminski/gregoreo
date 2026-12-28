@@ -40,7 +40,6 @@ from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailedEntry, Deliver
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.ingest.application.config import Config
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.query.application.chart import ChartAnswer, SeriesAnswer
@@ -101,7 +100,7 @@ from tests.explain_store import A, B, Receipts, hot, shard_config, warm
 from tests.marble import Marble, check_spec, run
 from tests.page_tools import answered, apply_swaps, shown
 from tests.readers import open_live_shard
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 from tests.test_fragments import folded, page_of
 
 ROOT = Path(__file__).resolve().parent.parent

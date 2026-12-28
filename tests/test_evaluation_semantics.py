@@ -121,9 +121,9 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Written under number 1: hot records nothing at 33. A release whose
-    # evaluate fires at 33 bumps the number: at its start hot is a new check
-    # (its CheckDefined is of the new identity), and nothing
-    # is compared against what the old identity recorded.
+    # evaluate fires at 33 bumps the number. Its start cannot run the old hot, and says so; the
+    # hot that a client then reports is a new check (its CheckDefined is of the new identity),
+    # and nothing is compared against what the old identity recorded.
     m = MemoryMedium()
     with open_checked(m, [double(Check)]) as s:
         s.append_batch([(host("a"), 1, 33.0), (host("b"), 2, 10.0)])
@@ -142,7 +142,8 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
     logged = logged_events(m)
     defined = [e.event.identity for e in logged if isinstance(e.event, CheckDefined)]
     assert defined == [old, released.identity]
-    assert not [e for e in logged if isinstance(e.event, CheckQuarantined)]
+    [out] = [e.event for e in logged if isinstance(e.event, CheckQuarantined)]
+    assert (out.identity, out.error.type) == (old, "InvalidDefinition")
     # And it stays a new check, not a quarantined one, at the next start.
     with open_checked(m.crash(), [double(Eager33)]) as s:
         assert s.quarantined == ()

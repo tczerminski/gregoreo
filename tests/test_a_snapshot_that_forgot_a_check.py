@@ -44,7 +44,7 @@ from tests.check_facts import (
 )
 from tests.medium_tools import files
 from tests.shard_starts import TEMP_A, Lives
-from tests.stores import append_reported, copied, holds, log_of, with_log
+from tests.stores import append_reported, copied, holds, leave_in_force, log_of, with_log
 from tests.test_checks_from_the_log import Raises
 
 type Damage = Callable[[Snapshot], Snapshot]
@@ -69,9 +69,10 @@ def _opened(
         lambda: now,
         retention=retention,
         scrapers=None,
-        definitions=definitions,
         check_of=check_of,
     )
+    if definitions is not None:
+        leave_in_force(store, definitions)
     return with_log(store, log, medium)
 
 

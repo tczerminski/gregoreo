@@ -12,7 +12,6 @@ import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.ingest.application.config import Config
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     Closed,
@@ -55,7 +54,7 @@ from tests.explain_store import (
 )
 from tests.page_tools import segments
 from tests.readers import caught_up, query_of
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 from tests.test_evidence import explored, only_episode
 
 

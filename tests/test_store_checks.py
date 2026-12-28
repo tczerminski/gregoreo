@@ -18,13 +18,16 @@ from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentInfo
-from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.log_tools import compact
-from tests.medium_tools import files
-from tests.stores import disk_events, log_of, open_disk_store, open_memory_store, open_test_store
+from tests.stores import (
+    disk_events,
+    log_of,
+    open_disk_store,
+    open_memory_store,
+    open_test_store,
+)
 from tests.test_quarantine import copy_of
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -203,16 +206,6 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
     state = check.state(SeriesId(1))
     assert state is not None
     assert state.last_seen is None
-
-
-def test_a_config_with_two_checks_of_one_name_is_refused_and_writes_nothing() -> None:
-    """A name is a key of what is to be in force: of two, one would be lost unsaid."""
-    twice = [Check(name, CPU, at) for name in ("disk", "cpu_high") for at in (0.9, 0.8)]
-    config = Config(Retention(1_000), 1 << 20, (Check("mem", CPU, 0.9), *twice))
-    medium = MemoryMedium()
-    with pytest.raises(ValueError, match=r"names: cpu_high, disk$"):
-        open_store(medium, config)
-    assert files(medium) == {}
 
 
 # What a start replays is the hot tail (docs/adr/0040, "The hot tail": by position):

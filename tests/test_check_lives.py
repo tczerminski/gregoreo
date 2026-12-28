@@ -641,7 +641,7 @@ def test_an_alert_under_a_lost_definition_says_that_it_is_not_recorded(
     with query_of(shard.data) as live:
         told = Told(live)
         [entry] = [one for one in told.answer["definitions"] if one["identity"] == lost]
-        assert (entry["lsn"], entry["definition"], entry["source"]) == (None, None, None)
+        assert (entry["lsn"], entry["definition"]) == (None, None)
         assert entry["note"].startswith("definition not recorded")
         evidence, page = told.alert(0)
         board = tree(page_of(live, "/"))

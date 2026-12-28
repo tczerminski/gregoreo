@@ -58,7 +58,7 @@ from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
 from tests import log_tools, medium_tools, restart_tools
@@ -76,6 +76,7 @@ from tests.check_facts import (
 from tests.definitions_in_force import InForce, append_fact
 from tests.definitions_kept import Kept, cpu, up
 from tests.stores import (
+    Config,
     append_reported,
     compact_inline,
     copied,

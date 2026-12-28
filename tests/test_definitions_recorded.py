@@ -1,5 +1,9 @@
-"""A start writes what its config changes, a fact a check: the removals by name, then the
-definitions by name, in one record as long as they fit (docs/adr/0086, docs/adr/0087). A definition is held for as long as it is in force.
+"""What a bundle changes is a fact a check, in the order of its reports, and a definition is held
+for as long as it is in force (docs/adr/0086, docs/adr/0087).
+
+A "start with checks" here is a start and then the tests' own client, which reports what differs
+from them: the removals by name, then the definitions by name, in one record as long as they fit
+(`leave_in_force`, tests/stores.py). No start writes a fact about a check.
 
 The definitions and their identities are written by hand (tests/check_facts.py). What the
 log and the audit hold is read back from their bytes by tests/definitions_kept.py.
@@ -340,45 +344,6 @@ def test_a_running_check_is_not_told_of_definitions_and_removals() -> None:
     assert again.told == [SeriesDefined, SampleAppended, SampleAppended]
 
 
-# --- a check that is refused ------------------------------------------------------------------
-
-
-class _NineNames(Check):
-    """A check no definition can say: `check_of` takes eight names of `independent_by`."""
-
-    @override
-    def definition(self) -> Any:
-        return {**super().definition(), "independent_by": [f"n{n}" for n in range(9)]}
-
-
-@pytest.mark.parametrize("with_another", [False, True])
-def test_a_check_ingest_would_not_accept_refuses_the_start_and_writes_nothing(
-    *, with_another: bool
-) -> None:
-    # A log a crash left: a torn tail, which any start that goes on cuts. And another check
-    # to define, whose identity comes first: a refusal met only at its turn is too late.
-    medium = MemoryMedium()
-    with _start(medium, up()) as store:
-        store.append(SERIES, AT, 1.0)
-    medium = medium.crash()
-    medium.tear(segments(medium)[-1])
-    before = files(medium)
-    others = [cpu(90.0)] if with_another else []
-    with pytest.raises(ValueError, match="independent_by"):
-        _start(medium, *others, _NineNames("up", {"__name__": "up"}, 0.5), at=AT + 1)
-    assert files(medium) == before
-    # The refusal was the check's alone: the log is as good as it was.
-    with _start(medium, up(), at=AT + 2) as store:
-        assert list(store.snapshot(1 << 40).definitions) == ["up"]
-
-
-def test_a_check_ingest_would_not_accept_makes_no_log() -> None:
-    medium = MemoryMedium()
-    with pytest.raises(ValueError, match="independent_by"):
-        _start(medium, _NineNames("up", {"__name__": "up"}, 0.5))
-    assert files(medium) == {}
-
-
 # --- a log of another release ------------------------------------------------------------------
 
 
@@ -411,8 +376,8 @@ def _rolled(
     raise AssertionError("400 samples were not enough")
 
 
-def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_the_config() -> None:
-    # An older release defined its `up` by rules nobody here knows. The config's `up` is
+def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_that_name() -> None:
+    # An older release defined its `up` by rules nobody here knows. `up` here is
     # another check, though they share the name.
     medium = MemoryMedium()
     _write(medium, CheckDefined.of(OTHER_SEMANTICS, AT))
@@ -435,7 +400,7 @@ def test_a_definition_of_semantics_nobody_implements_is_removed_like_any() -> No
     assert kept.in_force == {}
 
 
-def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_check_of_the_config(
+def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_check_of_that_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The same check, by a release whose rules have number 2, and its log has rolled: the
@@ -483,7 +448,7 @@ def test_a_snapshot_holds_the_definitions_in_force_with_their_first_lsn() -> Non
 
 
 def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
-    """A crash after a definition and before anything else, then the same config: nothing is
+    """A crash after a definition and before anything else, then the same checks: nothing is
     left to write, wherever the log rolls and whatever retention deletes."""
     medium, clock = MemoryMedium(), Clock(AT)
     options: dict[str, Any] = {"segment_size": 512, "retention": Retention(5_000)}
@@ -500,7 +465,7 @@ def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
 
 
 def test_a_definition_alone_whose_check_is_not_asked_for_is_removed() -> None:
-    # Its config was never seen through: a crash, and the next start has no such check. The
+    # A crash came after it, and the next client wants no such check. The
     # definition was in force from its record on, so its end is a fact like any other.
     medium, clock = MemoryMedium(), Clock(AT)
     _write(medium, CheckDefined.of(CPU_90, AT))

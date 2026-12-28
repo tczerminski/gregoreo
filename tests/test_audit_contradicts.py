@@ -85,7 +85,7 @@ def test_deliver_blames_the_audit_and_exits_65(
     err = capsys.readouterr().err
     assert err.startswith(f"data directory {data}: audit.log can't be followed: ")
     assert err.count("\n") == 1
-    assert_journaled(journal, config, fired, resolved)  # all before it was told
+    assert_journaled(journal, fired, resolved)  # all before it was told
 
 
 def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:

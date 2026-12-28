@@ -206,7 +206,6 @@ def test_an_identity_with_no_definition_in_the_log_reads_not_recorded(tmp_path: 
             "identity": lost,
             "lsn": None,
             "definition": None,
-            "source": None,
             "note": note,
         }
         for target in ("checks/cpu_high", alert):
@@ -328,7 +327,7 @@ def test_an_alert_s_page_shows_the_recorded_definition_with_no_config(tmp_path: 
         caught_up(live)
         page = page_of(live, f"/alerts/hot/{group_key(Labels.of({'host': 'a'}))}/{lsn}")
     [section] = [s for s in tree(page).walk() if s.attrs.get("id") == "definitions"]
-    assert f"{hot().identity} · definition from the config" in page
+    assert hot().identity in page
     assert '"threshold": 0.9' in section.text()
     assert "0.95 &gt; 0.9" in page
     assert "not recorded" not in page
@@ -444,7 +443,6 @@ def test_a_removed_check_is_still_shown_with_its_definition(
         "identity": hot().identity,
         "lsn": lsn,
         "definition": hot().definition(),
-        "source": "config",
         "note": None,
     }
     with query_of(data) as live:

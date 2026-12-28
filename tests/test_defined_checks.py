@@ -11,7 +11,6 @@ histories against a model are in tests/test_defined_checks_machine.py.
 The identities are those of tests/check_facts.py, worked out with `sha256sum`.
 """
 
-import functools
 import hashlib
 import re
 from collections.abc import Callable
@@ -22,11 +21,11 @@ from typing import Any
 import pytest
 
 from gregoreo.facts.domain.bundle import Bundle
-from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved, InvalidDefinition
+from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.port import RefusalCode
-from gregoreo.ingest.domain import defined_checks, entities
-from gregoreo.ingest.domain.defined_checks import MAX_CHECKS, DefinedChecks, TooManyChecks
+from gregoreo.ingest.domain import entities
+from gregoreo.ingest.domain.defined_checks import MAX_CHECKS, DefinedChecks
 from gregoreo.ingest.domain.entities import IllegalFact
 from tests.check_facts import (
     AT,
@@ -36,8 +35,6 @@ from tests.check_facts import (
     CPU_90_IDENTITY,
     ESCAPED,
     ESCAPED_IDENTITY,
-    HOT_60,
-    NEW,
     OTHER_SEMANTICS,
     OTHER_SEMANTICS_IDENTITY,
     UP,
@@ -45,7 +42,7 @@ from tests.check_facts import (
     UP_IDENTITY,
 )
 from tests.drawn_definitions import up_with
-from tests.reported_kinds import OF_ONE_IDENTITY, Shard, Verdict, define, remove
+from tests.reported_kinds import Shard, Verdict, define, remove
 from tests.reported_kinds import refused as refusals
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -168,14 +165,6 @@ def test_a_removal_is_a_fact_that_cannot_change() -> None:
     assert fact != CheckRemoved("up", UP_VERSION, AT + 1)
     with pytest.raises(FrozenInstanceError):
         fact.version = CPU_90_VERSION
-
-
-def test_each_refusal_has_an_error_of_its_own() -> None:
-    """A start answers each with words of its own, so none may be taken for another."""
-    kinds = (TooManyChecks, InvalidDefinition)
-    for kind in kinds:
-        assert issubclass(kind, ValueError)
-        assert not any(issubclass(kind, other) for other in kinds if other is not kind)
 
 
 # --- each row, live -------------------------------------------------------------------------
@@ -329,19 +318,6 @@ def test_a_second_removal_is_refused() -> None:
 def test_bytes_that_are_no_definition_are_refused(definition: bytes) -> None:
     checks = after(defined(UP, 100))
     assert refusals(judged(checks, define(definition, 100))) == [(1, INVALID_CONTENT, 0)]
-    # A start asks for a whole config.
-    refused(checks, InvalidDefinition, lambda: checks.changes({"up": definition}, AT))
-
-
-@pytest.mark.parametrize(("held", "other"), [OF_ONE_IDENTITY, OF_ONE_IDENTITY[::-1]])
-def test_a_config_s_other_definition_of_the_identity_in_force_is_refused(
-    held: bytes, other: bytes
-) -> None:
-    """Written, `apply` would refuse it at this start and at every later one."""
-    checks = after(defined(held, 100), defined(CPU_90, 200))
-    for wanted in ({"up": other}, {"up": other, "cpu_high": CPU_80}):
-        refused(checks, InvalidDefinition, functools.partial(checks.changes, wanted, AT))
-    assert checks.changes({"up": held, "cpu_high": CPU_90}, AT) == []
 
 
 @pytest.mark.parametrize("cited", [(), (100,)])
@@ -391,35 +367,6 @@ def test_without_the_one_it_replaced_a_redefinition_is_refused(without: list[Fac
     assert whole.in_force("cpu_high") == redefinition
     checks = after(*without)
     refused(checks, IllegalFact, lambda: checks.apply(redefinition))
-
-
-def test_a_config_s_changes_cite_what_each_ends() -> None:
-    checks = after(defined(UP, 400), defined(UP_07, 450, 400), defined(UP, 500, 450))
-    assert checks.changes({"up": UP_07}, AT) == [(CheckDefined.of(UP_07, AT), (500,))]
-    # What is in force and wanted is no change; a first definition cites nothing.
-    checks.apply(defined(CPU_90, 600))
-    assert checks.changes({"up": UP, "cpu_high": CPU_80, "hot": HOT_60}, AT) == [
-        (CheckDefined.of(CPU_80, AT), (600,)),
-        (CheckDefined.of(HOT_60, AT), ()),
-    ]
-    assert checks.changes({"up": UP_07}, AT) == [
-        (CheckRemoved("cpu_high", CPU_90_VERSION, AT), (600,)),
-        (CheckDefined.of(UP_07, AT), (500,)),
-    ]
-    # By name, whatever the order they are wanted in.
-    wanted = {"up": UP, "new": NEW, "hot": HOT_60, "cpu_high": CPU_90}
-    assert checks.changes(wanted, AT) == [
-        (CheckDefined.of(HOT_60, AT), ()),
-        (CheckDefined.of(NEW, AT), ()),
-    ]
-
-
-def test_a_config_is_not_asked_for_the_room_of_its_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """That limit is of what a client reports, and the count of checks is of both."""
-    monkeypatch.setattr(defined_checks, "MAX_DEFINITIONS_BYTES", len(UP))
-    checks = after(defined(UP, 100))
-    assert refusals(judged(checks, define(CPU_90))) == [(1, NO_ROOM, 0)]
-    assert checks.changes({"up": UP, "cpu_high": CPU_90}, AT) == [(CheckDefined.of(CPU_90, AT), ())]
 
 
 def test_a_fact_refused_leaves_the_next_one_as_it_would_have_been() -> None:
@@ -486,10 +433,8 @@ def test_a_stored_definition_of_other_semantics_is_in_force_like_any() -> None:
     assert checks.state("up") is DEFINED
     assert checks.in_force("up") == defined(OTHER_SEMANTICS, 100)
     assert news(checks, remove("up", 100)) == removed("up", OTHER_VERSION, END, 100)
-    # Its bytes are refused as news (above). In force they are none, and a start that wants
-    # them has nothing to write.
+    # Its bytes are refused as news (above). In force they are none.
     assert news(checks, define(OTHER_SEMANTICS, 100)) is None
-    assert checks.changes({"up": OTHER_SEMANTICS}, AT) == []
 
     assert news(checks, define(UP, 100)) == defined(UP, END, 100)
     assert ended(checks, defined(UP, 200, 100)) == OTHER_SEMANTICS_IDENTITY
@@ -549,17 +494,6 @@ def test_the_limit_is_a_hundred_thousand_names(
     assert refusals(judged(looped, define(CPU_90), define(UP))) == [(2, NO_ROOM, 0)]
 
 
-def test_a_config_of_a_hundred_thousand_checks_is_taken_and_of_one_more_refused(
-    one_short: dict[str, Recorded[CheckDefined]],
-) -> None:
-    checks = restored(one_short)
-    wanted = {name: held.event.definition for name, held in one_short.items()} | {"up": UP}
-    assert len(wanted) == 100_000
-    assert checks.changes(wanted, AT) == [(CheckDefined("up", UP_VERSION, UP, AT), ())]
-    more = wanted | {"cpu_high": CPU_90}
-    refused(checks, TooManyChecks, lambda: checks.changes(more, AT))
-
-
 def test_at_the_limit_only_a_new_name_is_refused(full: DefinedChecks) -> None:
     assert refusals(judged(full, define(CPU_90))) == [(1, NO_ROOM, 0)]
     assert news(full, define(UP)) is None  # in force already
@@ -602,12 +536,6 @@ def test_a_history_past_the_limit_is_applied_and_restored(full: DefinedChecks) -
     again = restored(full.snapshot())
     assert len(again.snapshot()) == 100_002
     assert again.in_force("cpu_high") == defined(CPU_90, 200_001)
-    # A start with the checks it has, or with one of them changed, is not refused for them.
-    wanted = {name: held.event.definition for name, held in again.snapshot().items()}
-    assert again.changes(wanted, AT) == []
-    assert again.changes(wanted | {"cpu_high": CPU_80}, AT) == [
-        (CheckDefined.of(CPU_80, AT), (200_001,))
-    ]
     # Over it a name that is defined may still be redefined, and one removal is not enough.
     assert news(again, define(CPU_80, 200_001)) == defined(CPU_80, END, 200_001)
     # A longer one too: there is room for its bytes, and that is another limit.

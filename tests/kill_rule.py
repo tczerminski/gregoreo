@@ -16,8 +16,8 @@ The sender writes to a gateway, which is not killed: it says 503 for the batch
 whose acknowledgement `ingest` died with, where a sender of `ingest`'s own would
 have heard nothing. A 503 before the kill, and no answer at all, are faults.
 
-The store runs with a retention TTL of TTL_MS and one threshold check that
-fires on every host (write_config).
+The store runs with a retention TTL of TTL_MS and one check, CHECK, that
+fires on every host.
 """
 
 import json
@@ -51,12 +51,11 @@ CHECK = {"type": "threshold", "name": "loaded", "matcher": {"__name__": "load"},
 
 
 def write_config(directory: Path) -> None:
-    """The shard's config: small segments, TTL_MS retention, and CHECK."""
-    (directory / "checks").mkdir(parents=True)
+    """The shard's config: small segments and TTL_MS retention."""
+    directory.mkdir()
     (directory / "shard.json").write_text(
         json.dumps({"segment_size": 1024, "retention": f"{TTL_MS}ms"})
     )
-    (directory / "checks" / "loaded.json").write_text(json.dumps(CHECK))
 
 
 def hosts(phase: int) -> set[str]:

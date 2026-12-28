@@ -132,7 +132,7 @@ def says_only_what_it_knows(live: LiveShard, definition: bytes) -> None:
     for target in ("/api/checks/cpu_high", f"/api/{ALERT}"):
         answer = answer_of(live, target)
         [entry] = answer["definitions"] if "definitions" in answer else [answer["definition"]]
-        assert (entry["definition"], entry["source"]) == (stored, "config"), target
+        assert entry["definition"] == stored, target
         assert semantics in entry["note"], target
         assert "not recorded" not in entry["note"], target
 

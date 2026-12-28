@@ -68,16 +68,11 @@ class Life:
         until(lambda: write(self.url, batch) == 204, "a 204")
 
     def config(self, *checks: Mapping[str, Any]) -> None:
-        """`ingest` started, or started again, with `checks`."""
+        """`ingest` started, or started again, and then `checks` in force, and no others."""
         if "ingest" in self.shard.processes:
             self.shard.stop("ingest")
-        directory = self.shard.config / "checks"
-        for path in directory.iterdir():
-            path.unlink()
-        for check in checks:
-            (directory / f"{check['name']}.json").write_text(json.dumps(check))
         self.shard.start("ingest")
-        self.shard.processes["ingest"].listening()
+        self.shard.define(*checks)
 
     def owed(self, count: int) -> list[NotificationName]:
         """What the audit says is owed; `ingest` must say the same, and by hand it is `count`."""
@@ -114,7 +109,7 @@ class Life:
 def life(tmp_path: Path) -> Iterator[Life]:
     with socket_directory() as directory:
         shard = ShardProcesses(
-            tmp_path, directory, ["gateway"], segment_size=8192, max_disk_bytes=LIMIT
+            tmp_path, directory, ["gateway"], (), segment_size=8192, max_disk_bytes=LIMIT
         )
         try:
             yield Life(shard)

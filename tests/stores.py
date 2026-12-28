@@ -5,6 +5,7 @@ Every test that runs on files runs on the one write path, `LogWriter` over a
 """
 
 import copy
+import itertools
 import os
 import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
@@ -28,9 +29,11 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.checks.definition import check_of
+from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -42,8 +45,8 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.open_log import OpenLog
 from gregoreo.facts.infrastructure.segments import RetainedSegments, base_of, segment_name
-from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application import TimeSeriesStore, config
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog, Log, ReadableLog, Segment
 from gregoreo.ingest.application.store import Quarantine
 from gregoreo.ingest.infrastructure.compaction import Compaction
@@ -99,9 +102,9 @@ def medium_of(store: TimeSeriesStore) -> Medium:
 
 @dataclass(frozen=True)
 class Given:
-    """What a test gives an opener, as a store takes it. A store has no check of anybody's
-    making: it is told the definitions, and builds a check for each life of one, through
-    `check_of`. A test may still hand its checks over as objects."""
+    """What a test gives an opener. A store has no check of anybody's making: it runs those that
+    its log defines, and builds a check for each life of one, through `check_of`. A test may
+    still hand its checks over as objects: `leave_in_force` reports their definitions."""
 
     projections: tuple[Projection, ...]
     definitions: dict[str, bytes]
@@ -115,7 +118,7 @@ class Given:
         the one its first life is, so the test sees what the store feeds it. A life after
         that has a copy, taken before the first began. What was not handed over is built by
         `check_of`: a double that has several lives, or that a definition in the log needs
-        and this start's config lacks, is made there."""
+        and the test does not give, is made there."""
         checks = [one for one in given if isinstance(one, Check)]
         names = [check.name for check in checks]
         assert len(set(names)) == len(names), f"two checks of one name: {names}"
@@ -137,6 +140,94 @@ class Given:
         return cls(plain, definitions, build)
 
 
+@dataclass(frozen=True)
+class Config:
+    """A shard's settings as its config gives them, and the checks a test wants in force there,
+    which no config has: `open_store` and the openers below report them (`leave_in_force`)."""
+
+    retention: Retention
+    segment_size: int
+    checks: tuple[Check, ...] = ()
+    scrapers: ScrapersConfig | None = None
+
+    @property
+    def settings(self) -> config.Config:
+        return config.Config(self.retention, self.segment_size, self.scrapers)
+
+
+def report_what_differs(
+    held: Mapping[str, tuple[int, bytes]],
+    wanted: Mapping[str, bytes],
+    read_up_to: int,
+    report: Callable[[int, Sequence[Bundle.Report]], Sequence[int | BundleRefusal]],
+) -> None:
+    """What leaves the definitions `wanted` in force, by name, where `held` are: the removals by
+    name, then the definitions by name, in one bundle or in as many as it takes for each to fit
+    a record. `held` gives of each its LSN and its bytes. Of what is so already nothing is
+    reported. `report` is given READ_UP_TO and the reports of a bundle, and says what is
+    answered. The client has read up to `read_up_to`, and knows what its own bundles wrote."""
+    reports = [
+        Bundle.Report(Bundle.FactKind.CHECK_REMOVED, held[name][0], name.encode())
+        for name in sorted(held.keys() - wanted.keys())
+    ]
+    for name in sorted(wanted):
+        lsn, definition = held.get(name, (0, None))
+        if definition != wanted[name]:
+            reports.append(Bundle.Report(Bundle.FactKind.CHECK_DEFINED, lsn, wanted[name]))
+    while reports:
+        # No more than a frame of the port holds, with room to spare.
+        sizes = itertools.accumulate(len(one.content) + 32 for one in reports)
+        size = sum(1 for _ in itertools.takewhile(lambda total: total <= 200_000, sizes))
+        answer = report(read_up_to, reports[:size])
+        match answer:
+            case (BundleRefusal(place, RefusalCode.TOO_LARGE),) if place > 1:
+                size = place - 1  # as many as one record holds
+                answer = report(read_up_to, reports[:size])
+        lsns = [one for one in answer if not isinstance(one, BundleRefusal)]
+        assert len(lsns) == size, answer
+        read_up_to = max(read_up_to, *lsns)
+        del reports[:size]
+
+
+def leave_in_force(store: TimeSeriesStore, definitions: Mapping[str, bytes]) -> TimeSeriesStore:
+    """`store` with these definitions in force, by name, and no others.
+
+    The tests' own tool: no start does this, as a start runs what its log says and writes
+    nothing about a check. It is a client that has read the whole audit and reports what
+    differs (`report_what_differs`). Each check judges from its bundle on, so a test that wants
+    a check to see a sample gives the check first."""
+
+    def report(read_up_to: int, reports: Sequence[Bundle.Report]) -> Sequence[int | BundleRefusal]:
+        return store.report_bundle(Bundle(store.log_id, read_up_to, tuple(reports)))
+
+    held = {one.event.check: (one.lsn, one.event.definition) for one in store.defined()}
+    if held or definitions:
+        read_up_to = max((entry.lsn for entry in store.audit()), default=0)
+        report_what_differs(held, definitions, read_up_to, report)
+    return store
+
+
+def _reported(store: TimeSeriesStore, given: Given) -> TimeSeriesStore:
+    """`store`, which no caller has yet, with the checks given: closed if that fails."""
+    try:
+        return leave_in_force(store, given.definitions)
+    except BaseException:
+        store.close()
+        raise
+
+
+def open_store(
+    medium: Medium,
+    config: Config,
+    clock: Callable[[], int] | None = None,
+    *,
+    projections: Iterable[Projection] = (),
+) -> TimeSeriesStore:
+    """`ingest.open_store`, then the config's checks in force."""
+    store = ingest.open_store(medium, config.settings, clock, projections=projections)
+    return _reported(store, Given.of(config.checks))
+
+
 def open_memory_store(
     medium: MemoryMedium,
     projections: Iterable[Projection] = (),
@@ -149,16 +240,16 @@ def open_memory_store(
 ) -> TimeSeriesStore:
     """`ingest.open_memory_store`, with checks handed over as objects (`Given`)."""
     given = Given.of(list(projections), check_of)
-    return ingest.open_memory_store(
+    store = ingest.open_memory_store(
         medium,
         given.projections,
         clock,
         segment_size=segment_size,
         retention=retention,
         scrapers=scrapers,
-        definitions=given.definitions,
         check_of=given.check_of,
     )
+    return _reported(store, given)
 
 
 def store_over[Encoded](
@@ -171,17 +262,18 @@ def store_over[Encoded](
     check_of: Callable[[bytes], Check] = check_of,
 ) -> TimeSeriesStore:
     """A `TimeSeriesStore` over a log the test made, with checks handed over as objects
-    (`Given`): what the constructor raises comes as it is, and the log stays open."""
+    (`Given`): what is raised comes as it is, and the log stays open. Over a log that takes no
+    writes nothing is reported: the store runs the checks of its log."""
     given = Given.of(list(projections), check_of)
     build = TimeSeriesStore if clock is None else partial(TimeSeriesStore, clock=clock)
-    return build(
+    store = build(
         log,
         given.projections,
         retention=retention,
         scrapers=scrapers,
-        definitions=given.definitions,
         check_of=given.check_of,
     )
+    return leave_in_force(store, given.definitions) if isinstance(log, EventLog) else store
 
 
 def open_store_over(
@@ -195,15 +287,15 @@ def open_store_over(
 ) -> TimeSeriesStore:
     """`ingest.open_store_over`, with checks handed over as objects (`Given`)."""
     given = Given.of(list(projections), check_of)
-    return ingest.open_store_over(
+    store = ingest.open_store_over(
         log,
         given.projections,
         clock,
         retention=retention,
         scrapers=scrapers,
-        definitions=given.definitions,
         check_of=given.check_of,
     )
+    return _reported(store, given)
 
 
 def open_test_store(

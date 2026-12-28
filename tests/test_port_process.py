@@ -29,9 +29,9 @@ from gregoreo.facts.domain.port import (
 )
 from gregoreo.gateway.adapters.http.http_gateway import WRITE_PATH
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
-from gregoreo.ingest.application.config import load_config
 from tests.bundling import Read
 from tests.check_facts import HOT_60, HOT_65
+from tests.given_checks import check_from, give
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, run_ingest
 from tests.port_client import PortClient, Reporter, StreamOver, labelled, socket_directory
 from tests.proc import other_sockets, sockets, until
@@ -63,14 +63,16 @@ def path() -> Iterator[Path]:
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     return directory
 
 
 def _data(tmp_path: Path, name: str = "data") -> Path:
+    """The directory, with CHECK in force in its log if it is new."""
     directory = tmp_path / name
-    directory.mkdir(exist_ok=True)
+    if not directory.exists():
+        directory.mkdir()
+        give(tmp_path / "config", directory, CHECK)
     return directory
 
 
@@ -88,7 +90,7 @@ def _values(data: Path) -> list[float]:
 def test_a_sample_sent_to_the_port_is_journaled_by_deliver(
     tmp_path: Path, config: Path, path: Path
 ) -> None:
-    [check] = load_config(config).checks
+    check = check_from(CHECK)
     data, journal = _data(tmp_path), tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, path)
     deliver = start_deliver(data, journal, path)
@@ -410,10 +412,7 @@ def test_a_sync_that_fails_under_a_bundle_exits_70_and_the_repeat_is_accepted(
     tmp_path: Path, config: Path, path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The client hears nothing, so it cannot tell whether its bundle passed. It reports the
-    very same again to the next `ingest`: the definition is there, and is not written twice.
-
-    The config has the check too by then. While checks come from a config as well, a start ends
-    what is not in it."""
+    very same again to the next `ingest`: the definition is there, and is not written twice."""
     broken, data = tmp_path / "broken", _data(tmp_path)
     monkeypatch.setenv(BROKEN, str(broken))
     ingest = IngestProcess(config, data, path, command=BROKEN_INGEST)
@@ -428,12 +427,8 @@ def test_a_sync_that_fails_under_a_bundle_exits_70_and_the_repeat_is_accepted(
             assert over.value.ended is None  # not a word
         assert ingest.proc.wait(DEADLINE) == 70
         assert "other" not in Read.of(data).in_force  # the audit is written after the sync
-        # The write had passed, and what it holds outlived the process. Not the start's own
-        # definition, which would hide that it was lost.
+        # The write had passed, and what it holds outlived the process.
         [lsn] = _definitions_of_other(data)
-        # The same check as a config's file says it: what is not there is left out.
-        in_config = {k: v for k, v in json.loads(OTHER_60).items() if v and k != "semantics"}
-        (config / "checks" / "other.json").write_text(json.dumps(in_config))
         broken.unlink()
         ingest = IngestProcess(config, data, path)
         for _ in range(2):

@@ -7,9 +7,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 """
 
 import contextlib
-import json
-from collections.abc import Iterable, Sequence
-from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, override
 
 import pytest
@@ -36,7 +34,6 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.delivering import delivering
@@ -411,43 +408,6 @@ def test_restored_check_decides_like_the_original_at_alert_level() -> None:
         ({"cluster": "x"}, OK, 2),
     ]
     assert all(isinstance(n, AlertTransition) for n in decided[0])
-
-
-# --- config ------------------------------------------------------------------------
-
-
-def _check_file(tmp_path: Path, **extra: object) -> Path:
-    path = tmp_path / "checks" / "cpu.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"type": "threshold", "name": "cpu", "matcher": API, "threshold": 90, **extra})
-    )
-    return path
-
-
-@pytest.mark.parametrize(
-    ("value", "match"),
-    [
-        ("cluster", "wrong type"),
-        ([1], "wrong type"),
-        ([["a"]], "wrong type"),
-        (["a", "a"], "twice"),
-    ],
-    ids=["not a list", "not strings", "nested", "duplicates"],
-)
-def test_config_rejects_bad_independent_by(
-    tmp_path: Path, value: Sequence[object], match: str
-) -> None:
-    path = _check_file(tmp_path, independent_by=value)
-    with pytest.raises(ValueError, match=match) as error:
-        load_config(tmp_path)
-    assert str(path) in str(error.value)
-
-
-def test_config_reads_independent_by(tmp_path: Path) -> None:
-    _check_file(tmp_path, independent_by=["host", "cluster"])
-    [check] = load_config(tmp_path).checks
-    assert check.version == Check("cpu", API, 90, independent_by=["cluster", "host"]).version
 
 
 # --- a failure at every write --------------------------------------------------------

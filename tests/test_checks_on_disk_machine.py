@@ -60,7 +60,7 @@ from tests.hypothesis_profiles import examples
 from tests.owed_tools import handed_on, in_store, view_of
 from tests.reported_kinds import define, remove
 from tests.shard_starts import made
-from tests.stores import log_of, quarantined_check, with_log
+from tests.stores import leave_in_force, log_of, quarantined_check, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -183,10 +183,10 @@ class OnDisk(RuleBasedStateMachine):
             self.clock,
             retention=Retention(TTL),
             scrapers=self.scrapers,
-            definitions=wanted if self.told else None,
             check_of=_built,
         )
-        return with_log(store, log, medium)
+        with_log(store, log, medium)
+        return leave_in_force(store, wanted) if self.told else store
 
     def _start(self) -> None:
         self.medium = DiskMedium(self.ops.root, base_of, ops=self.ops)

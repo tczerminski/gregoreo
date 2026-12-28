@@ -66,7 +66,7 @@ from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.medium_tools import files
 from tests.shard_starts import made
-from tests.stores import compact_inline, copied, locked_reader, with_log
+from tests.stores import compact_inline, copied, leave_in_force, locked_reader, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -263,27 +263,22 @@ class ChecksComeAndGo(RuleBasedStateMachine):
     def _opened(
         self, medium: MemoryMedium, config: Config | None, *, full_read: bool = False
     ) -> TimeSeriesStore:
-        """`config` None: the store is told of no check, and runs what the log says."""
+        """`config` None: nothing is reported, and the store runs what the log says."""
 
         def _check_of(definition: bytes) -> Check:
             check = check_of(definition)
             return made(_Weak, definition) if check.name == WEAK else check
 
-        # Handed over in another order than the names have.
-        definitions = (
-            None
-            if config is None
-            else {name: _definition(name, config[name]) for name in sorted(config, reverse=True)}
-        )
         log = LogWriter(medium, 200, new_reader=locked_reader(full_read=full_read))
         try:
             store = TimeSeriesStore(
                 log,
                 clock=self.clock,
                 retention=Retention(TTL),
-                definitions=definitions,
                 check_of=_check_of,
             )
+            if config is not None:
+                leave_in_force(store, {name: _definition(name, config[name]) for name in config})
         except BaseException:
             log.close()
             raise

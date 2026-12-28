@@ -5,6 +5,9 @@ Pages, answers and `explain` of one shard, from cee81750. That version took the 
 definitions that the config held, no page of an alert that ran under one definition looks different. The files are the output of a version, not a statement that
 it was right. The tests of each page say that.
 
+One thing was taken out of the files by hand since: `"source":"config",` of each definition, and " · definition from the
+config" of each tooltip. No definition is from a config any more, and nothing says where one is from.
+
 The rest of what `make.py` writes is not kept. A definition is a fact of its check: a row of the check's page and of the
 alert that is open across it. cee81750 had a row for the config in its place. So the pages of the checks, of the alert of
 `hot` on host a and of the shard changed on purpose, and their files were deleted.

@@ -35,8 +35,6 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "gregoreo"
 OTHER_PLATFORMS = ["darwin", "win32", "freebsd14"]
 
-CHECK = '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}'
-
 
 # --- The composition root refuses another platform --------------------------
 
@@ -44,8 +42,7 @@ CHECK = '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(CHECK)
+    directory.mkdir()
     return directory
 
 

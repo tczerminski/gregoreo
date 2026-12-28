@@ -47,15 +47,15 @@ from gregoreo.facts.infrastructure.segments import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.delivering import delivering
 from tests.drawn_types import rule
 from tests.stores import (
+    Config,
     compact_inline,
     copied,
     disk_events,
@@ -64,6 +64,7 @@ from tests.stores import (
     log_of,
     open_disk_store,
     open_full_read_store,
+    open_store,
     open_test_configured_store,
     read_segment,
     store_over,

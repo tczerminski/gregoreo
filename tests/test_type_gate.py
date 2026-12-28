@@ -409,7 +409,6 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 NARROWINGS = [
     "gregoreo/facts/domain/checks/definition.py: _is_int -> TypeIs[int]",
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
-    "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
     "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",
 ]
 

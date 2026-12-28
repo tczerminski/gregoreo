@@ -1,4 +1,4 @@
-"""A shard on disk that starts again and again, told only the definitions its config wants.
+"""A shard on disk that starts again and again, and is told what it runs through a bundle.
 
 The store under test is built as it is in production: no check is handed in. What a test sees
 of a check's life it sees through `check_of`, the documented seam that builds one: `Lives`
@@ -20,7 +20,7 @@ from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
-from tests.stores import events_from, holds, locked_reader, log_of, with_log
+from tests.stores import events_from, holds, leave_in_force, locked_reader, log_of, with_log
 
 TEMP = {"__name__": "temp"}
 TEMP_A, TEMP_B = {**TEMP, "host": "a"}, {**TEMP, "host": "b"}
@@ -119,8 +119,8 @@ class Shard:
         ops: FileOps | None = None,
         full_read: bool = False,
     ) -> TimeSeriesStore:
-        """`definitions`: what the config wants in force, None to leave what is. `full_read`:
-        a start that replays every retained segment."""
+        """`definitions`: what a bundle leaves in force once the store is open, None to leave
+        what is. `full_read`: a start that replays every retained segment."""
         self.stop()
         medium = DiskMedium(self.data, base_of, ops=ops or FileOps())
         self._close.append(medium.close)
@@ -131,10 +131,10 @@ class Shard:
             log,
             clock=lambda: self.now,
             retention=self._retention,
-            definitions=definitions,
             check_of=check_of,
         )
-        return with_log(self.store, log, medium)
+        with_log(self.store, log, medium)
+        return self.store if definitions is None else leave_in_force(self.store, definitions)
 
     def sample(self, at: int, value: float, labels: Mapping[str, str] = TEMP_A) -> int:
         """The LSN of a sample written now."""
