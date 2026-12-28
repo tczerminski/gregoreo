@@ -153,7 +153,9 @@ def judged_samples(
     # Retention deletes the oldest first, so with none left up to the chart's end there may be
     # later ones. Only whether there is one matters, so the windows double here too: a series that
     # is still written has one soon after what was deleted, and is not read to its end. One
-    # with nothing left costs about 45 empty windows. The option was a sentence that is true
+    # with nothing left costs about 45 empty windows, and the first visit reads whole every
+    # closed `.seg` the windows reach: it grows with the log that is not compacted yet. Later
+    # ones find them in the cache, if they fit it. The option was a sentence that is true
     # either way, which would not tell what retention took.
     start, span, note = chart["end"], DEFAULT_SPAN_MS, None
     while not points and note is None and start <= min(until, sys.maxsize):
