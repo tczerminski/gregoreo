@@ -9,7 +9,8 @@ The rows, by name: `S <count>x<bytes>`, the snapshot of a shard with that many c
 defined in that many bytes, whose one series all of them match and whose one sample is under
 every threshold; `R <count>x<bytes>`, a restart of that shard. And one bundle reported to a store
 that has `--series` series, each with a sample: `D1`, one check that takes them all; `D257`, 257
-checks that take one series each; `D-all`, 257 checks that each take them all.
+checks that take one series each; `D-all`, 257 checks that each take them all. And `W1`, `W10` and `W257`:
+what a bundle of that many definitions of 250 bytes writes to the log.
 """
 
 import json
@@ -49,6 +50,8 @@ SERIES = 300
 # By name: the pairs of a new check and a series it takes. A check that begins is told of each
 # of them once, and of nothing else; and nothing of the log is read for it.
 BUNDLES = {"D1": SERIES, "D257": 257, "D-all": 257 * SERIES}
+# By name: the definitions of a bundle, and the bytes that it writes.
+WRITTEN = {"W1": (1, 283), "W10": (10, 2_569), "W257": (257, 65_307)}
 
 
 def _series_and_sample(size: int) -> int:
@@ -90,9 +93,19 @@ def test_a_small_run_prints_every_row(
     rows = _rows(monkeypatch, capsys)
     assert not list(tmp_path.iterdir())  # the shards are gone
     shards = {"S 10x250", "R 10x250", "S 5x16384", "R 5x16384"}
-    assert set(rows) == shards | BUNDLES.keys()
+    assert set(rows) == shards | BUNDLES.keys() | WRITTEN.keys()
     for name, pairs in BUNDLES.items():
         assert rows[name] == {"pairs": pairs, "apply_calls": pairs, "reads": 0}
+    for name, (count, written) in WRITTEN.items():
+        assert written == RECORD + BUNDLE + count * (FACT + 250)
+        # One record whatever it holds, so one write and one sync.
+        assert rows[name] == {
+            "definitions": count,
+            "definition_bytes": 250,
+            "bytes_written": written,
+            "writes": 1,
+            "syncs": 1,
+        }
 
     for name, (count, size, bundles) in SHARDS.items():
         section = EMPTY_SECTION + count * (8 + 4 + DEFINED + size)
