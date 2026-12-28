@@ -18,7 +18,7 @@
 # per worktree. Cost: each worktree fills its own uv cache once.
 
 x-gregoreo: &gregoreo
-  # One image for the four, so after an `up` they do not differ in version. Only
+  # One image for all of them, so after an `up` they do not differ in version. Only
   # `ingest` builds it.
   # Options: `build` on each with no `image` (an image per service: `docker compose run
   # query` would build a new `query` beside an old `ingest`), `build` on each with this

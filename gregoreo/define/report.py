@@ -37,7 +37,7 @@ _REPORT_SIZE = 11
 
 
 @dataclass(frozen=True)
-class Decision:
+class Asked:
     """What a person decided about one check: its canonical `definition`, or None to remove it.
 
     `given` is how the person named it, a file's path or the check's name. Every line about
@@ -50,21 +50,20 @@ class Decision:
 
 
 def report(
-    decisions: Sequence[Decision],
+    asked: Sequence[Asked],
     data: Path,
     socket: Path,
     clock: Callable[[], float],
     sleep: Callable[[float], object],
 ) -> tuple[list[str], list[str]]:
-    """Have `ingest` write all of these decisions or none. All are of one kind, each about
-    another check.
+    """Have `ingest` write all that is `asked` or nothing: definitions only or removals only,
+    each about another check.
 
-    The lines to print: one for each decision, and one for each of their checks that is
-    quarantined. Stopped when nothing came of it; Damaged and OSError are `read`'s.
+    The lines to print: one for each, and one for each of their checks that is quarantined. Stopped when nothing came of it; Damaged and OSError are `read`'s.
     """
     allowance = Allowance(clock, sleep)
-    checks = {one.check for one in decisions}
-    what = "removals" if decisions[0].definition is None else "definitions"
+    checks = {one.check for one in asked}
+    what = "removals" if asked[0].definition is None else "definitions"
 
     # The first reading, and what is wrong already without asking `ingest`.
     def _first_reading() -> Reading:
@@ -82,7 +81,7 @@ def report(
     reading = _first_reading()
     missing = [
         f"{one.given}: no check of this name is in force"
-        for one in decisions
+        for one in asked
         if one.definition is None and one.check not in reading.in_force
     ]
     if missing:
@@ -93,18 +92,15 @@ def report(
             *missing,
             "nothing was sent; `gregoreo checks list` shows each check as NAME@VERSION",
         )
-    contents = [
-        one.check.encode() if one.definition is None else one.definition for one in decisions
-    ]
+    contents = [one.check.encode() if one.definition is None else one.definition for one in asked]
     sizes = accumulate((_REPORT_SIZE + len(content) for content in contents), initial=_BUNDLE_SIZE)
     most = min(sum(size <= MAX_LENGTH for size in sizes) - 1, MAX_BUNDLE_REPORTS)
-    if most < len(decisions):
+    if most < len(asked):
         # "At most": whether those fit a record of the log only `ingest` can say. Never
         # divided here, as one command is all or nothing.
         raise Stopped(
             EXIT_REFUSED,
-            f"{len(decisions)} {what} do not fit one bundle:"
-            f" at most the first {most} do; divide them",
+            f"{len(asked)} {what} do not fit one bundle: at most the first {most} do; divide them",
             "nothing was sent",
         )
     # Of a check to remove, the one that was read. A later reading is used only when it has
@@ -113,13 +109,13 @@ def report(
         reading.in_force[one.check].event.identity
         if one.definition is None
         else f"{one.check}@{version_of(one.definition)}"
-        for one in decisions
+        for one in asked
     ]
 
     # `_bundle` and `_done` are of the reading in hand: the loop below takes a new one only
     # after a refusal.
     def _bundle() -> Bundle:
-        def _report(one: Decision, content: bytes) -> Bundle.Report:
+        def _report(one: Asked, content: bytes) -> Bundle.Report:
             kind = Bundle.FactKind
             held = reading.in_force.get(one.check)
             return Bundle.Report(
@@ -129,7 +125,7 @@ def report(
             )
 
         return Bundle(
-            reading.log_id, reading.up_to, tuple(map(_report, decisions, contents, strict=True))
+            reading.log_id, reading.up_to, tuple(map(_report, asked, contents, strict=True))
         )
 
     # What is printed of each answer.
@@ -146,7 +142,7 @@ def report(
         # removed it, or somebody else did. Then only the audit has the LSN.
         removals = _removals() if 0 in lsns else {}
 
-        def _line(one: Decision, identity: str, lsn: int) -> str:
+        def _line(one: Asked, identity: str, lsn: int) -> str:
             held = reading.in_force.get(one.check)
             if one.definition is None:
                 if lsn != 0:
@@ -167,18 +163,18 @@ def report(
             for problem in answer.problems
             if problem.kind == "check_quarantined" and problem.subject in identities
         ]
-        return list(map(_line, decisions, identities, lsns, strict=True)), quarantined
+        return list(map(_line, asked, identities, lsns, strict=True)), quarantined
 
     def _reason(refusal: BundleRefusal) -> str:
         if refusal.code == RefusalCode.TOO_LARGE:
             return (
-                f"{len(decisions)} {what} do not fit one bundle:"
+                f"{len(asked)} {what} do not fit one bundle:"
                 f" the first {refusal.place - 1} do; divide them"
             )
-        given = decisions[refusal.place - 1].given
+        given = asked[refusal.place - 1].given
         return f"{given}: {refusal.text or f'refused with code {refusal.code}'}"
 
-    def _changed(one: Decision, last: CheckDefinedEntry | CheckRemovedEntry) -> str:
+    def _changed(one: Asked, last: CheckDefinedEntry | CheckRemovedEntry) -> str:
         now = (
             f"{last.defined.identity} is in force, defined at LSN {last.lsn}"
             if isinstance(last, CheckDefinedEntry)
@@ -209,7 +205,7 @@ def report(
             # A person decides which holds. To go on from the new LSN would undo the change.
             raise Stopped(
                 EXIT_REFUSED,
-                *(_changed(one, last[one.check]) for one in decisions if one.check in last),
+                *(_changed(one, last[one.check]) for one in asked if one.check in last),
                 written,
                 "run the command again if it is still wanted",
             )

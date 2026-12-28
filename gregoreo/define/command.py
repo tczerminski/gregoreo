@@ -12,7 +12,7 @@ from typing import TextIO
 
 from gregoreo.define.exchange import EXIT_SOFTWARE, Stopped
 from gregoreo.define.in_force import Damaged, NoLog, read
-from gregoreo.define.report import EXIT_REFUSED, Decision, report
+from gregoreo.define.report import EXIT_REFUSED, Asked, report
 from gregoreo.define.source import compile_check
 from gregoreo.facts.domain.checks.definition import name_in
 
@@ -80,11 +80,11 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
             os.dup2(nothing, stream.fileno())
             os.close(nothing)
 
-    def _files(paths: Sequence[Path]) -> list[Decision]:
+    def _files(paths: Sequence[Path]) -> list[Asked]:
         """The definition in each file; Stopped with every file's fault, so that one round
         mends them all."""
         faults: list[str] = []
-        found: dict[str, Decision] = {}
+        found: dict[str, Asked] = {}
         for at, path in enumerate(paths):
             if path in paths[:at]:
                 faults.append(f"{path}: given twice")
@@ -98,17 +98,17 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
             if name in found:
                 faults.append(f"{path}: check name {name!r} is already used by {found[name].given}")
             else:
-                found[name] = Decision(str(path), name, definition)
+                found[name] = Asked(str(path), name, definition)
         if faults:
             raise Stopped(EXIT_REFUSED, *faults, "nothing was sent")
         return list(found.values())
 
-    def _names(names: Sequence[str]) -> list[Decision]:
+    def _names(names: Sequence[str]) -> list[Asked]:
         if twice := [name for at, name in enumerate(names) if name in names[:at]]:
             raise Stopped(
                 EXIT_REFUSED, *(f"{name}: given twice" for name in twice), "nothing was sent"
             )
-        return [Decision(name, name, None) for name in names]
+        return [Asked(name, name, None) for name in names]
 
     def _list(data: Path) -> tuple[list[str], list[str]]:
         try:
@@ -136,7 +136,7 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
             lines = [f"{one.event.identity} at LSN {one.lsn}" for one in held]
         return lines, [] if held else [none]
 
-    def _decide(data: Path, socket: Path) -> tuple[list[str], list[str]]:
+    def _report(data: Path, socket: Path) -> tuple[list[str], list[str]]:
         if (size := len(os.fsencode(socket))) > _MAX_SOCKET_PATH:
             raise Stopped(
                 EXIT_USAGE,
@@ -148,8 +148,8 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
         if socket.exists() and not socket.is_socket():
             raise Stopped(EXIT_USAGE, f"socket {socket}: what is there is not a socket")
         given = arguments.given
-        decisions = _files([*map(Path, given)]) if arguments.verb == "define" else _names(given)
-        return report(decisions, data, socket, clock, sleep)
+        asked = _files([*map(Path, given)]) if arguments.verb == "define" else _names(given)
+        return report(asked, data, socket, clock, sleep)
 
     if missing := [f"--{name}" for name in arguments.needs if getattr(arguments, name) is None]:
         arguments.usage_error(f"the following arguments are required: {', '.join(missing)}")
@@ -158,7 +158,7 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
         if arguments.verb == "list":
             out, err = _list(data)
         else:
-            out, err = _decide(data, Path(arguments.socket))
+            out, err = _report(data, Path(arguments.socket))
     except Stopped as stopped:
         _say(sys.stderr, stopped.lines)
         return stopped.code
