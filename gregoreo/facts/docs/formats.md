@@ -244,7 +244,7 @@ read, no SOURCE_LSN either:
 - *an unfinished write*: the last record has FLAG 1.
 
 `ingest` is writing just then, or it was killed as it wrote. In the second case its next start cuts
-the tail off and writes those entries again. A reader reads again later. An empty file, or one
+the tail off and writes again what the log still gives. A reader reads again later. An empty file, or one
 whose header is torn, is a log that is only being made.
 
 **Damage** is bytes that are no valid record with a valid one beginning at any later byte, a valid record
