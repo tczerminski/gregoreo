@@ -22,7 +22,9 @@ for the next page. Options were a rule for each case where a diagram drew too mu
 many, and one is met only after it misled somebody) or this.
 
 The cost: the evidence is as of the audit's last poll and the samples as of the log's, which may
-be a moment ahead. For that moment a page may show a sample that a definition not read yet judged.
+be a moment ahead. So a page may show a sample that a definition not read yet judged, and a page of
+a closed alert keeps it until it is loaded again. Accepted: a sample does not say how far the
+audit was read, so there is nothing to bound it by.
 """
 
 import math
@@ -39,7 +41,6 @@ from gregoreo.query.application.chart import (
     SeriesLog,
     chart_series,
     episode_chart,
-    lead_window,
 )
 from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer, judged_by
 from gregoreo.query.application.marble_fold import known_from
@@ -78,10 +79,10 @@ _NONE = JudgedSamples([], whole=False, lsns=range(0))
 def judged_samples(
     log: PlacingLog, evidence: EvidenceAnswer, check: CheckAnswer, chart: ChartAnswer
 ) -> JudgedSamples:
-    """Those in the chart's window and in the one before it, where the wait may have begun
-    (chart.py, `lead_window`). `check`: the check's answer as of the same moment, whose facts
-    say what ended the judging, also after the alert closed. None when the log can't say: a
-    diagram of samples that may not belong there could be wrong."""
+    """Those in the chart's window, and before it as far back as the wait of the opening
+    began, where the log still has that. `check`: the check's answer as of the same moment,
+    whose facts say what ended the judging, also after the alert closed. None when the log
+    can't say: a diagram of samples that may not belong there could be wrong."""
     entry, definition = evidence["definition"], judged_by(evidence)
     if entry is None or definition is None:
         return _NONE  # and nothing to fold them by
@@ -119,20 +120,31 @@ def judged_samples(
         stop = max([ended, *(decision["lsn"] + 1 for decision in proved)])
         lsns = range(lsns.start, min(stop, lsns.stop))
     first = 0 if before is None else before + 1
-    start, end = lead_window(evidence, chart)
-    lead = episode_chart(log, evidence, None, (start, end), places={})
-    points = [point for point in (*lead["points"], *chart["points"]) if first <= point[0] <= until]
-    if known_from(definition, points, evidence["opened"]["at"], SeriesPhase.OK) is not None:
-        # The wait began among them: what is older is not asked for.
-        return JudgedSamples(points, whole=False, lsns=lsns)
-    # Read only for an alert whose samples here are all above the threshold: everything that the
-    # log has of the series since the definition. Options were withholding each such diagram (a
-    # series whose first samples are above it would never have one) or this.
-    older = episode_chart(log, evidence, None, (first, start), places={})
-    whole = (
-        lead["note"] is None
-        and older["note"] is None
-        and not older["points"]
-        and not older["beyond_retention"]
-    )
-    return JudgedSamples(points, whole, lsns)
+
+    def _within(found: ChartAnswer) -> list[Point]:
+        return [point for point in found["points"] if first <= point[0] <= until]
+
+    # Back from the chart until the beginning of the wait is there: the last sample at or below
+    # the threshold, or else the first that the check judged. The first window reaches as far back
+    # as the chart does before the opening, and each next one twice as far. So a wait costs about
+    # twice its own length, however long the series was above the threshold before it. The dear
+    # case is a series above it ever since the definition: all of that is read, each sample once,
+    # as only the first sample judged tells where such a wait began. Its last windows are empty,
+    # about 23 of them from today's time to 0 when 5 minutes is the first. Options were one
+    # more window alone (a series scraped each 11 minutes never had a diagram), windows of one
+    # length (900 reads for three days in steps of 5 minutes) or all that is older at once (the
+    # whole history for a wait that began just before the window).
+    opened = evidence["opened"]["at"]
+    points = _within(chart)
+    start = chart["start"]
+    span = opened - start
+    while known_from(definition, points, opened, SeriesPhase.OK) is None:
+        since = max(first, start - span)
+        older = episode_chart(log, evidence, None, (since, start), places={})
+        points = _within(older) + points
+        if older["note"] is not None or older["beyond_retention"]:
+            break  # some of it could not be read, or is deleted
+        if since == first:
+            return JudgedSamples(points, whole=True, lsns=lsns)
+        start, span = since, 2 * span
+    return JudgedSamples(points, whole=False, lsns=lsns)

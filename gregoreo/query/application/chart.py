@@ -414,7 +414,10 @@ def chart_window(
     # Back to the earliest input when it is older than the opening: the
     # samples that decided are the chart's reason to exist (a slow scrape
     # under Samples(n) reaches further back than any fixed lead).
-    start = min([opened["at"], *inputs]) - _lead(evidence)
+    definition = judged_by(evidence)
+    debounce = None if definition is None else definition.get("debounce")
+    lead = DEFAULT_SPAN_MS if debounce is None or "samples" in debounce else debounce["ms"]
+    start = min([opened["at"], *inputs]) - lead
     newest = max(data_times) + DEFAULT_SPAN_MS
     closed = evidence["closed"]
     if closed is None:
@@ -424,12 +427,6 @@ def chart_window(
     if closed["clock"] == "data" and closed["at"] is not None:
         return start, max(opened["at"], closed["at"]) + DEFAULT_SPAN_MS
     return start, newest
-
-
-def _lead(evidence: EvidenceAnswer) -> int:
-    definition = judged_by(evidence)
-    debounce = None if definition is None else definition.get("debounce")
-    return DEFAULT_SPAN_MS if debounce is None or "samples" in debounce else debounce["ms"]
 
 
 def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int]:
@@ -444,20 +441,6 @@ def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int]:
     """
     opened = evidence["opened"]
     return Selector(Labels.of(opened["inputs"][0]["labels"])), opened["lsn"]
-
-
-def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]:
-    """[start, end) of the samples just before a chart's window, as far back
-    again as its lead: where a marble diagram's wait may begin.
-
-    Why: the chart reaches back one debounce's span before the opening, so a
-    `Duration` debounce's window starts one sample into the wait, and the
-    diagram must start at the sample before it (marble_fold.py, `known_from`).
-    Options were widening the chart's own window (its answer, an API, would
-    change for the diagram's sake) or reading this one more window for the
-    page (this): one more read of the same size, and a diagram whose wait
-    began earlier still is not drawn (judged_samples.py, `JudgedSamples.whole`)."""
-    return chart["start"] - _lead(evidence), chart["start"]
 
 
 def episode_chart(

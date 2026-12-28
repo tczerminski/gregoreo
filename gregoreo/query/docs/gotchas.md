@@ -147,16 +147,16 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   recorded at its time, if any: on a flapping series it is the closing of
   the episode before, linked to its fact. A test holds the rows equal to
   the engine's over the series' every sample. With no such sample before the opening it folds from the
-  first one that the check judged of the series, if the page has read that one.
+  first one that the check judged of the series.
 - **Under a `Duration` debounce** the chart's answer reaches back only the
-  debounce's span, which starts one sample into the wait: the page reads
-  one more window as long before it (`chart.lead_window`,
-  `judged_samples`) for the diagram, and the chart's answer stays as it
-  is. A fold that would still start inside the wait (the samples read begin
-  after it) is not drawn at all, also where it would reach the edge: its counts would
-  be too low. The section says "samples read start after its wait" instead.
-- **The cost of knowing it:** an alert whose samples on the page are all above the threshold has the
-  series read from its definition to the page's first sample, to see whether there was an older one.
+  debounce's span, which starts one sample into the wait, and under `Samples(n)` five minutes. For the
+  diagram the page reads on before that, in windows that double, until it has the beginning
+  (`judged_samples`), and the chart's answer stays as it is.
+- **Withheld all the same** where retention deleted the beginning, or a window could not be read. A fold
+  from the samples that are left might reach the edge, with counts too low. The section says "samples
+  read start after its wait" instead. Samples deleted from before the definition are not missed.
+- **Cost:** about twice the wait's length in samples. A series above its threshold ever since the
+  definition has all of that read, each sample once.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
 - **Where:** `fold` in `gregoreo/query/application/marble_fold.py`, `diagrams`

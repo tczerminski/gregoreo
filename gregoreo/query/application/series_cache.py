@@ -163,8 +163,8 @@ class SeriesCache:
         def _last_times(
             oldest: int, selector: Selector, lsn: int, as_of: int | None
         ) -> Mapping[int, int]:
-            """The time of each selected series' newest retained sample before `lsn`, by its
-            ID, read: one segment up to `lsn`."""
+            """The time of each selected series' newest sample before `lsn`, by its ID, read:
+            one segment up to `lsn`. A retained one, unless `as_of` is given (`last_sample`)."""
             with self._lock:
                 state, active = self._check()
                 # As of just before the fact: a drop's series are the ones it is about.
@@ -176,6 +176,8 @@ class SeriesCache:
                     raise LogMoved(f"LSN {lsn} is below the oldest segment")
                 compacted = oldest in state.manifest and state.manifest[oldest].compacted
             found = self._feed.last_before(max(starts), lsn, wanted)
+            if as_of is not None:
+                return found
             deleted = self._deleted(state, oldest, compacted=compacted)
             return {i: t for i, t in found.items() if t > deleted.get(i, -1)}
 
@@ -306,7 +308,9 @@ class SeriesCache:
         given; None when there is none. LogMoved or LogRefused, as `read`.
 
         `as_of` names one life of a series: at `lsn` the same labels may be those of an older
-        one, whose clock says nothing of this one's (`series_selected`).
+        one, whose clock says nothing of this one's (`series_selected`). The time is then where
+        that life stood at `lsn`, also when retention has deleted the sample since: the caller
+        tells what came after it, and shows no sample there.
 
         A series has a sample from `since` on when its last one before `lsn` is not its last
         one before `since`: its times only rise. Series by series, as the newest of them all

@@ -313,7 +313,7 @@ shape.
   for a closing by a drop, a definition or a removal; an aggregate operator
   or a debounce window will list several here, without a new key.
 - **Times carry their clock**: `"clock": "data"` (sample time) or
-  `"wall"` (a config, a delivery, a drop's closing). NaN is the string
+  `"wall"` (a definition, a delivery, a drop's closing). NaN is the string
   `"NaN"`; labels are objects; every key is always there.
 - **`definition`, one object.** The definition the alert opened under, with
   the `lsn` of its fact (`CheckDefined`, ADR 0085), of a removed check too. It
@@ -915,10 +915,15 @@ opening, the last one above it before a resolving), or else from the first
 sample that the check judged of the series, and a test holds the
 rows equal to the docs' engine over the series' every sample. The chart
 reaches back one debounce's span, which under a `Duration` debounce starts
-one sample into the wait; so the page reads one more window as long
-before it (`chart.lead_window`), and the chart's answer stays as it is. A
-fold that would still start inside the wait is not drawn, and the section
-says why (the honesty guard). To reach the edge's phase proves nothing: with a wait
+one sample into the wait, and under `Samples(n)` five minutes, which slow scrapes
+or a long wait exceed. So the page reads on before it, in windows that
+double, until it has the beginning, and the chart's answer stays as it is.
+A wait costs about twice its own length to read, whatever was before it; one
+that lasts since the definition costs all its samples, once. A diagram is
+withheld for its beginning only where retention deleted that or the log could
+not be read, and the section says why (the honesty guard). Options were one
+more window alone (a series scraped each 11 minutes never had a diagram) or
+the whole history at once. To reach the edge's phase proves nothing: with a wait
 of 20 s and samples above the threshold at 540, 545, 555 and 585 s, a fold from 545 s fires at the
 right sample and shows counts one too low. A
 wait longer than the diagram's columns is cut after its first two, one
