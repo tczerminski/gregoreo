@@ -16,7 +16,7 @@ from typing import override
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, Labels, Sample, SampleAppended, SeriesDefined
-from gregoreo.facts.domain.checks import Check, SeriesState
+from gregoreo.facts.domain.checks import AlertChanged, Check, SeriesState
 from gregoreo.facts.domain.events import DomainEvent, ErrorValue, QuarantineCause
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -221,6 +221,20 @@ def test_the_labels_are_counted_as_they_are_stored() -> None:
         )
         assert _answer(stream, frame) == ([0, 1], [(1, TOO_LARGE)])
         assert [d.labels for d in _facts(store, SeriesDefined)] == [Labels.of(at)]
+
+
+@pytest.mark.parametrize("value", [1.0, POISON])
+def test_a_check_has_not_seen_a_sample_that_is_refused(value: float) -> None:
+    """Neither what the check decided of it nor that it raised on it touches the next of the
+    frame: that one opens the alert, and the check is not put out."""
+    with _store(medium := MemoryMedium(), [Raises("high", {}, 0.5)]) as store:
+        frame = _labelled((wide(BOUND + 1), 1, value), (CPU, 1, 1.0))
+        assert _answer(Stream(store), frame) == ([0, 1], [(1, TOO_LARGE)])
+        assert len(_facts(store, AlertChanged)) == 1
+        assert store.problems() == ()
+    with _store(medium, [Raises("high", {}, 0.5)]) as store:  # a start decides the same
+        assert len(_facts(store, AlertChanged)) == 1
+        assert store.problems() == ()
 
 
 @pytest.mark.parametrize(

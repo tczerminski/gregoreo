@@ -406,6 +406,17 @@ def test_a_plain_projection_gets_no_fact() -> None:
     assert store.problems() == ()
 
 
+def test_a_start_writes_no_fact_of_a_plain_projection_that_raises_on_its_replay() -> None:
+    medium = MemoryMedium()
+    write(_memory_store([], medium=medium))
+    before = _events(medium)
+    medium = medium.crash()
+    store = _memory_store([bad := BuggyProjection()], medium=medium)
+    assert [q.projection for q in store.quarantined] == [bad]
+    assert _events(medium) == before
+    assert store.problems() == ()
+
+
 def test_replay_appends_no_fact() -> None:
     # The replay loop never appends (the explicit mode): a restart that hits
     # the same bug quarantines again, and the log stays as it was.
