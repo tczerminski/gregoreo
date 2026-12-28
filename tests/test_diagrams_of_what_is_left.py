@@ -98,8 +98,19 @@ def test_with_every_sample_past_retention_the_page_says_that_the_samples_are_mis
     [(section, answer)] = alerts_of(tmp_path / "data")
     assert answer["definition"]["definition"]["threshold"] == hot().threshold
     [why] = withheld_in(section)
-    assert "samples" in why
+    assert "none of the samples that the check judged is retained" in why
     assert "definition" not in why
+
+
+def test_samples_that_are_only_outside_the_chart_are_not_said_to_be_gone(tmp_path: Path) -> None:
+    """The alert closed at 8 s, and its chart ends 5 minutes later. The series went on for longer:
+    its last minute is retained, and the check judged that too."""
+    _kept_a_minute(tmp_path / "data", [0.1, 0.95, *[0.1] * 150])
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert answer["closed"]["at"] == WALL + 2 * STEP
+    [why] = withheld_in(section)
+    assert "chart" in why
+    assert "retained" not in why
 
 
 def test_the_page_and_explain_of_an_alert_past_retention_are_served(

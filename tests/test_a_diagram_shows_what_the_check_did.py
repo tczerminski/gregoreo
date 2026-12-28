@@ -118,11 +118,12 @@ class Crash:
     back: int
 
 
-REMOVED, RESTART = "removed", "restart"
+SEGMENT = 1 << 16
+REMOVED, RESTART, ROLL = "removed", "restart", "roll"
 
 type Step = tuple[int, int, float] | bytes | Drop | Crash | str
 """A sample (the core, the time by its clock in ms, the value), a definition, a drop, a crash, or
-one of the two words."""
+one of the three words."""
 
 
 class _Shard:
@@ -131,14 +132,17 @@ class _Shard:
     def __init__(self, data: Path) -> None:
         self.data = data
         self.store = self._opened()
+        self.filled = 0
         self.again: list[int] = []
         """The samples that a start after a crash gives the check again: those since its
-        definition, or since the last orderly end, which leaves a snapshot."""
+        definition, or since the last roll or orderly end, which leaves a snapshot."""
 
     def _opened(self, held: Sequence[bytes] = (), breaks_at: int | None = None) -> TimeSeriesStore:
         made = partial(_fragile, breaks_at=breaks_at)
         checks = [made(definition) for definition in held]
-        return open_disk_store(self.data, checks, Receipts(), lambda: WALL, check_of=made)
+        return open_disk_store(
+            self.data, checks, Receipts(), lambda: WALL, segment_size=SEGMENT, check_of=made
+        )
 
     def do(self, step: Step) -> int | None:
         """The LSN of the sample, if it is one, or of the one that a start broke at."""
@@ -158,6 +162,14 @@ class _Shard:
                 return lsn
             case "removed":
                 change(self.store, {"up": None})
+            case "roll":
+                # Full of another metric, as no other step comes near to filling it.
+                labels = {"__name__": "other"}
+                full = range(self.filled, self.filled + SEGMENT // 16)
+                self.store.append_batch([(labels, at, 0.1) for at in full])
+                self.store.roll_and_retain()
+                self.filled = full.stop
+                self.again = []
             case _:
                 held = self._held()
                 self.store.close()
@@ -308,6 +320,24 @@ STORIES: dict[str, tuple[list[Step], str, str | None]] = {
         f"{CLOSED} | 0.2 . OK .",
         "0.9 . FIRE ● | 0.1 . OK ○ | 0.2 . OK .",
     ),
+    # The segment of the second definition knows nothing of the series, whose last sample is in the
+    # one before it.
+    "closed, judged one more, dropped, then another definition in the next segment": (
+        [
+            _up(0.5),
+            *_core_0((0, 0.1), (5, 0.9), (10, 0.1), (15, 0.2)),
+            Drop(0),
+            ROLL,
+            _up(0.6),
+        ],
+        f"{CLOSED} | 0.2 . OK .",
+        "0.9 . FIRE ● | 0.1 . OK ○ | 0.2 . OK .",
+    ),
+    "closed by its drop, then removed in the next segment": (
+        [_up(0.5), *_core_0((0, 0.1), (5, 0.9), (10, 0.9)), Drop(0), ROLL, REMOVED],
+        f"{FIRED} | 0.9 . FIRE .",
+        None,
+    ),
     # No sample closed it. The diagram ends at the last decision, or it would show an alert that is
     # still on.
     "removed while it was on": (
@@ -360,6 +390,29 @@ def test_a_value_at_the_threshold_is_not_above_it(tmp_path: Path) -> None:
     closing = "0.9 . FIRE ● | 0.5 1 RESOLV . | 0.1 . OK ○"
     assert _line(page.section, "open") == f"0.5 . OK . | {closing}"
     assert _line(page.section, "resolve") == closing
+
+
+@pytest.mark.parametrize("back", range(6))
+@pytest.mark.parametrize("ends", ["falls", "dropped"])
+def test_a_closing_by_a_clock_ahead_does_not_vouch_for_what_a_start_did_not_judge(
+    tmp_path: Path, ends: str, back: int
+) -> None:
+    """Core 1 closes the alert an hour ahead of core 0, and a start then breaks the check. Core 0
+    goes on and nothing judges it, at times before the closing's. The diagram ends where core 0
+    fell or was dropped, wherever the start broke."""
+    hour = 3_600_000
+    steps: list[Step] = [
+        _up(0.5),
+        *[(0, 0, 0.1), (1, hour, 0.1), (0, 5_000, 0.9), (1, hour + 5_000, 0.9), (0, 10_000, 0.9)],
+        (0, 20_000, 0.1) if ends == "falls" else Drop(0),
+        (1, hour + 30_000, 0.1),
+        Crash(back),
+        *[(0, 40_000, 0.9), (0, 45_000, 0.9)],
+    ]
+    [page] = _after(tmp_path / "data", steps)
+    assert page.answer["closed"]["at"] == hour + 30_000
+    assert _line(page.section, "open") == f"{FIRED} | 0.9 . FIRE ."
+    assert _line(page.section, "resolve") is None
 
 
 def test_nothing_after_the_closing_is_drawn_when_a_start_could_not_run_the_check(
@@ -828,6 +881,9 @@ class Judged:
     count: str
     phase: str
     notify: str = "."
+    turned: bool = False
+    """The series began to fire at it, or ended. Only sometimes is it a decision of the alert,
+    which another series may keep on."""
 
 
 @dataclass
@@ -839,6 +895,9 @@ class Series:
     count: int = 0
     last: int = 0
     judged: list[Judged] = field(default_factory=list)
+    dropped: bool = False
+    forgotten: bool = False
+    """The log rolled after its drop: the segments from there on say nothing of it."""
 
     @property
     def firing(self) -> bool:
@@ -854,6 +913,11 @@ class Alarm:
     series: Series
     definition: dict[str, Any]
     closed: tuple[int, Series] | None = None
+    changed: bool = False
+    """A definition or a removal ended it."""
+    doubted: bool = False
+    """A start broke its check: of a sample after its decisions, nothing proves that it was
+    judged."""
 
 
 class Model:
@@ -873,6 +937,10 @@ class Model:
             case bytes() | "removed":
                 if self.alarms and self.definition is not None:
                     self.met.add("a change under an alert" if self.open else "a change after one")
+                    if any(alarm.series.forgotten for alarm in self._of_this_definition()):
+                        self.met.add("a change after a drop and a roll")
+                if self.open is not None:
+                    self.open.changed = True
                 self.definition = json.loads(step) if isinstance(step, bytes) else None
                 self.series, self.open = {}, None
             case Drop(core, note):
@@ -883,9 +951,17 @@ class Model:
             case Crash():
                 if lsn is not None:
                     self.met.add("broken by a start")
+                    for alarm in self._of_this_definition():
+                        alarm.doubted = True
                     self.definition = None
+            case "roll":
+                for alarm in self.alarms:
+                    alarm.series.forgotten = alarm.series.dropped
             case _:
                 pass  # a start of the store: the check goes on as it was
+
+    def _of_this_definition(self) -> list[Alarm]:
+        return [alarm for alarm in self.alarms if alarm.definition is self.definition]
 
     def _broken(self) -> None:
         """No sample is judged from here on, and an open alert waits for the next definition."""
@@ -901,6 +977,8 @@ class Model:
             self._broken()
             return
         gone = self.series.pop(core, None)
+        if gone is not None:
+            gone.dropped = True
         if gone is not None and self.open and not self._on():
             self.open = None
             self.met.add("closed by a drop")
@@ -916,10 +994,11 @@ class Model:
             self._broken()
             return
         series = self.series.setdefault(core, Series())
+        fired = series.firing
         if not math.isnan(value):
             self._judge(series, self.definition, at, value)
         count = str(series.count) if series.phase in ("PEND", "RESOLV") else "."
-        judged = Judged(at, value, count, series.phase)
+        judged = Judged(at, value, count, series.phase, turned=series.firing != fired)
         series.judged.append(judged)
         if self.open is None and self._on():
             judged.notify = "●"
@@ -952,10 +1031,26 @@ class Model:
             series.phase = "PEND" if above else "RESOLV"
 
 
-def _columns_are(section: Node, edge: str, series: Series, at: int) -> bool:
+def _last_column(page: Page, alarm: Alarm, edge: str, series: Series, at: int) -> int:
+    """The place of the last sample that the diagram has: at most two after its decision. It ends
+    before one that turned the series and not the alert, and at the end of the chart; and at an
+    opening whose alert no sample ended, when a definition or a removal did."""
+    last = next(i for i, one in enumerate(series.judged) if one.at == at)
+    if edge == "open" and alarm.changed:
+        return last
+    for one in series.judged[last + 1 : last + 3]:
+        if one.at >= page.chart["end"] or (one.turned and one.notify == "."):
+            break
+        last += 1
+    return last
+
+
+def _columns_are(page: Page, alarm: Alarm, edge: str, series: Series, at: int) -> bool:
     """Whether the diagram is drawn. If so it is a run of what the check judged of the series, the
-    sample at `at` in it, and may leave some out where it says how many."""
-    diagrams = section.having("data-edge", edge)
+    sample at `at` in it, and may leave some out where it says how many. It ends where it has to
+    (`_last_column`), or before that if a start broke the check."""
+    diagrams = page.section.having("data-edge", edge)
+    ends = _last_column(page, alarm, edge, series, at)
     where = {one.at: i for i, one in enumerate(series.judged)}
     for svg in diagrams:
         marbles = svg.having("data-step")
@@ -978,6 +1073,7 @@ def _columns_are(section: Node, edge: str, series: Series, at: int) -> bool:
         linked = ["data-lsn" in m.attrs for m in marbles if "data-t" in m.attrs]
         assert linked == [j.notify != "." for j in shown]
         assert at in times
+        assert where[times[-1]] == ends or (alarm.doubted and where[times[-1]] < ends)
         skipped = 0
         following = where[times[0]]
         for marble in marbles:
@@ -1011,7 +1107,7 @@ def _holds(page: Page, alarm: Alarm, met: set[str]) -> None:
     assert page.answer["opened"]["lsn"] == alarm.lsn
     reasons = withheld_in(page.section)
     # The log has every sample of these histories, so it has the beginning of every wait.
-    assert _columns_are(page.section, "open", alarm.series, alarm.at)
+    assert _columns_are(page, alarm, "open", alarm.series, alarm.at)
     met.add("a long wait drawn" if _waited_long(alarm) else "an opening drawn")
     times = [alarm.at]
     if alarm.closed is None:
@@ -1021,7 +1117,7 @@ def _holds(page: Page, alarm: Alarm, met: set[str]) -> None:
         times.append(at)
         # The page draws the series that opened the alert. Another one may have closed it.
         if series is alarm.series:
-            assert _columns_are(page.section, "resolve", series, at)
+            assert _columns_are(page, alarm, "resolve", series, at)
             met.add("a resolving drawn")
         else:
             assert _line(page.section, "resolve") is None
@@ -1087,6 +1183,10 @@ def _histories(draw: st.DrawFn) -> list[Step]:
                 judging = False
             case "drop":
                 _dropped(core, "gone")
+                if draw(st.booleans()):
+                    steps.append(ROLL)
+            case "roll":
+                steps.append(ROLL)
             case "restart":
                 steps.append(RESTART)
             case "crash":
@@ -1096,7 +1196,7 @@ def _histories(draw: st.DrawFn) -> list[Step]:
                 _samples(core, 0.1, 1, 3)
 
     breaks = ["a sample breaks it", "a drop breaks it", "crash"]
-    changes = ["define", "remove", *breaks, "drop", "restart"]
+    changes = ["define", "remove", *breaks, "drop", "restart", "roll"]
     for kind in draw(
         st.lists(st.sampled_from(["alert"] * 4 + ["both", "any"]), min_size=1, max_size=5)
     ):
@@ -1157,6 +1257,7 @@ def test_the_histories_reach_what_they_are_for() -> None:
 
     _run()
     assert met.keys() == {
+        "a change after a drop and a roll",
         "a change after one",
         "a change under an alert",
         "a long wait drawn",
