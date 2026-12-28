@@ -24,11 +24,12 @@ import pytest
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.background import in_background
-from tests.bundling import Read, records_of
+from tests.bundling import Read, on_disk, records_of
 from tests.check_facts import HOT_60_IDENTITY, UP_IDENTITY
 from tests.given_checks import File, check_from
 from tests.ingest_process import GREGOREO, ROOT, IngestProcess, series, status, write
 from tests.port_client import socket_directory
+from tests.proc import status as state_of
 from tests.proc import until
 from tests.shard_processes import CHECK, FIRES, ShardProcesses, delivered_once, fired, told
 from tests.stores import audit_writes, disk_events
@@ -381,3 +382,39 @@ def test_ingest_killed_while_bundles_are_reported() -> None:
         writes = audit_writes(processes.data).values()
         decided = notified_once(processes, [entry for write in writes for entry in write])
         assert any(name.group is not None for name in decided)
+
+
+def test_a_bundle_whose_client_has_left_is_written_once() -> None:
+    """`ingest` is stopped for longer than the command waits. What was sent lies in the socket,
+    and is taken when nobody is there to hear the answer."""
+    with _whole_shard() as (directory, processes):
+        gateway = f"http://{processes.processes['gateway'].listening()}"
+        ingest = processes.processes["ingest"]
+        ingest.listening()
+        times = itertools.count(int(time.time() * 1000) - 60_000)
+
+        def sent() -> int:
+            """Under the threshold, so `deliver` has nothing to tell and writes nothing."""
+            return write(gateway, [series({"__name__": "temp", "host": "a"}, next(times), 0.1)])
+
+        assert sent() == 204  # the gateway has its stream from before
+        files = _files(directory, [CHECK])
+        ingest.proc.send_signal(signal.SIGSTOP)
+        until(lambda: state_of(ingest.proc.pid, "State") == "T", "ingest to stand still")
+        code, out, err = _ran(directory, "define", *files)
+        # It says so only of a bundle that it began to send.
+        assert (code, out) == (75, "")
+        assert "not known whether it was written" in err
+        assert records_of(processes.data) == []
+
+        ingest.proc.send_signal(signal.SIGCONT)
+        until(lambda: Read.of(processes.data).in_force, "the bundle to be taken")
+        assert sent() == 204
+        before = on_disk(processes.data)
+        lsn = Read.of(processes.data).in_force["hot"]
+        again = f"unchanged {_identity(CHECK)} at LSN {lsn}\n"
+        assert _ran(directory, "define", *files) == (0, again, "")
+        assert on_disk(processes.data) == before
+        assert sent() == 204
+        _settled(processes, gateway)
+        assert [len(facts) for _, _, facts in records_of(processes.data)] == [1]
