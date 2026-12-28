@@ -19,6 +19,7 @@ import pytest
 
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.facts.domain.bundle import Accepted
+from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.port import (
     Block,
     LabelledSamples,
@@ -397,11 +398,22 @@ OTHER_60, OTHER_65 = (
 )
 
 
-def test_a_sync_that_fails_under_a_bundle_exits_70_and_its_client_hears_nothing(
+def _definitions_of_other(data: Path) -> list[int]:
+    return [
+        one.lsn
+        for one in disk_events(data)
+        if isinstance(one.event, CheckDefined) and one.event.check == "other"
+    ]
+
+
+def test_a_sync_that_fails_under_a_bundle_exits_70_and_the_repeat_is_accepted(
     tmp_path: Path, config: Path, path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The client cannot tell whether it passed: the fact may be in the log. It has to read
-    the audit again, or to report the same again."""
+    """The client hears nothing, so it cannot tell whether its bundle passed. It reports the
+    very same again to the next `ingest`: the definition is there, and is not written twice.
+
+    The config has the check too by then. While checks come from a config as well, a start ends
+    what is not in it."""
     broken, data = tmp_path / "broken", _data(tmp_path)
     monkeypatch.setenv(BROKEN, str(broken))
     ingest = IngestProcess(config, data, path, command=BROKEN_INGEST)
@@ -416,5 +428,18 @@ def test_a_sync_that_fails_under_a_bundle_exits_70_and_its_client_hears_nothing(
             assert over.value.ended is None  # not a word
         assert ingest.proc.wait(DEADLINE) == 70
         assert "other" not in Read.of(data).in_force  # the audit is written after the sync
+        # The write had passed, and what it holds outlived the process. Not the start's own
+        # definition, which would hide that it was lost.
+        [lsn] = _definitions_of_other(data)
+        # The same check as a config's file says it: what is not there is left out.
+        in_config = {k: v for k, v in json.loads(OTHER_60).items() if v and k != "semantics"}
+        (config / "checks" / "other.json").write_text(json.dumps(in_config))
+        broken.unlink()
+        ingest = IngestProcess(config, data, path)
+        for _ in range(2):
+            with PortClient.connected(path) as client:
+                assert client.report_bundle(bundle) == Accepted(1, (lsn,))
+        assert ingest.terminate() == 0
+        assert _definitions_of_other(data) == [lsn]
     finally:
         killed(ingest)

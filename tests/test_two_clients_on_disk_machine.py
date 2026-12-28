@@ -544,6 +544,7 @@ class TwoClientsOnDisk(RuleBasedStateMachine):
         self.ops.fail_after(call, torn=torn)
         with suppress(OSError):
             act()
+            assert self.ops.failure_pending, "an answer, though the power was cut before it"
         cut = not self.ops.failure_pending
         with suppress(OSError, RuntimeError):
             self.shard.stop()
