@@ -139,15 +139,15 @@ alert cpu_high{}, opened at LSN 401, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
 audit       read to LSN 524
-opened      LSN 401, data time 2026-12-28T04:11:28.000Z, by sample cpu{host="a"} = 0.95
+opened      LSN 401, data time 2026-12-28T05:02:32.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
 definition
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 401  transition (cause)  data time 2026-12-28T04:11:28.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798431088000}] drop=null
+  LSN 401  transition (cause)  data time 2026-12-28T05:02:32.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798434152000}] drop=null
 deliveries
-  LSN 524  wall time 2026-12-28T04:11:32.415Z  journal via journal to journal.jsonl for the decision at LSN 401 (firing)
+  LSN 524  wall time 2026-12-28T05:02:38.683Z  journal via journal to journal.jsonl for the decision at LSN 401 (firing)
 pending     recorded from the next release
 ```
 
@@ -223,6 +223,8 @@ docker compose run --rm define remove cpu_high
 docker compose run --rm --no-deps query explain cpu_high --data /data
 docker compose exec deliver cat /journal/journal.jsonl
 ```
+
+`define` may print the build of the image first: compose looks each time whether the tree has changed.
 
 The log and the journal are in volumes, which outlive the containers. If `config` is missing, compose makes
 an empty directory, and `ingest` runs with its defaults.

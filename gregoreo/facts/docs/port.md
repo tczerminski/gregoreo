@@ -1016,8 +1016,8 @@ d0 07 00 00 00 00 00 00      time 2000
 
 ## Example of a bundle
 
-The stream of the example above goes on. `ingest` acknowledges the last frame, settled up to number 3. This time nothing changed in what is owed, so there is
-no OWED before it:
+The stream of the example above goes on. `ingest` acknowledges the last frame, settled up to number 3.
+This time nothing changed in what is owed, so there is no OWED before it:
 
 ```text
 10 00 00 00                  length 16
