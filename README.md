@@ -16,149 +16,31 @@
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](pyproject.toml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-**Alerting you can replay and explain, to people and to agents.**
+gregoreo stores metrics and evaluates alert rules on them. The rules, called checks, run inside the
+write path: a sample is judged when it is written, and no timer polls the database.
 
-A typical monitoring stack is assembled from independent parts: a database
-for metrics, a rule engine that queries it, and a chain that routes,
-groups, silences and pages, often split between a router and a paging
-service from another vendor, each with its own rules. Each part keeps its
-own state, its own log and its own retention. That costs money and moving
-parts, and the failures live at the seams: an alert lost between two parts
-is in neither part's log. Finding out why something did or didn't fire
-means reading several systems, often owned by different people and
-different companies, and waiting on their answers; a week later the data
-and the rules have changed, and no one can say.
+A usual monitoring stack has a database, a rule engine that queries it, and one or more services that
+route and send the pages. Each keeps its own state, its own log and its own retention. An alert that is
+lost between two of them is in neither log. To find out why something fired, or why nobody was paged,
+somebody reads several systems, and a week later the data and the rules have changed.
 
-gregoreo is a time-series database in Python that puts the whole chain in
-one system with one log: it runs the checks inside the write path. Every
-check is a materialized view over the stream of samples, updated the
-moment a sample arrives: no timer, no polling. Every decision is recorded
-with the sample that caused it, the version of the check and its position
-in the log; when and to whom it was delivered is a fact in the log.
-Replaying the log rebuilds every decision exactly, and an audit log
-derived from it keeps each one past retention. Each decision a sample
-causes is recorded in the log itself too, in that sample's record ([ADR
-0049](docs/adr/0049-decisions-are-facts-in-the-wal.md)).
+gregoreo keeps all of it in one log, the WAL (write-ahead log). A sample is a fact in it. So are the
+definition of each check, each decision with the sample that caused it, and each delivery. A fact has a
+position in the log, its LSN (log sequence number), and is cited by it. From that log gregoreo can
+tell why an alert fired, under which rule, and who was told, also after the rule was changed or removed.
+`gregoreo explain` prints it in a terminal and a web page shows it. An MCP server that gives the
+same answers to AI agents is planned.
 
-> An alert is a materialized view over metrics, so let the database compute it.
-
-That history is what makes an alert explainable, in one place. "Why did
-this fire?" or "why did nobody get paged?" is one command, `gregoreo
-explain`, or one page in the shard explorer, and the answer is facts to
-cite, not a guess. The `query` process answers it from its own
-read-optimized structures in memory, built from the log and checked
-against a fresh read of it: an answer is a lookup, not a scan of the
-history. Building them is the cost, paid once at start, and it grows with
-the history. The shard explorer shows the chain end to end on one page: the
-samples, the check's decision with its position in the log, the group and
-the delivery. Each tool in a typical
-stack shows only its own part, and none shows what never left it, such as
-a decision that was never delivered. The same history is built to be read
-by agents: an agent with no evidence makes one up, so a support bot or an
-on-call agent gets the same facts, through a planned MCP server, and
-operates the system later.
-
-**One log, open to extension.** Everything gregoreo knows is a fact in
-that log, so a new part of the monitoring chain is a plugin that reads it,
-not another system to integrate. This is mostly planned: output adapters
-(notification adapters, cold storage) as optional parts named in config
-([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)),
-process plugins over the log and the audit
-([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)),
-and sandboxed plugins at a check's decision points. Each one reads the same
-versioned facts, and its work is explained by the same history.
-
-The name comes from the Greek γρηγορέω, "to keep watch". This is an
-experiment and a showcase, not a product: the goal is to measure the idea
-honestly and to name the places where it breaks.
-
-## Two versions: Python for people, Rust for production
-
-This repository is the Python version: the reference model and the
-oracle. It is the best-tested and best-commented version, deliberately not
-optimized, and not meant for production use
-([ADR 0022](docs/adr/0022-python-prototype-correctness-first-rust-later.md)).
-The production version is planned in Rust: data-oriented, fast, and tested
-against the Python version as its oracle
-([ADR 0036](docs/adr/0036-target-language-rust.md)). So the numbers below
-are only the ones that carry over to Rust: bytes, I/O, counts of outcomes,
-scaling. Latency, CPU and memory against other engines come back with the
-Rust version; in this one they would measure the interpreter, not the
-design ([ADR 0046](docs/adr/0046-measure-what-transfers.md)).
-
-## Proof in numbers
-
-Measured, not estimated. Each row links its report; the reports carry the
-machine, the caveats and every configuration.
-
-| What | gregoreo | Compared with | Source |
-|---|---|---|---|
-| Anomalies alerted, 10,000 series, 100 checks | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
-| Anomalies shorter than 60 s that never fire | 0 of 120 (all anomalies) | a poller every 60 s: 91% | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
-| WAL syncs per scrape of N samples (up to 64 KiB) | 1: one record per batch | one per sample: N | [ADR 0013](docs/adr/0013-group-commit-one-record-per-batch.md) |
-| Bytes read at a start with 40 closed segments | 2.2 MB, flat from 4 to 40 closed segments | the full read before: 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
-| Bytes per sample, real node_exporter data, 8 MiB segments | 1.135 in a `.col` | 25.11 in the WAL | [ADR 0040](docs/adr/0040-compacted-segments.md#measurements), 2026-12-12 |
-| Bytes per sample on the same samples as VictoriaMetrics, real node_exporter data, segments sized for one full block per series | 1.050 (15 s scrape), 0.947 (1 s) in a `.col`, every bit given back | VictoriaMetrics: 0.459, 0.407, with 1.62% and 1.50% of all values given back changed outside the shifted series | [ADR 0041](docs/adr/0041-codec-corpus.md#measurements), [raw reports](docs/bench/codec-corpus/2026-12-13/), 2026-12-13 |
-
-What the numbers say, plainly:
-
-- **One sync per scrape, not per sample.** A scrape is one WAL record and
-  one sync (group commit), up to 64 KiB a record, so syncs follow scrapes,
-  not samples.
-- **A start reads the hot tail only.** Bytes read stay flat as closed
-  history grows, so start time and memory don't grow with the TTL.
-- **It stores more bytes, losslessly.** On the same samples, a `.col`
-  takes about 2.3 times VictoriaMetrics' storage. VictoriaMetrics gave
-  1.5 to 1.6% of all the values back changed (at most one part in 10^12), so
-  this compares lossless with lossy storage. Why its codec is smaller is
-  not measured yet: splitting timestamp bytes from value bytes on each
-  side would tell
-  ([ADR 0041](docs/adr/0041-codec-corpus.md#measurements)).
-- **The anomaly counts are from `b8cd80e`.** CI on master regenerates the
-  reports, so the rows above link the run they quote; the
-  [latest report](docs/bench/stack/STACK.md) may differ.
-
-## Why write-path alerting
-
-A poller looks at the data every T seconds. Two things follow from that,
-and neither is fixed by tuning:
-
-- **It misses what happens between looks.** An anomaly shorter than the
-  interval fires only if a tick lands inside it. In the push vs poll run, a
-  poller every 60 s never fired for 91% of anomalies shorter than 60 s;
-  checks in the write path see every sample, and missed none
-  ([report](docs/bench/push-poll/SUMMARY.md)).
-- **It can't say why.** A poller's decision is a query over data that has
-  since changed. gregoreo records each decision with the sample that
-  caused it, in an audit log derived from the log, so "why did it fire, or
-  not fire?" is answered by reading a record, not by re-running a query
-  ([ADR 0001](docs/adr/0001-wal-is-the-source-of-truth.md),
-  [ADR 0031](docs/adr/0031-audit-log.md)).
+The name comes from the Greek γρηγορέω, "to keep watch". This is an experiment, and no product: it is to
+measure the idea honestly and to name the places where it breaks.
 
 ## Quick start
 
-Requires Linux, Python 3.14 and [uv](https://docs.astral.sh/uv/): gregoreo
-supports Linux only ([ADR 0052](docs/adr/0052-linux-only.md)). Keep the data directory on
-ext4 ([ADR 0058](docs/adr/0058-ext4-is-the-recommended-filesystem.md)),
-recommended for gregoreo's write pattern: many small synced appends and no
-parallel writes. Nothing checks it. On macOS or
-any other system, `python -m gregoreo` refuses to start, with one line naming
-the command that runs it in containers; with [Docker](https://docs.docker.com/get-docker/),
-make the two files as below, and in place of the last two lines run
+gregoreo runs on Linux only ([ADR 0052](docs/adr/0052-linux-only.md)). It needs Python 3.14 and
+[uv](https://docs.astral.sh/uv/). On macOS or any other system, use Docker: the steps are the same, and
+the commands are in [With Docker](#with-docker).
 
-```sh
-docker compose up
-```
-
-It runs `ingest`, `gateway`, `query` and `deliver`, a container each
-([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). `ingest` reads `config`,
-so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
-runs with the defaults and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
-`docker compose exec deliver cat /journal/journal.jsonl`. A command that the sections
-below run on `--data data` runs there as
-`docker compose run --rm --no-deps query explain cpu_high --data /data`.
-How to run the tests in a container, and which suites need CI:
-[docs/development.md](docs/development.md).
+### Start it and define a check
 
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
@@ -179,14 +61,18 @@ cat > checks/cpu_high.json <<'JSON'
 }
 JSON
 uv run python -m gregoreo ingest --config config --data data --socket run/port
-uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-`ingest` writes the log and runs the checks that the log defines. It does not read
-the file in `checks`
-([ADR 0089](docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
-a command reports it to the running `ingest`, through its port
-([its README](gregoreo/define/README.md)). In a third terminal:
+`ingest` writes the log in `data` and runs the checks. It listens on a Unix socket, `run/port`, and on
+nothing else. In a second terminal, start the `gateway`, which takes samples over HTTP and passes them
+on through that socket:
+
+```sh
+uv run python -m gregoreo gateway --socket run/port
+```
+
+No check runs yet. `ingest` does not read the file in `checks`: a check is defined with a command, while
+`ingest` runs. In a third terminal:
 
 ```sh
 uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
@@ -196,25 +82,17 @@ uv run python -m gregoreo checks define checks/cpu_high.json --data data --socke
 defined cpu_high@8b615c7d2c33f3ed at LSN 198
 ```
 
-With Docker it is `docker compose run --rm define define /checks/cpu_high.json`. A check judges from its
-definition on: an alert opens at the next sample of a series over the threshold, and a debounce
-counts from there.
+The definition is a fact in the log at LSN 198. The hex digits are the check's version, a hash of its
+definition. Restarted, `ingest` runs the check from the log.
 
-`ingest` listens on the Unix socket `run/port` only.
-`gateway` takes the HTTP of the senders and prints
-`gregoreo listening on 127.0.0.1:8428`. Send one sample above the
-threshold and ask for the status:
+### Open an alert
+
+Send one sample above the threshold, then ask for the status:
 
 ```sh
 curl --data-binary "cpu{host=\"a\"} 0.95 $(date +%s)000" http://127.0.0.1:8428/api/v1/import/prometheus
 curl http://127.0.0.1:8428/status
 ```
-
-The check fired. The sample is in the log, and the decision in `data/audit.log` with that
-sample. `ingest` sends nothing itself: the notification is *owed* until `deliver` reports
-through the port that it went out. Under `docker compose up` it runs already, so `count` is 0
-and there is nothing more to start. Here it does not run yet. `/status` says so, with 200 at
-first, and with 503 and `"degraded"` once the oldest one has waited for 60 seconds:
 
 ```json
 {
@@ -223,37 +101,23 @@ first, and with 503 and `"degraded"` once the oldest one has waited for 60 secon
   "owed": {
     "count": 1,
     "oldest_lsn": 401,
-    "waited_seconds": 4
+    "waited_seconds": 3
   }
 }
 ```
 
-In a fourth terminal, start `deliver`. It writes the notification to a journal on the host
-([its README](gregoreo/deliver/README.md)) and reports it, and `/status` is 200 with a `count` of
-0:
+(The answer comes in one line.) The alert opened at LSN 401, and one notification is owed: nobody was
+told of it yet. If that lasts for 60 seconds, `/status` answers 503 and `"degraded"`. `ingest` sends
+nothing itself. That is the job of `deliver`, which you start in a fourth terminal:
 
 ```sh
 uv run python -m gregoreo deliver --data data --journal journal.jsonl --socket run/port
 ```
 
-To feed it real metrics, point Prometheus at it with remote write:
+It writes the notification to the file `journal.jsonl`, one JSON line each, and reports it to `ingest`.
+`/status` then has a `count` of 0. Senders to chat or pager services are planned.
 
-```yaml
-remote_write:
-  - url: http://127.0.0.1:8428/api/v1/write
-```
-
-or vmagent with
-`-remoteWrite.url=http://127.0.0.1:8428/api/v1/write -remoteWrite.queues=1`
-(one queue keeps each series in time order;
-[why](docs/features.md#pointing-prometheus-and-vmagent-at-gregoreo)).
-Configuration, exit codes, `verify` and the library API:
-[docs/features.md](docs/features.md#operating-it).
-
-## Explain an alert
-
-The quick start's check fired. Ask why, from
-the audit, read-only, with `ingest` still running or not:
+### Ask why it fired
 
 ```sh
 uv run python -m gregoreo explain cpu_high --data data
@@ -264,10 +128,7 @@ check cpu_high (live), audit read to LSN 524
 e3b0c44298fc1c14  {}  opened at LSN 401 by sample, open
 ```
 
-Each line is an alert (an *episode*): its group's key, its group, what
-opened it. Explain one. The rule that decided it comes from the log too, so no
-config is given, and it is still told after the check was changed or removed
-([ADR 0085](docs/adr/0085-a-checks-definition-is-a-fact.md)):
+Each line is one alert, and begins with the key of its group. Ask for that one:
 
 ```sh
 uv run python -m gregoreo explain cpu_high --data data --group e3b0c44298fc1c14
@@ -278,26 +139,22 @@ alert cpu_high{}, opened at LSN 401, open
 identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
 audit       read to LSN 524
-opened      LSN 401, data time 2026-12-27T20:16:13.000Z, by sample cpu{host="a"} = 0.95
+opened      LSN 401, data time 2026-12-28T04:11:28.000Z, by sample cpu{host="a"} = 0.95
             under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
 definition
   cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 401  transition (cause)  data time 2026-12-27T20:16:13.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798402573000}] drop=null
+  LSN 401  transition (cause)  data time 2026-12-28T04:11:28.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1798431088000}] drop=null
 deliveries
-  LSN 524  wall time 2026-12-27T20:16:17.804Z  journal via journal to journal.jsonl for the decision at LSN 401 (firing)
+  LSN 524  wall time 2026-12-28T04:11:32.415Z  journal via journal to journal.jsonl for the decision at LSN 401 (firing)
 pending     recorded from the next release
 ```
 
-Every line is a fact from the audit, with its LSN, or a claim derived
-from one that names it: while a delivery problem is open, a `blocked` line says
-which decisions wait and names the fact that opened the problem.
-`--json` prints the same answer as JSON. The same answers, live in a
-browser, as a status board: the shard's open problems first, with how
-many notifications are owed, each check's state and history, and per alert
-whether it was sent or not sent, why it fired, who knows, a chart of the
-series that decided, and the series phase machine sample by sample:
+The answer names the sample, the rule that judged it and the delivery, each with its LSN. `explain` only
+reads files, so it works with `ingest` stopped too. `--json` prints the answer as JSON.
+
+The same in a browser, live, with a chart of the series that decided:
 
 ```sh
 uv run python -m gregoreo query --data data   # http://127.0.0.1:9091
@@ -305,97 +162,202 @@ uv run python -m gregoreo query --data data   # http://127.0.0.1:9091
 
 <!-- SCREENSHOT: the shard explorer's alert page for cpu_high, to be added -->
 
-The page, the API (`/api/shard`, `/api/alerts/…`) and `explain` show one
-answer, built once from the facts, which is the shape a planned MCP server
-will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
-[docs/features.md](docs/features.md#the-shard-explorer-query-and-explain)).
+### Change the check while it runs
 
-### Four processes on one host
+Nothing is restarted for this. Set `"threshold"` to 0.8 in `checks/cpu_high.json` and define the check
+again:
 
-`gateway` takes samples and reports them to `ingest`, which writes; `query`
-answers and `deliver` hands notifications on, over the same data directory. The
-two readers open it read-only, without a lock, beside `ingest`.
+```sh
+uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
+```
 
-`deliver` appends one JSON line per notification owed (an alert's transition or a check's
-removal) to `journal.jsonl` and reports it to `ingest` through the port. Started again, it goes on
-from the oldest that nobody was told of
-([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
-path, held by the `-m process` tests: a sample enters the `gateway` by remote
-write, its check decides in the write path, `query` shows the alert with
-the LSN it opened at, `deliver`'s journal holds the notification with
-that same LSN, and `ingest` owes it no more.
+```
+redefined cpu_high@f315d0163eb974bd at LSN 662, in place of cpu_high@8b615c7d2c33f3ed
+```
+
+The new definition closed the alert that the old one had opened. Ask again with
+`explain cpu_high --data data`:
+
+```
+check cpu_high (live), audit read to LSN 826
+e3b0c44298fc1c14  {}  opened at LSN 401 by sample, closed at LSN 662 by defined check
+```
+
+Now send the sample once more, with the first `curl` above. The new definition judges it and opens an
+alert of its own:
+
+```
+check cpu_high (live), audit read to LSN 1071
+e3b0c44298fc1c14  {}  opened at LSN 948 by sample, open
+e3b0c44298fc1c14  {}  opened at LSN 401 by sample, closed at LSN 662 by defined check
+```
+
+`checks list` shows what is in force, and `checks remove` ends a check and closes its alerts:
+
+```sh
+uv run python -m gregoreo checks list --data data
+uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
+```
+
+```
+cpu_high@f315d0163eb974bd at LSN 662
+removed cpu_high@f315d0163eb974bd at LSN 1209
+```
+
+### With Docker
+
+Make the directories and the two files as above, then:
+
+```sh
+docker compose up
+```
+
+This starts `ingest`, `gateway`, `query` and `deliver`, a container each. The `gateway` answers on port 8428
+and the web page is on 9091, so both `curl` commands work as they are. `deliver` runs from the
+start, so `/status` soon says that nothing is owed. The other commands are, in a second terminal:
+
+```sh
+docker compose run --rm define define /checks/cpu_high.json
+docker compose run --rm define list
+docker compose run --rm define remove cpu_high
+docker compose run --rm --no-deps query explain cpu_high --data /data
+docker compose exec deliver cat /journal/journal.jsonl
+```
+
+The log and the journal are in volumes, which outlive the containers. If `config` is missing, compose makes
+an empty directory, and `ingest` runs with its defaults.
+
+### Feed it real metrics
+
+Point Prometheus at the `gateway` with remote write:
+
+```yaml
+remote_write:
+  - url: http://127.0.0.1:8428/api/v1/write
+```
+
+or vmagent, with one queue, which keeps each series in time order
+([why](docs/features.md#pointing-prometheus-and-vmagent-at-gregoreo)):
+
+```
+-remoteWrite.url=http://127.0.0.1:8428/api/v1/write -remoteWrite.queues=1
+```
+
+Put the data directory on ext4
+([ADR 0058](docs/adr/0058-ext4-is-the-recommended-filesystem.md)); nothing checks it. All options, exit
+codes and the library API are in [docs/features.md](docs/features.md#operating-it).
+
+## What a check judges
+
+A check compares each sample of the series it selects with a threshold. It can wait before it opens an
+alert, and before it closes one: for a number of samples, or for a time (a debounce). That time is
+read from the samples and never from the clock of the machine, so a replay of the log decides the same
+([ADR 0005](docs/adr/0005-data-time-in-checks.md)).
+
+A check judges only samples written after its definition
+([ADR 0089](docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). This
+has consequences that you will meet:
+
+- If a series is over the threshold already, the alert opens at its next sample, or after the whole
+  debounce. A series that has stopped opens nothing.
+- A changed check is a new check. The definition closes the open alert, and a new one opens at the next
+  sample over the new threshold. With a debounce of ten minutes there are ten minutes without an
+  alert, and then a second page.
+- A definition is refused if somebody else changed the same check meanwhile. The command says so and
+  changes nothing.
+
+There are limits to know:
+
+- One sample can open the alerts of about 640 checks, with names of 10 bytes. At more, the sample is
+  refused, and so is each later one of its series until fewer checks open
+  ([why](gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
+- `ingest` has one thread, and a new check is told of every series it takes before the next sample goes in.
+  Defining hundreds of checks that each take thousands of series can last longer than the 10 seconds
+  that the command waits. It then says that it does not know the outcome, and `checks list` tells it
+  ([more](gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
+- A release that changes how checks are evaluated does not run the checks of the release before. Let
+  `deliver` empty what is owed before you upgrade, and define the checks again after it
+  ([more](gregoreo/facts/docs/gotchas.md#a-release-that-bumps-evaluation_semantics-quarantines-every-check-until-a-client-defines-it-anew)).
+
+There is one type of check, the threshold. Rates, aggregation across series and alerts on missing data are
+planned as a check language
+([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)). The form of a definition:
+[docs/features.md](docs/features.md#checks-1).
+
+## Why in the write path
+
+A rule engine that polls looks at the data every T seconds. An anomaly shorter than T fires only if a
+look falls inside it. In the benchmark, a poller every 60 seconds never fired for 91% of the anomalies
+shorter than that. Checks in the write path see every sample, and missed none
+([report](docs/bench/push-poll/SUMMARY.md)).
+
+![Anomalies a poller never fires for](docs/bench/push-poll/charts/missed.svg)
+
+A poller also cannot say later why it decided. Its decision was a query over data that has changed
+since. gregoreo writes each decision into the record of the sample that caused it
+([ADR 0049](docs/adr/0049-decisions-are-facts-in-the-wal.md)), and copies it to an audit log that is kept
+after the samples are deleted ([ADR 0031](docs/adr/0031-audit-log.md)).
 
 ## Architecture
 
-One repository, several processes, each with its own job and its own SLA
-([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)). One
-WAL is the source of truth; everything else is derived from it and can be
-rebuilt.
+Each process has one job. `ingest` alone writes the log, and everything else is derived from it
+and can be rebuilt ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)). The others read
+its files without a lock, so a slow query or a hung receiver does not hold up an alert. What they
+have to tell `ingest` goes through its port.
 
-| Role | Does | Today |
+| Process | What it does | State |
 |---|---|---|
-| `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it sends no notification) |
-| `gateway` | takes HTTP from the senders and reports their samples to `ingest` through its port | a command, the only HTTP way in ([ADR 0080](docs/adr/0080-the-gateway.md)) |
-| `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
-| `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
-| `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
-| `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
-| `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
-| `deliver` | sends notifications, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)), and reports it to `ingest` ([ADR 0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)); notification adapters to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
+| [`ingest`](gregoreo/ingest/README.md) | takes reports through its port, writes the log, runs the checks | runs |
+| [`gateway`](gregoreo/gateway/README.md) | takes samples over HTTP and reports them to `ingest`; answers `/status` | runs |
+| [`query`](gregoreo/query/README.md) | explains alerts: a page, an API, a live stream | runs; PromQL, dashboards and an MCP server are planned |
+| [`deliver`](gregoreo/deliver/README.md) | hands notifications on and reports what went out | runs, and writes to a journal on its host; senders to other services, routing and escalation are planned |
+| [`compact`](gregoreo/compact/README.md) | rewrites closed segments of the log as compressed columns, `.col` | runs in a child of `ingest`; a process of its own is planned |
+| `audit` | copies the facts of the log, without samples, to a log that is never deleted | done by `ingest`; a process of its own is planned |
+| `downsample` | makes coarser series for long ranges | planned |
 
-The split goes down to the data structures: the planned writer holds only
-what deciding a sample needs (series and check state; the hot tail of the
-WAL stays on disk), and the read side builds its own indexes from the WAL, the `.col`
-files and cold storage
-([ADR 0032, amendment of 2026-12-13](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-serve-is-now-ingest-and-the-split-goes-down-to-the-data-structures)).
-A heavy dashboard query can never delay an alert. A dashed border is
-planned; each process in detail, as an event storm:
-[docs/event-storming.md](docs/event-storming.md). In the code, one package
-per process, each with its own README
-([ADR 0065](docs/adr/0065-one-directory-per-process.md)):
-[facts](gregoreo/facts/README.md) (the language they share),
-[ingest](gregoreo/ingest/README.md), [query](gregoreo/query/README.md),
-[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md),
-[gateway](gregoreo/gateway/README.md), and two tools, the read-only
-[verify](gregoreo/verify/README.md) and [define](gregoreo/define/README.md), the command for checks.
+Two tools belong to them. [`gregoreo checks`](gregoreo/define/README.md) defines, lists and removes checks: it
+reads what is in force from the audit log and reports the change to `ingest`
+([ADR 0090](docs/adr/0090-checks-are-defined-with-a-command.md)). [`verify`](gregoreo/verify/README.md) reads the
+whole log and checks it, also while `ingest` runs.
+
+In the diagram, a dashed border is planned.
 
 ```mermaid
 flowchart LR
   scrapers([Prometheus / vmagent]):::actor -->|remote write| gateway[gateway]:::command
-  gateway -->|frames, on a Unix socket| append[append_batch]:::command
-  subgraph ingest [ingest: writes + alerting, strict SLA]
-    append --> wal[WAL: segments + catalog]:::aggregate
-    wal --> checks{{"checks judge every sample in the write path"}}:::policy
+  person([a person]):::actor -->|define, remove| tool[gregoreo checks]:::command
+  gateway -->|samples| port
+  tool -->|a bundle of definitions and removals| port
+  subgraph ingest [ingest: writes and alerting, one thread]
+    port[ingest port, a Unix socket]:::command --> wal[WAL: segments + catalog]:::aggregate
+    wal --> checks{{"checks judge every sample"}}:::policy
     checks --> decisions[AlertTransition]:::event
     decisions --> owed[Owed: decided, not reported delivered]:::aggregate
-    decisions --> auditlog["audit.log: written by ingest today, its own audit process planned"]:::aggregate
+    decisions --> auditlog[audit.log]:::aggregate
     wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
-    wal --> compaction{{"compact closed segments to .col: a child process today, its own compact process planned"}}:::policy
+    wal --> compaction{{"compaction of closed segments to .col"}}:::policy
   end
-  auditlog -->|read-only, no lock| deliver[deliver: hands on what is owed]:::command
+  auditlog -->|what is in force| tool
+  auditlog --> deliver[deliver: hands on what is owed]:::command
   deliver --> journal[journal on the host]:::aggregate
-  deliver -.->|Delivered, through the port| append
-  deliver -.-> receiver([pager, chat, webhook]):::actor
-  verify[verify: reads every segment, read-only]:::command -.-> wal
-  subgraph downsample [downsample: planned process]
-    ds{{"aggregate closed .col into tiers"}}:::planned --> tiers[derived tiers]:::planned
-  end
-  wal -.->|closed .col| ds
-  subgraph query [query: the shard explorer, later dashboards + API, looser SLA]
+  deliver -->|deliveries| port
+  deliver -.-> receiver([pager, chat, webhook]):::planned
+  wal --> verify[verify: reads every segment]:::command
+  subgraph query [query: read-only]
     view[ShardView: the audit folded]:::read --> evidence[evidence: why each alert]:::read
-    series[SeriesCache: the WAL's series, for charts]:::read --> evidence
-    reader[segment reader]:::planned --> promql[PromQL engine]:::planned
+    series[SeriesCache: series for the charts]:::read --> evidence
+    promql[PromQL engine]:::planned
     mcp[MCP: explain an alert]:::planned
   end
-  auditlog -->|read-only, no lock| view
-  wal -->|read-only, no lock| series
-  wal -.->|read-only| reader
-  tiers -.-> promql
-  cold[(cold storage)]:::planned -.-> reader
+  auditlog --> view
+  wal --> series
+  wal -.-> downsample[downsample: coarser series]:::planned
+  downsample -.-> promql
+  wal -.-> promql
   evidence --> page([operator: page, API, gregoreo explain]):::actor
   evidence -.-> mcp
-  promql --> grafana([Grafana]):::actor
-  mcp --> agent([AI agent]):::actor
+  promql -.-> grafana([Grafana]):::planned
+  mcp -.-> agent([AI agent]):::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -405,53 +367,83 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
+Each process in detail, as an event storm: [docs/event-storming.md](docs/event-storming.md). In the code each
+has a package of its own, and they share only [facts](gregoreo/facts/README.md), the language and the
+formats of the log ([ADR 0065](docs/adr/0065-one-directory-per-process.md)).
+
+### The ingest port
+
+There is one way into `ingest`: a Unix socket that takes a stream of reports. A client reports samples,
+deliveries, or a bundle of checks to define and remove. `ingest` accepts a report and writes it as a fact,
+or refuses it with a reason, and acknowledges only what is synced to disk. Samples are judged one by one.
+A bundle passes as a whole or not at all, in one record. Reported again after a lost answer, nothing is
+written twice.
+
+The `gateway`, `deliver` and `gregoreo checks` are its clients. The
+[page of the protocol](gregoreo/facts/docs/port.md) is enough to write another one in any language
+([ADR 0079](docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md),
+[0088](docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).
+
 ## What it does today
 
-Each line in detail in [docs/features.md](docs/features.md).
+[docs/features.md](docs/features.md) has each of these in detail.
 
-- **WAL with group commit**: CRC-checked records, synced before an
-  acknowledgement; one record and one sync per batch
+- It takes Prometheus remote write and the Prometheus text format, from Prometheus and vmagent
+  ([ADR 0033](docs/adr/0033-remote-write-ingestion.md), [0080](docs/adr/0080-the-gateway.md)).
+- A request is acknowledged after it is synced, in one record and one sync up to 64 KiB
   ([ADR 0003](docs/adr/0003-sync-every-record-and-torn-tail-recovery.md),
   [0013](docs/adr/0013-group-commit-one-record-per-batch.md)).
-- **Remote write ingestion** from Prometheus and vmagent, decoded by hand
-  with the standard library, plus the Prometheus text format, in a process of
-  its own, the `gateway` ([ADR 0033](docs/adr/0033-remote-write-ingestion.md),
-  [0080](docs/adr/0080-the-gateway.md)).
-- **The ingest port**, the only way into `ingest`: a stream of samples over a Unix domain
-  socket, by series id after the first time, acknowledged once durable
-  ([protocol](gregoreo/facts/docs/port.md),
-  [ADR 0079](docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)).
-- **One check type, threshold with debounce** (`"type": "threshold"`):
-  `debounce` and `resolve_debounce`, each a count of samples per series or
-  a duration in data time, never the wall clock
-  ([ADR 0043](docs/adr/0043-one-check-type.md),
-  [0005](docs/adr/0005-data-time-in-checks.md),
-  [gregoreo/facts/docs/checks.md](gregoreo/facts/docs/checks.md)). Rates, aggregation across series and
-  absence are planned as a check language
-  ([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)).
-- **Scraping clusters**: two or more scrapers of the same targets, one leader
-  per cluster, failover in data time
+- Checks are defined, changed and removed while it runs, and stay in force over a restart
+  ([ADR 0085](docs/adr/0085-a-checks-definition-is-a-fact.md)).
+- Of two or more scrapers of the same targets it takes one, and fails over to another
   ([ADR 0034](docs/adr/0034-ha-pairs-a-leader-per-cluster.md),
   [0073](docs/adr/0073-scraping-clusters-not-ha-pairs.md)).
-- **Audit log**: every decision with the sample that caused it, never
-  deleted ([ADR 0031](docs/adr/0031-audit-log.md)).
-- **Retention**: a TTL per shard, a disk limit, series drops, each
-  deletion a fact first ([ADR 0029](docs/adr/0029-retention-ttl-per-tenant.md),
-  [0030](docs/adr/0030-dropping-series.md)).
-- **Segment compaction** to a lossless columnar `.col`
-  ([ADR 0040](docs/adr/0040-compacted-segments.md)).
-- **Local recovery**: a start reads only the hot tail, so start time and
-  memory don't grow with the TTL ([ADR 0042](docs/adr/0042-local-recovery.md)).
-- **`verify`**: the full read a start skips, read-only, beside `ingest`
+- A notification is owed until its delivery is reported. It can arrive twice, but it is not lost
+  ([ADR 0006](docs/adr/0006-at-least-once-delivery.md), [0083](docs/adr/0083-deliver-goes-on-from-what-is-owed.md)).
+- A check that raises an error is taken out, and the others go on. That, a failing delivery and a
+  notification that nobody delivers are seen at `/status`
+  ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
+- Data is deleted by age or by a disk limit, each time with a fact in the log first
+  ([ADR 0029](docs/adr/0029-retention-ttl-per-tenant.md),
+  [0030](docs/adr/0030-dropping-series.md)). The audit log is never deleted.
+- Closed segments are compacted without loss ([ADR 0040](docs/adr/0040-compacted-segments.md)).
+- A start reads the newest part of the log only, so it does not get slower with the retention time
   ([ADR 0042](docs/adr/0042-local-recovery.md)).
-- **Problems as facts**: a quarantined check or a failing delivery shows
-  in `GET /status`, and so does an alert that nobody delivers
-  ([ADR 0038](docs/adr/0038-problems-are-facts.md)); `query`'s status page says both
-  ([ADR 0084](docs/adr/0084-query-judges-what-is-owed-by-its-own-watch.md)).
-- **Explain an alert**: `gregoreo explain` in a terminal, and `gregoreo
-  query`'s page, API and live stream, read-only beside `ingest`: every
-  alert with the facts that decided it and a chart of its series
-  ([ADR 0045](docs/adr/0045-query-process-and-explain.md)).
+
+## Numbers
+
+Each row links its report, which has the machine, the configuration and the caveats.
+
+| What | gregoreo | Compared with | Source |
+|---|---|---|---|
+| Anomalies alerted, 10,000 series, 100 checks | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Anomalies shorter than 60 s that never fire | 0 of 120 (all anomalies) | a poller every 60 s: 91% | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
+| WAL syncs per scrape of N samples (up to 64 KiB) | 1: one record per batch | one per sample: N | [ADR 0013](docs/adr/0013-group-commit-one-record-per-batch.md) |
+| Bytes read at a start with 40 closed segments | 2.2 MB, flat from 4 to 40 closed segments | the full read before: 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
+| Bytes per sample, real node_exporter data, 8 MiB segments | 1.135 in a `.col` | 25.11 in the WAL | [ADR 0040](docs/adr/0040-compacted-segments.md#measurements), 2026-12-12 |
+| Bytes per sample on the same samples as VictoriaMetrics, real node_exporter data, segments sized for one full block per series | 1.050 (15 s scrape), 0.947 (1 s) in a `.col`, every bit given back | VictoriaMetrics: 0.459, 0.407, with 1.62% and 1.50% of all values given back changed outside the shifted series | [ADR 0041](docs/adr/0041-codec-corpus.md#measurements), [raw reports](docs/bench/codec-corpus/2026-12-13/), 2026-12-13 |
+
+The anomaly counts are of the commit `b8cd80e`, and the rows link that run. CI makes the
+[latest report](docs/bench/stack/STACK.md) on master, which may differ.
+
+gregoreo takes about 2.3 times the storage of VictoriaMetrics on the same samples. It gives back every
+bit, and VictoriaMetrics gave back 1.5 to 1.6% of the values changed, by at most one part in 10^12. So
+this compares lossless storage with lossy. Why the other codec is smaller is not measured yet
+([ADR 0041](docs/adr/0041-codec-corpus.md#measurements)).
+
+There are no times here, and no CPU or memory against other engines. This version is in Python, and they
+would measure the interpreter ([ADR 0046](docs/adr/0046-measure-what-transfers.md)). The
+benchmarks run in CI and keep their full reports: [push vs poll](docs/bench/push-poll/SUMMARY.md),
+[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md).
+[How to run them](docs/development.md#running-the-benchmarks).
+
+## Python first, Rust later
+
+This repository is the reference: written to be read, tested and commented first, not optimized, and not
+meant for production ([ADR 0022](docs/adr/0022-python-prototype-correctness-first-rust-later.md)). A
+version for production is planned in Rust, and will be tested against this one
+([ADR 0036](docs/adr/0036-target-language-rust.md)). The numbers above are those that should
+carry over.
 
 ## How it is tested
 
@@ -479,23 +471,6 @@ or alert history for good. gregoreo is tested the way
   ([ADR 0068](docs/adr/0068-types-are-checked-at-the-strictest-level.md)).
 
 Details and how to run each suite: [docs/development.md](docs/development.md#how-it-is-tested).
-
-## Benchmarks
-
-The benchmarks run in CI on every change to master
-([`bench.yml`](.github/workflows/bench.yml),
-[ADR 0016](docs/adr/0016-benchmarks-in-ci-charts-in-the-readme.md)) and
-keep their full reports for tracking:
-[push vs poll](docs/bench/push-poll/SUMMARY.md),
-[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md). Their
-timings are Python's and stay internal; the README shows only what
-transfers ([ADR 0046](docs/adr/0046-measure-what-transfers.md)). How to
-run them: [docs/development.md](docs/development.md#running-the-benchmarks).
-Compacted storage against VictoriaMetrics on the same real samples (bytes
-per sample, from committed node_exporter corpora):
-[ADR 0041](docs/adr/0041-codec-corpus.md#measurements).
-
-![Anomalies a poller never fires for](docs/bench/push-poll/charts/missed.svg)
 
 ## Further reading
 
