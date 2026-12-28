@@ -127,6 +127,11 @@ counts 0 owed and no receiver hears:
 The closing of either comes when a client defines the check anew, and not before. So before such an
 upgrade, stop what sends samples and let `deliver` go on until `/status` counts 0 owed.
 
+How many open alerts `/status` counts for such a check depends on where the start reads from: from a
+snapshot, an alert that nobody was told of counts, and in a replay of the whole log it does not, as the
+check that decided it cannot be run. The page lists it as open either way, from the audit. Known and left:
+it is the count of a check that is out, once for such a release.
+
 **That start syncs the log once for each check,** as each quarantine is a record of its own: with 2,000
 checks 2,007 `fdatasync`, before anyone is served. Accepted: it happens once for a release that changes
 the semantics, and never at another start.
