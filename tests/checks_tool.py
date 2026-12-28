@@ -164,6 +164,8 @@ class Tool:
             code = main(["checks", *map(str, arguments)], clock=clock, sleep=sleep)
         except SystemExit as stopped:  # argparse's own refusals
             code = stopped.code
+        except KeyboardInterrupt:  # left alone, it would end the run of the tests
+            code = "a traceback"
         out, err = self._capsys.readouterr()
         assert all(not text or text.endswith("\n") for text in (out, err))
         return Ran(code, out.splitlines(), err.splitlines())

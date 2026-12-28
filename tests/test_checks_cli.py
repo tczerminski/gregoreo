@@ -8,6 +8,7 @@ a test wrote. Whole lines are compared: each says what happened, to which check,
 do next, and a change of the words is seen here.
 """
 
+import io
 import itertools
 import json
 import os
@@ -27,7 +28,7 @@ from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import Frame, ProblemClosed, ProblemOpen, StreamEnded
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.port_codec import encode
-from tests.answering_port import Said, ack
+from tests.answering_port import AnsweringPort, Said, ack
 from tests.bundling import change, in_force, on_disk, records_of
 from tests.check_facts import (
     CPU_80_IDENTITY,
@@ -37,6 +38,7 @@ from tests.check_facts import (
     HOT_60_IDENTITY,
     HOT_65,
     HOT_65_IDENTITY,
+    HOT_70,
     HOT_70_IDENTITY,
     NEW,
     NEW_IDENTITY,
@@ -342,18 +344,122 @@ def test_two_people_define_the_same_at_once(ingest: Port, tool: Tool, data: Path
     assert len(records_of(data)) == 1
 
 
-def test_the_same_check_defined_anew_meanwhile_is_unchanged(ingest: Port, tool: Tool) -> None:
-    # Removed and defined again by somebody, as the file has it: the LSN is of theirs.
-    change(ingest.store, {"hot": HOT_60})
+@pytest.mark.parametrize(
+    ("before", "meanwhile", "line"),
+    [
+        pytest.param(
+            HOT_60,
+            [HOT_70, HOT_65],
+            f"redefined {HOT_65_IDENTITY} at LSN {{}}, in place of {HOT_70_IDENTITY}",
+            id="redefined twice",
+        ),
+        pytest.param(
+            None,
+            [HOT_60, HOT_65],
+            f"redefined {HOT_65_IDENTITY} at LSN {{}}, in place of {HOT_60_IDENTITY}",
+            id="defined and redefined",
+        ),
+        pytest.param(
+            HOT_60,
+            [None, HOT_65],
+            f"defined {HOT_65_IDENTITY} at LSN {{}}",
+            id="removed and defined",
+        ),
+        pytest.param(
+            HOT_65,
+            [None, HOT_65],
+            f"defined {HOT_65_IDENTITY} at LSN {{}}",
+            id="removed and defined as it was",
+        ),
+    ],
+)
+def test_a_line_says_what_the_fact_at_its_lsn_did(
+    ingest: Port, tool: Tool, before: bytes | None, meanwhile: list[bytes | None], line: str
+) -> None:
+    # Somebody comes to the same definition by another way, between the reading and the report.
+    # The answer is their LSN, and what stood there before is what they replaced.
+    if before is not None:
+        change(ingest.store, {"hot": before})
 
     def somebody() -> None:
-        change(ingest.store, {"hot": None})
-        change(ingest.store, {"hot": HOT_60})
+        for definition in meanwhile:
+            change(ingest.store, {"hot": definition})
 
     ingest.meanwhile.append(somebody)
-    ran = tool.at(ingest, "define", tool.file("hot.json", HOT))
-    lsn = in_force(ingest.store)["hot"]
-    assert ran == Ran(0, [f"unchanged {HOT_60_IDENTITY} at LSN {lsn}"], [])
+    ran = tool.at(ingest, "define", tool.file("hot.json", HOT_AT_65))
+    assert ran == Ran(0, [line.format(in_force(ingest.store)["hot"])], [])
+
+
+def test_what_a_definition_replaced_is_not_guessed(
+    tool: Tool, log: dict[str, int], data: Path
+) -> None:
+    # `hot` was read, and the audit is gone as the answer comes. The LSN is known, and what
+    # stood there before it is not.
+    del log
+    file = tool.file("hot.json", HOT_AT_65)
+    with answering(Accepted(1, (9_000,))) as port:
+
+        def clock() -> float:
+            if port.frames:
+                (data / "audit.log").unlink(missing_ok=True)
+            return port.clock()
+
+        where = ("--data", data, "--socket", port.path)
+        ran = tool.run("define", file, *where, clock=clock, sleep=never)
+    assert ran == Ran(0, [f"defined {HOT_65_IDENTITY} at LSN 9000"], [])
+
+
+def _bytes_read() -> int:
+    """By this process since its start, as the kernel counts them: sockets are not in it."""
+    [line] = [one for one in Path("/proc/self/io").read_text().split("\n") if "rchar" in one]
+    return int(line.split()[1])
+
+
+@pytest.fixture
+def long_audit(tool: Tool, data: Path) -> int:
+    """The size of an audit beside which all else that a command reads is little."""
+    del tool
+    names = [f"c{at:04}" for at in range(4_000)]
+    with open_disk_store(data, clock=lambda: AT) as store:
+        leave_in_force(store, {name: NEW.replace(b"new", name.encode()) for name in names})
+    size = (data / "audit.log").stat().st_size
+    assert size > 500_000
+    return size
+
+
+def test_a_later_reading_costs_what_is_new(tool: Tool, long_audit: int) -> None:
+    # Four readings: before the first report, after each 19 and after the answer. Each reads a
+    # few buffers beside what is new.
+    answers = _refused(1, 19, 10**9, "ended"), _refused(1, 19, 10**9, "ended")
+    with answering(*answers, Accepted(1, (10**9,))) as port:
+        file = tool.file("new.json", NEW_FILE)
+        before = _bytes_read()
+        ran = tool.at(port, "define", file)
+        cost = _bytes_read() - before
+    assert ran.code == 0
+    assert long_audit <= cost < 1.5 * long_audit
+
+
+def test_the_time_for_ingest_begins_after_the_first_reading(tool: Tool, long_audit: int) -> None:
+    # The reading takes 30 s here: the clock jumps once so many bytes were read.
+    file = tool.file("new.json", NEW_FILE)
+    with answering(Said(ends=True), Accepted(1, (10**9,))) as port:
+        start = _bytes_read()
+        late = 0.0
+
+        def clock() -> float:
+            nonlocal late
+            if _bytes_read() - start >= long_audit:
+                late = 30.0
+            return port.clock() + late
+
+        def sleep(seconds: float) -> None:
+            port.now += seconds
+
+        where = ("--data", tool.data, "--socket", port.path)
+        ran = tool.run("define", file, *where, clock=clock, sleep=sleep)
+    assert late == 30.0
+    assert ran == Ran(0, [f"defined {NEW_IDENTITY} at LSN {10**9}"], [])
 
 
 def test_a_check_removed_meanwhile_is_not_brought_back(ingest: Port, tool: Tool) -> None:
@@ -506,17 +612,31 @@ def test_ingest_not_reached(tool: Tool, log: dict[str, int], data: Path) -> None
 def test_a_time_that_is_over_before_the_first_try_sends_nothing(
     tool: Tool, log: dict[str, int]
 ) -> None:
-    # To the instant: with none of it left there is none to connect in.
+    # The time is over at one reading of the clock after another. "Nothing was written" is said
+    # only if nothing went out, and it is said if the time was over at once.
     del log
     file = tool.file("new.json", NEW_FILE)
-    with answering() as port:
-        times = itertools.chain([0.0], itertools.repeat(10.0))
-        where = ("--data", tool.data, "--socket", port.path)
-        ran = tool.run("define", file, *where, clock=lambda: next(times), sleep=never)
-        port.clock()
-        assert port.connections == 0
-    assert (ran.code, ran.out) == (75, [])
-    assert "; nothing was written; start `ingest`" in ran.err[0]
+    said = set()
+    for readings in range(1, 8):
+        with answering(Said(silent=True)) as port:
+            count = itertools.count(1)
+
+            def clock(
+                port: AnsweringPort = port, count: Iterator[int] = count, readings: int = readings
+            ) -> float:
+                # It never stands still once the time is over, or a socket would wait for real.
+                port.clock()
+                at = next(count)
+                return 0.0 if at <= readings and not port.frames else 10.0 * at
+
+            where = ("--data", tool.data, "--socket", port.path)
+            ran = tool.run("define", file, *where, clock=clock, sleep=lambda _: None)
+            port.clock()
+            assert (ran.code, ran.out) == (75, [])
+            nothing = "; nothing was written; start `ingest`" in ran.err[0]
+            assert not (nothing and port.frames), readings
+            said.add(nothing)
+    assert said == {True, False}
 
 
 def test_a_socket_nobody_listens_at_is_an_ingest_not_reached(
@@ -890,6 +1010,78 @@ def test_an_end_since_the_reading_is_met_with_a_new_one(
     assert ran == Ran(0, [f"defined {NEW_IDENTITY} at LSN 9000"], [])
 
 
+@pytest.mark.parametrize("unanswered", [False, True])
+@pytest.mark.parametrize(
+    ("becomes", "code", "said"),
+    [
+        pytest.param("a link to itself", 70, "Too many levels of symbolic links", id="unreadable"),
+        pytest.param("gone", 65, "audit.log can't be followed: audit.log is gone", id="gone"),
+    ],
+)
+def test_an_audit_that_fails_after_a_refusal_leaves_the_fate_told(
+    tool: Tool,
+    log: dict[str, int],
+    data: Path,
+    *,
+    unanswered: bool,
+    becomes: str,
+    code: int,
+    said: str,
+) -> None:
+    # The reading that a 19 asks for fails. What became of the bundle is known all the same.
+    del log
+    path = data / "audit.log"
+    first = [Said(ends=True)] if unanswered else []
+    with answering(*first, _refused(1, 19, 9_000, "ended")) as port:
+
+        def clock() -> float:
+            if port.frames and path.is_file():
+                path.unlink()
+                if becomes != "gone":
+                    path.symlink_to(path)
+            return port.clock()
+
+        def sleep(seconds: float) -> None:
+            port.now += seconds
+
+        where = ("--data", data, "--socket", port.path)
+        ran = tool.run("define", tool.file("new.json", NEW_FILE), *where, clock=clock, sleep=sleep)
+    assert (ran.code, ran.out) == (code, [])
+    line, fate = ran.err
+    assert line.startswith(f"data directory {data}: ")
+    assert said in line
+    unknown = f"an earlier try got no answer: not known whether it was written; {LOOK}"
+    assert fate == (unknown if unanswered else "nothing was written")
+
+
+def test_news_is_of_every_check_of_the_bundle_not_only_of_the_refused(
+    ingest: Port, tool: Tool
+) -> None:
+    # Only `up` is refused: somebody has defined `new` just as it is asked for. It is news all
+    # the same, as it is for whoever asked to say if it is still wanted.
+    files = [tool.file("up.json", _temp("up", 1)), tool.file("new.json", NEW_FILE)]
+
+    def somebody() -> None:
+        change(ingest.store, {"new": NEW})
+        change(ingest.store, {"hot": HOT_60})
+        change(ingest.store, {"hot": None})
+
+    ingest.meanwhile.append(somebody)
+    ran = tool.at(ingest, "define", *files)
+    lsn = in_force(ingest.store)["new"]
+    assert ran == Ran(
+        65,
+        [],
+        [
+            f"{files[1]}: check 'new' was changed meanwhile: {NEW_IDENTITY} is in force,"
+            f" defined at LSN {lsn}",
+            "nothing was written",
+            "run the command again if it is still wanted",
+        ],
+    )
+    assert len(ingest.bundles) == 1
+
+
 def test_a_bundle_refused_in_the_end_is_not_in_doubt_for_one_before_it(
     tool: Tool, log: dict[str, int]
 ) -> None:
@@ -951,6 +1143,25 @@ def test_a_bundle_that_ended_the_stream_is_not_sent_again(
             [
                 f"socket {port.path}: `ingest` cannot read the bundle of {NEW_IDENTITY}: a bad body",
                 "nothing was written; this is a bug, or two versions of gregoreo",
+            ],
+        )
+
+
+def test_a_bundle_that_ends_the_stream_after_a_lost_answer_is_in_doubt(
+    tool: Tool, log: dict[str, int]
+) -> None:
+    # Another `ingest` has come up, of another version. The one before it may have written.
+    del log
+    with answering(Said(ends=True), Said(StreamEnded(4, "a bad body"), ends=True)) as port:
+        ran = tool.at(port, "define", tool.file("new.json", NEW_FILE))
+        assert port.connections == 2
+        assert ran == Ran(
+            70,
+            [],
+            [
+                f"socket {port.path}: `ingest` cannot read the bundle of {NEW_IDENTITY}: a bad body",
+                "an earlier try got no answer: not known whether it was written;"
+                f" {LOOK}; this is a bug, or two versions of gregoreo",
             ],
         )
 
@@ -1108,8 +1319,20 @@ def test_list_of_a_shard_with_no_check_says_so_on_stderr(tool: Tool, data: Path)
 
 def test_list_before_ingest_made_a_log_says_so(tool: Tool, data: Path) -> None:
     data.mkdir()
-    said = [f"no check is in force: `ingest` has written no log in {data} yet"]
+    said = [f"no audit log in {data} yet"]
     assert tool.list() == Ran(0, [], said)
+    assert tool.list("--json") == Ran(0, ["[]"], said)
+
+
+def test_list_without_the_audit_says_nothing_of_the_log(
+    tool: Tool, log: dict[str, int], data: Path
+) -> None:
+    # The log is there, and has checks in force. Whoever lost the audit must not read that there
+    # are none.
+    del log
+    (data / "audit.log").unlink()
+    assert list(data.glob("wal/*"))
+    assert tool.list() == Ran(0, [], [f"no audit log in {data} yet"])
 
 
 # --- names and terminals --------------------------------------------------------------------
@@ -1171,6 +1394,118 @@ def test_a_reader_that_is_gone_costs_no_descriptor(
         assert len(os.listdir("/proc/self/fd")) == before
 
 
+def test_an_output_that_fails_changes_no_exit_code(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A full disk. The check is defined, and a script that reads 1 would define it again. The
+    # file is closed here as Python closes it at its end, and that must not fail once more.
+    file = tool.file("hot.json", HOT)
+    with open("/dev/full", "w") as full, monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", full)
+        ran = tool.at(ingest, "define", file)
+    assert ran == Ran(0, [], ["the output failed: No space left on device"])
+    assert in_force(ingest.store).keys() == {"hot"}
+
+
+def test_an_output_that_was_closed_changes_no_exit_code(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `>&-`: Python has no sys.stdout then.
+    file = tool.file("hot.json", HOT)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", None)
+        ran = tool.at(ingest, "define", file)
+        listed = [tool.list(), tool.list("--json")]
+    for one in (ran, *listed):
+        assert (one.code, one.out) == (0, [])
+        [line] = one.err
+        assert line.startswith("the output failed: ")
+    assert in_force(ingest.store).keys() == {"hot"}
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_an_error_that_cannot_be_told_keeps_its_exit_code(
+    tool: Tool, log: dict[str, int], monkeypatch: pytest.MonkeyPatch, *, closed: bool
+) -> None:
+    del log
+    with open("/dev/full", "w") as full, monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", None if closed else full)
+        where = ("--data", tool.data, "--socket", tool.directory / "s")
+        ran = tool.run("remove", "nobody", *where, clock=lambda: 0.0, sleep=never)
+    assert ran == Ran(65, [], [])
+
+
+def test_what_the_encoding_of_the_output_lacks_is_escaped(
+    ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # LC_ALL=C, or a file in latin-1. JSON keeps its own spelling of the same.
+    name = "żó 😀"
+    file = tool.file("a.json", _temp(name, 1))
+    written = []
+    for given in (["define", file], ["list"], ["list", "--json"]):
+        with monkeypatch.context() as patched:
+            output = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+            patched.setattr(sys, "stdout", output)
+            ran = tool.at(ingest, *given) if "define" in given else tool.list(*given[1:])
+            assert ran == Ran(0, [], [])
+            output.seek(0)
+            written.append(output.read())
+    defined, listed, as_json = written
+    assert defined.startswith("defined \\u017c\\xf3 \\U0001f600@")
+    assert listed == defined.removeprefix("defined ")
+    assert json.loads(as_json)[0]["check"] == name
+
+
+# --- Ctrl-C ---------------------------------------------------------------------------------
+
+
+def test_ctrl_c_before_anything_was_sent(tool: Tool, log: dict[str, int]) -> None:
+    # `ingest` is away, and whoever waits for it has had enough.
+    del log
+
+    def sleep(_: float) -> None:
+        raise KeyboardInterrupt
+
+    where = ("--data", tool.data, "--socket", tool.directory / "s")
+    file = tool.file("new.json", NEW_FILE)
+    ran = tool.run("define", file, *where, clock=lambda: 0.0, sleep=sleep)
+    assert ran == Ran(130, [], ["interrupted: nothing was written"])
+
+
+def test_ctrl_c_while_the_answer_is_waited_for(tool: Tool, log: dict[str, int]) -> None:
+    del log
+    with answering(Said()) as port:
+
+        def clock() -> float:
+            now = port.clock()
+            if port.frames:
+                raise KeyboardInterrupt
+            return now
+
+        where = ("--data", tool.data, "--socket", port.path)
+        ran = tool.run("define", tool.file("new.json", NEW_FILE), *where, clock=clock, sleep=never)
+    assert ran == Ran(130, [], [f"interrupted: not known whether it was written; {LOOK}"])
+
+
+class Interrupted(io.StringIO):
+    """An output at which Ctrl-C comes."""
+
+    @override
+    def write(self, text: str) -> int:
+        raise KeyboardInterrupt
+
+
+def test_ctrl_c_at_the_output(ingest: Port, tool: Tool, monkeypatch: pytest.MonkeyPatch) -> None:
+    # `list` writes nothing, whenever it ends. A definition is written by then.
+    file = tool.file("hot.json", HOT)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", Interrupted())
+        defined = tool.at(ingest, "define", file)
+        listed = tool.list()
+    assert defined == Ran(130, [], [f"interrupted: not known whether it was written; {LOOK}"])
+    assert listed == Ran(130, [], ["interrupted: nothing was written"])
+
+
 # --- arguments ----------------------------------------------------------------------------
 
 
@@ -1219,6 +1554,26 @@ def test_a_socket_that_is_no_socket_is_a_usage_error(tool: Tool, log: dict[str, 
         assert ran == Ran(2, [], [line])
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root connects to any socket")
+def test_a_socket_that_is_not_ours_to_connect_to_is_a_usage_error(ingest: Port, tool: Tool) -> None:
+    # At once: it will be no more ours in 10 s, and `ingest` runs already.
+    file = tool.file("hot.json", HOT)
+    ingest.path.chmod(0)
+    where = ("--data", tool.data, "--socket", ingest.path)
+    ran = tool.run("define", file, *where, clock=ingest.clock, sleep=never)
+    assert ran == Ran(2, [], [f"socket {ingest.path}: Permission denied"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root connects to any socket")
+def test_a_socket_that_is_ours_no_more_leaves_the_doubt_told(ingest: Port, tool: Tool) -> None:
+    # Written, and the `ingest` that is started next makes a socket for others.
+    ingest.unanswered = 1
+    ingest.pauses.append(lambda: ingest.path.chmod(0))
+    ran = tool.at(ingest, "define", tool.file("hot.json", HOT))
+    unknown = f"an earlier try got no answer: not known whether it was written; {LOOK}"
+    assert ran == Ran(2, [], [f"socket {ingest.path}: Permission denied", unknown])
+
+
 def test_the_longest_path_of_a_socket_works(tool: Tool, log: dict[str, int]) -> None:
     with socket_directory() as directory:
         path = directory / ("s" * (107 - len(os.fsencode(directory)) - 1))
@@ -1262,11 +1617,13 @@ def test_a_data_directory_that_may_not_be_entered(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
-def test_an_audit_that_cannot_be_read_is_70(tool: Tool, log: dict[str, int], data: Path) -> None:
+def test_an_audit_that_is_not_ours_to_read_is_a_usage_error(
+    tool: Tool, log: dict[str, int], data: Path
+) -> None:
     del log
     (data / "audit.log").chmod(0)
     ran = tool.list()
-    assert (ran.code, ran.out) == (70, [])
+    assert (ran.code, ran.out) == (2, [])
     [line] = ran.err
     assert line.startswith(f"data directory {data}: ")
     assert "Permission denied" in line
