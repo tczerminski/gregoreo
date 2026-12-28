@@ -128,7 +128,8 @@ def fold(
 
     first = known_from(definition, points, at, phase)
     if first is None:
-        if not whole or phase is SeriesPhase.FIRING:
+        # Only before an opening: a resolving has the opening's own sample before it.
+        if not whole:
             return []
         first = 0
     check = _machine()

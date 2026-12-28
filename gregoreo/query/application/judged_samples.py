@@ -68,8 +68,9 @@ class JudgedSamples(NamedTuple):
     whole: bool
     """Whether the first is known to be the first it judged. Else a wait may have begun before."""
     lsns: range
-    """Where the samples that it judged lie in the log. A decision at another LSN is by none of
-    them, even with the same labels and time."""
+    """Where the life of the series lies in the log. A decision at another LSN is by none of
+    these samples, even with the same labels and time. Not cut to where the check judged: in one
+    life no two samples have the same time, so `points` alone leave the other decisions out."""
 
 
 _NONE = JudgedSamples([], whole=False, lsns=range(0))
@@ -92,32 +93,27 @@ def judged_samples(
         if row["kind"] in ("check_defined", "check_removed", "check_quarantined")
         and row["lsn"] > begun
     ]
-    ended = min((lsn for lsn in ends if lsn >= begun), default=None)
+    ended = min(ends, default=None)
     selector, opening = chart_series(evidence)
     last: int | None = None
     try:
         before = log.last_sample(selector, begun, as_of=opening)
         if ended is not None and ended > begun:
             last = log.last_sample(selector, ended, as_of=opening)
-        life = log.life(selector, opening)
+        lsns = log.life(selector, opening)
     except LogMoved, LogRefused:
         return _NONE
     until: float = math.inf
-    lsns = range(max(begun, life.start), life.stop)
     if ended is not None:
-        # The alert's own decisions by this series, each of which proves its sample was judged.
-        labels = evidence["opened"]["inputs"][0]["labels"]
+        # The alert's own decisions, each of which proves that what came before it was judged.
+        # A closing by another series, whose clock may be ahead, needs no exception: this one
+        # fell before it, and the diagram ends there, as no decision was recorded at the fall.
         proved = [
-            decision
+            decision["at"]
             for decision in (evidence["opened"], evidence["closed"])
-            if decision is not None
-            and decision["clock"] == "data"
-            and decision["lsn"] in lsns
-            and decision["inputs"][0]["labels"] == labels
+            if decision is not None and decision["clock"] == "data"
         ]
-        until = max([-1 if last is None else last, *(decision["at"] for decision in proved)])
-        stop = max([ended, *(decision["lsn"] + 1 for decision in proved)])
-        lsns = range(lsns.start, min(stop, lsns.stop))
+        until = max([-1 if last is None else last, *proved])
     first = 0 if before is None else before + 1
 
     def _within(found: ChartAnswer) -> list[Point]:

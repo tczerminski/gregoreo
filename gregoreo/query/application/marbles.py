@@ -211,8 +211,8 @@ def diagrams(
     layout with its replay button; an empty state, with the reason, for an edge
     that can't be drawn (`_rule`, and the honesty guard below).
     `points`: the series' samples ([t, value]) that the alert's definition judged, and
-    `whole`, whether the first is the first it judged, and `lsns`, where they lie in the log
-    (judged_samples.py);
+    `whole`, whether the first is the first it judged, and `lsns`, where the life of the
+    series lies in the log (judged_samples.py);
     `known`: the decisions of the episode's group (`decisions_of`), the
     episode's own added here; `unsent`: the LSNs of those not sent.
 
