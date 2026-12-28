@@ -53,7 +53,8 @@ bring back a check that somebody removed since. The option was for the command t
 `ingest` may still write the bundle after the look, so the answer would be a guess. It is said however the
 command ends once a try went unanswered: at a refusal, at an `ingest` that cannot read the bundle, at an
 audit that fails. After Ctrl-C (130) it is said as soon as a bundle went out, also if an answer came:
-one rule, which is never wrong.
+one rule, which is never wrong. The line comes once the command runs. While Python still loads it, for
+some 0.3 s, Ctrl-C ends it with Python's own traceback, and nothing was sent.
 
 **6. After a refusal because something changed (15, 19), it reads again.** If one of its own checks was
 changed, it stops with 65 and says what is in force: a person decides which holds. If not, it reports
@@ -91,7 +92,8 @@ is followed and not read anew, so this costs only what was written since.
 **13. The exit code is about the checks, and an output that fails does not change it.** A script that reads 1
 for a check that is defined would define it again. The option, a code of its own for a lost output, would hide
 which of the two happened. The failure is told on stderr, if that works. A socket or an audit
-that this user may not use is 2, at once: waiting would not make it theirs.
+that this user may not use is 2, at once: waiting would not make it theirs. When that is met after a bundle
+went out, at a later reading of the audit or at another connect, 2 comes with the bundle's fate, as 70 does.
 
 ## Consequences
 

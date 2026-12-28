@@ -158,7 +158,7 @@ def exchange(
             connection = connect(socket, left, clock=allowance.clock)
         except PermissionError as error:
             # Another user's. It will be no more ours when the time is over.
-            why = f"socket {socket}: {error.strerror or error}"
+            why = f"socket {socket}: {error.strerror}"
             raise Stopped(EXIT_USAGE, why, *fate.lines()) from None
         except OSError as error:
             not_reached = error.strerror or str(error)

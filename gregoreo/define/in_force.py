@@ -64,7 +64,7 @@ def following(data: Path) -> Iterator[Callable[[], Reading]]:
     def _fold(entry: AuditEntry) -> None:
         match entry:
             case CheckDefinedEntry(lsn, defined, context):
-                if (held := in_force.get(defined.check)) is not None:
+                if held := in_force.get(defined.check):
                     replaced[lsn] = held.event.identity
                 in_force[defined.check] = Recorded(lsn, defined, context=context)
                 changes.append(entry)
