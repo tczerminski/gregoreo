@@ -80,7 +80,8 @@ older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
 The ingest port, on a Unix domain socket (`--socket`), is the only way in: a client
-reports samples in frames, or deliveries (section 2). `PortServer` reads them, and a
+reports samples in frames, deliveries (section 2), or bundles of checks' definitions and
+removals (section 3). `PortServer` reads them, and a
 `Stream`, one per connection, makes each frame of samples one `append_batch`
 ([port.md](../gregoreo/facts/docs/port.md), ADR 0079). Before it acknowledges a
 frame, the `Stream` tells its client what changed in the open problems and in what

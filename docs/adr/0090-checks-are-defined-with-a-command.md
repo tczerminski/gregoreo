@@ -2,7 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-28
-- Amends: [0065](0065-one-directory-per-process.md) (a second tool beside `verify/`),
+- Amends: [0032](0032-serve-and-query-are-separate-processes.md) (a person reports facts too),
+  [0044](0044-the-check-language-and-the-config-compiler.md) (Decision 6: where a definition is refused; Decision 7:
+  what the port takes),
+  [0065](0065-one-directory-per-process.md) (a second tool beside `verify/`),
   [0081](0081-compose-runs-a-container-per-process.md) (a service that no `up` starts),
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
   (the command exists)

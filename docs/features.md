@@ -187,7 +187,7 @@ How to run it, and what to expect when `ingest` is slow or down:
 
 ### The ingest port
 
-`ingest` takes samples, and reports of deliveries, on a Unix domain socket, made at
+`ingest` takes samples, reports of deliveries, and bundles of checks' definitions and removals, on a Unix domain socket, made at
 `--socket PATH`, and in no other way. The gateway is a client of it, and any process of the same user can
 be. A client opens a connection and sends frames of samples, the first time with a series' labels,
 then by the id it was told. It does not wait for one frame to be acknowledged before it sends the
@@ -209,6 +209,8 @@ changed in `ingest`'s open problems and in what it still owes.
 - A delivery or a failed one is reported by the notification's name. One that is not owed is
   refused, and so is one too large for the log, which stays owed. `deliver` reports
   what it sent this way.
+- Definitions and removals of checks come in a bundle, which passes as a whole or not at all, in one
+  record and one sync. [`gregoreo checks`](#defining-checks-gregoreo-checks) reports them.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -520,11 +522,33 @@ uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
 ```
 
 `define` takes files, `remove` names, one or more: all of a command passes or nothing does. `ingest` has to
-run for both. `list` reads the audit alone, and `--json` prints it as JSON. A check judges from its
-definition on: an alert opens at the next sample of a series over the threshold, and a debounce counts from
-there. The form of a check's file, what is printed, and what happens when others change the same
+run for both. `list` reads the audit alone, and `--json` prints it as JSON. The form of a check's file, what is printed, and what happens when others change the same
 checks: [gregoreo/define/README.md](../gregoreo/define/README.md) (ADR
 [0090](adr/0090-checks-are-defined-with-a-command.md)).
+
+A check judges from its definition on. What is in the log already is not read again (ADR
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
+
+| Case | What happens |
+|---|---|
+| a new check without a debounce, a series over the threshold | it fires at the next sample of the series |
+| a new check with a debounce of ten minutes, a series over the threshold for an hour | it fires after ten more minutes of data |
+| the threshold changed while the alert is open, no debounce | the alert closes at the definition, and a new one opens at the next sample over the new threshold |
+| the same with a debounce | the alert closes at the definition. For as long as the debounce nothing is open, then a new alert opens: a second page |
+
+Known limits:
+
+- A sample at which about 640 checks open their alerts at once is refused, and so is each later one of
+  the series until fewer of them open. The number is for names of 10 bytes, and falls with longer ones
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
+- A new check is told of every live series that it takes, before the next sample is taken in. A bundle of
+  many checks that each take thousands of series may last longer than the ten seconds that the command
+  waits, and may be written all the same
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
+- A release that raises the evaluation semantics runs no check defined before it: its first start
+  quarantines them, and what they decided and nobody reported delivered is owed no more. So let `deliver`
+  empty what is owed before the change, and define the checks again after it
+  ([gotcha](../gregoreo/facts/docs/gotchas.md#a-release-that-bumps-evaluation_semantics-quarantines-every-check-until-a-client-defines-it-anew)).
 
 Exit codes:
 

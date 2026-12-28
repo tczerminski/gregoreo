@@ -5,7 +5,7 @@
 > this page and its vectors. `ingest` listens when it is started with
 > `--socket`.
 
-The port is the one way into `ingest`. A client (the gateway, `deliver`) opens
+The port is the one way into `ingest`. A client (the gateway, `deliver`, `gregoreo checks`) opens
 a connection and sends reports, one after another. `ingest` decides for which of
 them it writes a fact, and acknowledges how far it has got.
 
@@ -942,6 +942,8 @@ mention of HTTP.
 
 ## Example
 
+One stream: samples, then a check on their series.
+
 The client opens the stream and reports two samples of `up{job="api"}`: 1.0
 at time 1000 and 0.0 at time 500. The second is out of order. Nothing is wrong
 with `ingest`. It is a new log, so the series gets the id 1. Times this small need an
@@ -1013,3 +1015,35 @@ d0 07 00 00 00 00 00 00      time 2000
 01 00 00 00                  id 1
 00 00 00 00                  zeros
 ```
+
+`ingest` acknowledges it, settled up to number 3. This time nothing changed in what is owed, so there is
+no OWED before it:
+
+```text
+10 00 00 00                  length 16
+80                           ACKNOWLEDGED
+00 00 00                     zeros
+03 00 00 00 00 00 00 00      settled up to number 3
+00 00 00 00                  no series
+00 00 00 00                  no refusals
+```
+
+Now the client defines a check of that series, `up` above 0.5. It reads the audit first. There is
+no entry in it, as samples are not audited: it has read up to 0, and no check is in force. The frame is the
+first one [under BUNDLE](#bundle-5), with the log's own id in place of `00` to `0f`. It is the
+fourth report of the stream.
+
+The definition is written, as the fact at LSN 312, and `ingest` answers:
+
+```text
+18 00 00 00                  length 24
+85                           ACCEPTED
+00 00 00                     zeros
+04 00 00 00 00 00 00 00      settled up to number 4
+01 00 00 00                  1 report
+00 00 00 00                  zeros
+38 01 00 00 00 00 00 00      its LSN, 312
+```
+
+No alert opens. The sample at time 2000 is over the threshold, but it was written before the definition,
+and a check judges from its definition on. The next sample above 0.5 opens one.

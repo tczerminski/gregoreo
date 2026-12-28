@@ -12,7 +12,7 @@
   "submission" (Decision 7). Amended
   2026-12-25 by [0038](0038-problems-are-facts.md): `DeliveryFailing` is now `DeliveryFailed`.
   Amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): a definition is refused at
-  the port, and before that by the command (Decision 6).
+  the port, and before that by the command (Decision 6), and the port takes bundles of checks (Decision 7).
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)
@@ -412,7 +412,10 @@ Options:
 [0079](0079-the-ingest-port-is-a-stream-of-facts.md)):
 
 - **The port exists**, on a Unix domain socket, and takes samples. The other
-  kinds are planned. Its protocol is a stream of frames
+  kinds are planned. (Amended 2026-12-28: it takes deliveries too, ADR
+  [0082](0082-delivered-names-its-notifications.md), and bundles of checks' definitions and removals, ADR
+  [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md). HTTP beside it has ended, ADR
+  [0080](0080-the-gateway.md).) Its protocol is a stream of frames
   ([port.md](../../gregoreo/facts/docs/port.md)). HTTP still goes beside it,
   into the same `append_batch`, until a gateway takes HTTP over and becomes a
   client of the port. The adapters for gRPC, OTLP or Kafka are then such
