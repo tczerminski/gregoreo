@@ -452,7 +452,7 @@ A directory that holds `tenant.json`, the file's former name, is refused
 (ADR [0074](adr/0074-shard-not-tenant.md)).
 
 A directory with anything by the name `checks` is refused too, an empty directory
-included: `checks are not read from a config; define them with `gregoreo checks define``.
+included. The refusal says to define them with `gregoreo checks define`, which is planned.
 
 ### Checks
 
