@@ -725,7 +725,10 @@ class TimeSeriesStore:
         # definition alone and the process ended, the check might be well at the next start,
         # and nobody would be told that it was out. So at the catch-up too, the quarantine
         # comes before the audit: no cut leaves a definition audited without it. The rest are
-        # here: checks in force, whose definition an earlier start audited.
+        # here: checks in force, whose definition the audit held already. Options were writing
+        # them before the catch-up too, in one call, or this. A quarantine that fits no record
+        # stops every start (ingest's gotchas), and before the catch-up it would keep from the
+        # audit, and so from `deliver`, what other checks decided right before a crash.
         #
         # An environmental error and a crash before F: a clean replay either
         # reproduces L's record (the check is healthy, nothing is written) or
