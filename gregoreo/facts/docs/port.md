@@ -942,8 +942,6 @@ mention of HTTP.
 
 ## Example
 
-One stream: samples, then a check on their series.
-
 The client opens the stream and reports two samples of `up{job="api"}`: 1.0
 at time 1000 and 0.0 at time 500. The second is out of order. Nothing is wrong
 with `ingest`. It is a new log, so the series gets the id 1. Times this small need an
@@ -1016,7 +1014,9 @@ d0 07 00 00 00 00 00 00      time 2000
 00 00 00 00                  zeros
 ```
 
-`ingest` acknowledges it, settled up to number 3. This time nothing changed in what is owed, so there is
+## Example of a bundle
+
+The stream of the example above goes on. `ingest` acknowledges the last frame, settled up to number 3. This time nothing changed in what is owed, so there is
 no OWED before it:
 
 ```text
