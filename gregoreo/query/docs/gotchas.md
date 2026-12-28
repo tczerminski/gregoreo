@@ -644,8 +644,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   path form.
 - **Why:** a browser resolves a `..` path segment before it asks, and the
   URL standard counts `%2e%2e` as one too, so `/checks/..` would load `/`. Refusing such
-  names at config load was the other option; it would refuse a config
-  `ingest` already accepts.
+  names in a definition was the other option; it would refuse a check
+  that `ingest` already accepts.
 - **Where:** `alert_href`, `check_href` in `gregoreo/query/application/page_parts.py`;
   `gregoreo/query/adapters/http/query_http.py` (routes).
 
@@ -753,7 +753,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   definitions written before it are shown as they are stored, keys sorted, with
   a note that names their number. No rule stands on the check's page, no
   threshold beside a value or on the chart, and there is no marble diagram. The
-  same is true of a later release's definitions, read after a step back.
+  same is true of a later release's definitions, read after a step back. A
+  start defines no check anew, so it holds of the checks in force too, until
+  a client defines them again.
 - **Why:** the number says that the same keys may decide differently. A rule
   read from them could explain an alert by what did not decide it.
 - **Where:** `gregoreo/query/application/definitions.py` (`interpreted`),

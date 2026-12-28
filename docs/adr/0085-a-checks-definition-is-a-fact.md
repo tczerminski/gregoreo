@@ -318,4 +318,5 @@ has none of its opening (ADR 0045).
   release raises `EVALUATION_SEMANTICS`. It costs no identity more: the bytes of every definition
   change, and so does every version.
 - A release that raises `EVALUATION_SEMANTICS` still reads the logs and audits of the one before
-  it. Its first start defines each configured check again, under its new identity.
+  it. Its first start quarantines each check, until a client defines it again, under its new identity
+  (ADR [0056](0056-evaluation-semantics-number.md)).

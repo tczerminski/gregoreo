@@ -300,8 +300,7 @@ tests, in the test's own process (`compact_inline`). See *Build*.
 *entities*, which pass together or not at all. In the log one record of at most 64 KiB, with one
 time for all, so a crash leaves all of them or none; each fact has an LSN of its own in it, and no
 two are about one entity. Not a batch, which is of samples: each is judged alone, and a batch may be
-cut into several records. A start writes its definitions and removals as bundles, as many to each as
-fit. What a client reports is `bundle.Bundle`: the *log id*, how far the client had *read up to*, and
+cut into several records. What a client reports is `bundle.Bundle`: the *log id*, how far the client had *read up to*, and
 the *reports*, each with what it *replaces*. It comes through the *ingest port*. A running store takes
 it whole or refuses it (`report_bundle`), and never divides it.
 → `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`, `ingest/application/bundles.py`,

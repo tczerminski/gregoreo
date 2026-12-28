@@ -776,22 +776,27 @@ Exit codes, with one line on stderr for each but 0:
 
 ### As a library
 
-The same composition as `ingest`, printing what is owed:
+The same composition as `ingest`, with one check, printing what is owed:
 
 ```python
 import time
 
-from gregoreo.ingest import open_store
-from gregoreo.ingest.application.config import load_config
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_store
+from gregoreo.ingest.application.config import load_config
 
+check = Check("cpu_high", {"__name__": "cpu"}, 0.9)
 
-# A fresh Config per store: its checks keep their alert state (ADR 0039).
 with (
     DiskMedium("data", base_of) as medium,
     open_store(medium, load_config("config")) as store,
 ):
+    # A check comes as a client's report. One that is in force already writes nothing.
+    report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(check))
+    store.report_bundle(Bundle(store.log_id, 0, (report,)))
     # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
     store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
     for notification in store.owed:

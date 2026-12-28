@@ -315,5 +315,5 @@ next sample of its series, or after its debounce. "Not announcing new identities
 rejected, left an alert closed for as long as its problem lasted. That does not come back: the new
 version is given every later sample, and the first over the threshold counts.
 
-A start builds its checks from the definitions in the log. The config only says which should be in
+A start builds its checks from the definitions in the log. No config says which should be in
 force. `subscribe` refuses a check, so there is none that no fact defines.

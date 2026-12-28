@@ -152,7 +152,7 @@ A read finds only what it reads. For a definition below the first segment read, 
 > Amended 2026-12-27 by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): beside
 > the count, all definitions in force together may have 33,554,432 bytes, so a client cannot bring
 > the snapshot to the 1.6 GB below. Both limits are asked by `room`, of the state that a bundle would
-> leave, and by neither `apply` nor `restore`. A start's config is held to the count alone.
+> leave, and by neither `apply` nor `restore`.
 
 Every definition in force is in the snapshot that each segment begins with, so their number has to
 be bounded. At 250 bytes each:

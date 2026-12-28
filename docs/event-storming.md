@@ -624,9 +624,9 @@ events, not only samples, ending in the one series phase machine (ADR
 which says how much data has arrived (late samples, `absent`); and
 wall-clock ticks, which `deliver` reports and which say how much time
 has passed for people (escalation). So all of them replay the same.
-Configs go through an analyzer that returns every diagnostic at once;
-`ingest` refuses through it, CI runs it, and a backtest replays the WAL
-with a proposed config to show which decisions would change.
+Checks go through an analyzer that returns every diagnostic at once;
+the ingest port refuses a definition through it, CI runs it, and a backtest replays the WAL
+with the proposed checks to show which decisions would change.
 
 ```mermaid
 flowchart LR
@@ -638,11 +638,11 @@ flowchart LR
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[series phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::notification
-  dag{{"the check graph is a DAG: a cycle is refused at load; a batch is evaluated in topological order"}}:::planned --> ops
-  repo([config repo, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned
+  dag{{"the check graph is a DAG: a definition that closes a cycle is refused; a batch is evaluated in topological order"}}:::planned --> ops
+  repo([repo of checks, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned
   analyzer --> sarif[SARIF, exit code, PR comment]:::planned
-  analyzer --> backtest[backtest: replay the WAL with the proposed config, diff the decisions]:::planned
-  analyzer --> load[ingest refuses an invalid config at load]:::command
+  analyzer --> backtest[backtest: replay the WAL with the proposed checks, diff the decisions]:::planned
+  analyzer --> refused{{"the ingest port refuses a definition with an error"}}:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef notification fill:#ffb3d9,stroke:#a83279,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
