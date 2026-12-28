@@ -1,23 +1,25 @@
 """Checks defined, replaced and removed through the port while real senders write (docs/adr/0024).
 
 A Prometheus and a vmagent each scrape a target of their own and send what they scraped to the
-gateway, which is one client of the port. The reference client of the tests
-(tests/port_client.py) is another, with nothing but the socket and the audit on the disk. What
-is held to account is the log read back: no sample is lost or refused because of a bundle, and
+gateway, which is one client of the port. The command `gregoreo checks` is another, a process of
+its own with nothing but the socket and the audit on the disk. What is held to account is the log read back: no sample is lost or refused because of a bundle, and
 each alert is what the definition in force at its sample says.
 """
 
 import contextlib
 import dataclasses
+import json
+import os
+import re
+import subprocess
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain.bundle import Accepted
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.checks.decisions import AlertChanged
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-from tests.bundling import Read
 from tests.containers.conftest import (
     Gregoreo,
     Sender,
@@ -29,8 +31,7 @@ from tests.containers.conftest import (
     prometheus_config,
 )
 from tests.containers.targets import COUNTER, GAUGE, MetricsTarget
-from tests.port_client import PortClient
-from tests.reported_kinds import define, remove
+from tests.ingest_process import GREGOREO, ROOT
 
 pytestmark = pytest.mark.containers
 
@@ -45,6 +46,21 @@ def _above(threshold: float) -> bytes:
         f'"max_gap":null,"name":"{CHECK}","resolve_debounce":null,"semantics":1,'
         f'"threshold":{threshold},"type":"threshold"}}'
     ).encode()
+
+
+def _ran(gregoreo: Gregoreo, *arguments: object) -> tuple[int, str, str]:
+    """`gregoreo checks` with these arguments: its exit code, and what it printed."""
+    where = ["--data", gregoreo.data, "--socket", gregoreo.gateway.path]
+    ran = subprocess.run(
+        [*GREGOREO, "checks", *map(str, (*where, *arguments))],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return ran.returncode, ran.stdout, ran.stderr
 
 
 def _expected(contents: WALContents) -> list[tuple[str, str, bool]]:
@@ -86,6 +102,7 @@ def other_target() -> Iterator[MetricsTarget]:
 
 def test_checks_change_while_prometheus_and_vmagent_send(
     gregoreo_server: Callable[..., Gregoreo],
+    tmp_path: Path,
     metrics_target: MetricsTarget,
     other_target: MetricsTarget,
     prometheus: Callable[[str], Sender],
@@ -120,39 +137,50 @@ def test_checks_change_while_prometheus_and_vmagent_send(
         )
 
     lsns: list[int] = []
+
+    def defined(threshold: float) -> str:
+        """`high` with this threshold in force: the version."""
+        check = {"type": "threshold", "name": CHECK, "threshold": threshold}
+        check |= {"matcher": {"__name__": GAUGE}, "independent_by": ["instance"]}
+        file = tmp_path / f"{CHECK}.json"
+        file.write_text(json.dumps(check))
+        version = CheckDefined.of(_above(threshold), 0).version
+        code, out, err = _ran(gregoreo, "define", file)
+        assert (code, err) == (0, "")
+        took(out)
+        # And once more, as a person does who lost the answer.
+        again = f"unchanged {CHECK}@{version} at LSN {lsns[-1]}\n"
+        assert _ran(gregoreo, "define", file) == (0, again, "")
+        return version
+
+    def removed() -> None:
+        code, out, err = _ran(gregoreo, "remove", CHECK)
+        assert (code, err) == (0, "")
+        took(out)
+        code, out, err = _ran(gregoreo, "remove", CHECK)
+        assert (code, out) == (65, "")
+        assert err.startswith(f"{CHECK}: no check of this name is in force\n")
+
+    def took(said: str) -> None:
+        found = re.search(r" at LSN (\d+)[,\n]", said)
+        assert found is not None, said
+        lsns.append(int(found[1]))
+
     scraped()
-    with PortClient.connected(gregoreo.gateway.path) as client:
-
-        def change(definition: bytes | None) -> str:
-            """Told as the page has a client do it: by what one read of the audit says."""
-            read = Read.of(gregoreo.data)
-            lsn = read.in_force.get(CHECK, 0)
-            assert lsn == (lsns[-1] if lsns and lsns[-1] in read.in_force.values() else 0)
-            report = remove(CHECK, lsn) if definition is None else define(definition, lsn)
-            bundle = read.bundle(report)
-            answer = client.report_bundle(bundle)
-            assert isinstance(answer, Accepted), answer
-            lsns.append(answer.lsns[0])
-            # And once more, as after a lost answer.
-            again = client.report_bundle(bundle)
-            assert isinstance(again, Accepted), again
-            assert again.lsns == (0 if definition is None else lsns[-1],)
-            return "" if definition is None else CheckDefined.of(definition, 0).version
-
-        for _ in range(TURNS):
-            for target in targets:
-                target.gauge = 95.0
-            before = fired(low := CheckDefined.of(_above(90.0), 0).version)
-            assert change(_above(90.0)) == low
-            eventually(lambda: fired(low) == before + 2, what="both over 90")  # noqa: B023
-            high = change(_above(99.0))
-            scraped()  # 95 is not over it: nobody is told of more
-            before = fired(high)
-            for target in targets:
-                target.gauge = 100.0
-            eventually(lambda: fired(high) == before + 2, what="both over 99")  # noqa: B023
-            change(None)
-            scraped()
+    for _ in range(TURNS):
+        for target in targets:
+            target.gauge = 95.0
+        before = fired(CheckDefined.of(_above(90.0), 0).version)
+        low = defined(90.0)
+        eventually(lambda: fired(low) == before + 2, what="both over 90")  # noqa: B023
+        high = defined(99.0)
+        scraped()  # 95 is not over it: nobody is told of more
+        before = fired(high)
+        for target in targets:
+            target.gauge = 100.0
+        eventually(lambda: fired(high) == before + 2, what="both over 99")  # noqa: B023
+        removed()
+        scraped()
     assert {request.status for request in gregoreo.requests} == {204}
     assert [batch.rejected for batch in gregoreo.batches if batch.rejected] == []
     assert scraper.metric("prometheus_remote_storage_samples_failed_total") == 0
