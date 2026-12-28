@@ -113,6 +113,11 @@ class AuditFollower:
         end, found no file, or stopped on a `problem`."""
 
     @property
+    def log_id(self) -> bytes | None:
+        """The id of the log this audit is of, None until its header was read."""
+        return self._log_id
+
+    @property
     def lsn(self) -> int:
         """The last whole write's last SOURCE_LSN returned so far, -1 before any."""
         return self._scanner.last

@@ -173,6 +173,22 @@ services:
     ports:
       - 127.0.0.1:9091:9091
 
+  # No process: the command that defines, removes and lists checks, for a person to run
+  # beside the others. In a profile, so that no `up` starts it:
+  #   docker compose run --rm define define /config/cpu_high.json
+  # The places are options before the verb, so what is typed after the service's name is the
+  # verb and the rest (gregoreo/define/README.md). All read-only: it writes no file, and
+  # checks reach the log through the socket.
+  define:
+    <<: *gregoreo
+    profiles: [tools]
+    depends_on: [ingest]
+    entrypoint: [python, -m, gregoreo, checks, --data, /data, --socket, /run/gregoreo/port]
+    volumes:
+      - ./config:/config:ro
+      - data:/data:ro
+      - port:/run/gregoreo:ro
+
   deliver:
     <<: *gregoreo
     depends_on: [ingest]

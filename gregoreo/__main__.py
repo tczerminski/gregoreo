@@ -2,8 +2,9 @@
 `python -m gregoreo verify --data <dir>`,
 `python -m gregoreo explain <check> --data <dir> [...]`,
 `python -m gregoreo query --data <dir> [--host 127.0.0.1] [--port 9091]`,
-`python -m gregoreo deliver --data <dir> --journal <file> --socket <path>` and
-`python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]`.
+`python -m gregoreo deliver --data <dir> --journal <file> --socket <path>`,
+`python -m gregoreo gateway --socket <path> [--host 127.0.0.1] [--port 8428]` and
+`python -m gregoreo checks define|remove|list [...] --data <dir> [--socket <path>]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 shard's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -111,6 +112,7 @@ in `--data` (read-only) into FILE and reports them to the `ingest` at PATH; its 
 codes are its composition root's, gregoreo/deliver/compose.py.
 `gateway --socket PATH` takes HTTP and reports to the `ingest` at PATH; its root is
 gregoreo/gateway/compose.py.
+`checks` defines, removes and lists checks as a client of that port: gregoreo/define/command.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
 opens anything, with one line on stderr naming the command that runs it in containers.
@@ -121,12 +123,14 @@ import errno
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
+from gregoreo.define import command as checks_command
 from gregoreo.deliver import compose
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
@@ -170,12 +174,15 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     on_signal: Callable[[int, Any], object] = signal.signal,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], object] = time.sleep,
 ) -> int:
     """Run the command in `argv` (sys.argv's by default); the exit code.
 
     `on_signal` installs the SIGTERM and SIGINT handlers, `signal.signal` by
     default; tests pass one that keeps them, since pytest owns the signals
     of the process they run in, and only the main thread may install one.
+    `clock` and `sleep` are what `checks` waits by, so that a test waits for nothing.
     """
 
     def _reason(error: OSError) -> str:
@@ -322,7 +329,12 @@ def main(
     gateway.add_argument("--socket", required=True, help="the Unix socket ingest listens on")
     gateway.add_argument("--host", default="127.0.0.1")
     gateway.add_argument("--port", type=int, default=8428, help="0 for any free port")
+    checks_command.add_arguments(
+        commands.add_parser("checks", help="define, remove and list checks through ingest's port")
+    )
     args = parser.parse_args(argv)
+    if args.command == "checks":
+        return checks_command.run(args, clock, sleep)
     if args.command == "deliver":
         return compose.run(Path(args.data), Path(args.journal), Path(args.socket), on_signal)
     if args.command == "gateway":
