@@ -848,9 +848,9 @@ root [gotchas](../../../docs/gotchas.md).
 ### A data directory put back from a copy can take an old bundle
 
 - **You might expect:** the same protection as in a directory made again.
-- **What happens:** the copy keeps its log's id, so code 20 sees nothing. What refuses a bundle
-  decided on the log as it was before is code 19 alone, for a READ_UP_TO beyond the end of the log,
-  and only until the log has grown past it. After that the bundle is judged like any other, though
+- **What happens:** the copy keeps its log's id, so LOG_ID sees nothing. What refuses a bundle
+  decided on the log as it was before is READ_UP_TO alone (code 20 too), where it is beyond the end of the
+  log, and only until the log has grown past it. After that the bundle is judged like any other, though
   the LSNs above the copy's end now belong to other facts.
 - **Example:** a client read up to 5000, and the copy ends at 3000. A first definition by that
   client is refused while the log ends below 5000. At 6000 it passes if nothing ended above 5000,

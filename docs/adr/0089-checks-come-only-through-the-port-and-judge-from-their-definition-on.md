@@ -280,10 +280,9 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
   every one of them, and what is open stays open. A client that defines a check anew closes its alerts,
   and each opens again at its series' next sample, or after its debounce.
 - A fresh shard runs no check, and `ingest` does not say so. The status page does ("no checks yet").
-- A check whose quarantine fits no record, as its series has labels of nearly 64 KiB, stops every start,
-  and nothing frees the shard: a client can remove the check only from an `ingest` that runs. Planned: a bound on
-  a series' labels at the port
-  ([gotchas](../../gregoreo/ingest/docs/gotchas.md#a-quarantine-too-large-for-a-record-stops-every-start-and-nothing-frees-the-shard)).
+- A check that raises at a start is always put out: the labels of a series are bounded at the port, so
+  that its quarantine fits a record (ADR
+  [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).
 - **Too many checks opening at one sample refuse it, for as long as the series stays above.** A sample and
   what it decides are one record of at most 65,535 bytes (ADR 0049). A phase change takes 45 + n bytes and
   an alert change 33 + n + 4, for a check's name of n bytes. With names of 7 bytes, 682 checks that

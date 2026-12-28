@@ -115,15 +115,15 @@ What a client reports moves the name, or does not:
 | `UNDEFINED` | a definition | 0 | `CheckDefined`, if nothing ended since the client read; else refused (19) |
 | `UNDEFINED` | a definition | an LSN | refused (15) |
 | `UNDEFINED` | a removal | an LSN | so already, nothing written |
-| `DEFINED` | the definition in force | any | so already, nothing written |
+| `DEFINED` | the definition in force | any | so already, nothing written; refused (16) if this release does not implement its semantics |
 | `DEFINED` | another definition, a removal | the LSN in force | `CheckDefined`, `CheckRemoved` |
 | `DEFINED` | another definition | 0 | refused (15) |
 | `DEFINED` | another definition, a removal | another LSN | refused (15) |
 | either | a removal | 0 | refused (16) |
 
-An LSN beyond the end of the log is refused (15) in every row. A definition of the version in force
-with other bytes, which only a collision of hashes gives, is refused (16) where another would be
-written.
+An LSN beyond the end of the log is refused (15) in every row. A definition that is not valid is refused
+(16) before the table is asked, and so is one of the version in force with other bytes, which only a
+collision of hashes gives.
 
 A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news. It cites the
 LSN of the definition it replaces (signature `replacing`), one from `UNDEFINED` cites nothing

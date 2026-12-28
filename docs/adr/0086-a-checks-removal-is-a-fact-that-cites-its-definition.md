@@ -79,7 +79,9 @@ at a replay. Three rules of theirs are decisions:
   definition (canonical JSON within the limits, a name, a semantics number: that gives the name),
   and answers None before `check_of`. A
   client that lost its acknowledgement sends the same bytes again, and they may be of semantics
-  the release no longer implements: refusing them would refuse what is running.
+  the release no longer implements: refusing them would refuse what is running. (Amended
+  2026-12-28 by ADR [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): those are
+  refused. Such a check does not run.)
 - **A removal names the version too.** By name alone, a removal sent twice would end what
   somebody defined between the two.
 - **`apply` trusts nothing.** It refuses a removal of a name not defined, of a version not in

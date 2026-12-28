@@ -94,17 +94,23 @@ Accepted there once, the same bundle could meet a later fact at just that LSN an
 nothing, so a write that fails afterwards leaves nothing to take back. Whether they fit one record is
 not its question: that is the log's layout.
 
-### Content that is not valid is refused before the rules, with two exceptions
+### A report that is not valid is refused before the rules, and is about no entity
 
-A definition's name is read by the rule for stored definitions (ADR
-[0085](0085-a-checks-definition-is-a-fact.md)). Of the semantics implemented that rule accepts exactly
-what may be defined, so any other such definition has no name to be judged by, and is refused (16)
-first. Of other semantics it asks only for the envelope. Such a definition may be in force since an
-earlier release, and sent again it is accepted without a write, as ADR 0086 has it. So that it is of
-other semantics is said last, after the rules.
+A definition that no check can be built from, a removal that names no fact, and a definition of the
+version in force with other bytes are refused (16) before any rule is asked. No REPLACES would make
+them pass, so another fault told first would only cost the client a round. And what such a report
+would do is not known, so a sound report beside it is not called the second about its entity (17).
 
-So is the other fault that needs the state: a definition with other bytes than the one in force and
-the same version (16). A version is 64 bits of a hash, so two definitions share one by accident once
+- **The rules first, for what has a name.** Whether a sound neighbour got 17 then depended on how
+  the other report was wrong, and one fault had two codes.
+- **All of 16 first (chosen).** One place for it, `Lifecycle.entity`, and one sentence on the page.
+
+A definition of semantics that this release does not implement is refused so too, also where it is in
+force since an earlier release. It was accepted without a write before, as no news. But such a check is
+quarantined (ADR [0056](0056-evaluation-semantics-number.md)), and "it is so already" would tell its
+client that it runs.
+
+Other bytes with the version in force: a version is 64 bits of a hash, so two definitions share one by accident once
 in 2^64, and on purpose after less than a minute on a laptop. Written, the second would make a log
 that never opens again, as a replay takes it for damage.
 
@@ -135,11 +141,12 @@ checks defined in the same order get the same LSNs. An old bundle would then fit
 | the id in each bundle, LOG_ID (chosen) | it comes from where READ_UP_TO does, the audit | 16 bytes a bundle |
 
 Another log's id refuses the bundle before anything else is judged (20), but for a bundle of no
-reports, which asks for nothing and is accepted. A READ_UP_TO beyond the end of the log is still
-refused (19): it is all that shows a data directory put back from a copy, which keeps its id. The
-client can tell it from an end it had not read, as the LSN in the refusal is then not above its
-READ_UP_TO. The log has lost history, so it does as after 20: nothing it has read holds, and it does
-not report again by itself.
+reports, which asks for nothing and is accepted. A READ_UP_TO beyond the end of the log is refused with
+20 as well: it is all that shows a data directory put back from a copy, which keeps its id. In both
+cases the log lacks what the client read, and the client does the same: nothing it has read holds, and
+it does not report again by itself. The option was 19, with the newest end for the client to compare
+with its READ_UP_TO. Then one code had two cures, and a client that did not compare read again and
+again. The text says which of the two it was.
 
 ### Judged against the log before the bundle, limits against the log after it
 
@@ -157,13 +164,25 @@ not report again by itself.
   bundle. Then the others are counted in their order, and the first past the limit is named. Counted
   strictly in order, a definition before the removal that makes its room would be refused, and the
   order of the reports would decide. What makes room is so never the one at fault.
-- **The limit of bytes is asked of a client's bundle only**, and that of the count also of a start's
-  config, as before.
 - **The room is asked last** (18, then 12), when nothing else is wrong. Otherwise a client would
   divide a bundle that has to be mended.
 
 A refused bundle names every report at fault that the judging came to, not the first alone, so that
 one round mends them all.
+
+### The labels of a series leave room for a quarantine
+
+A check that raises is put out by one `CheckQuarantined`, with the labels of the series it raised on.
+Labels that just fitted a record left no room for the rest, so the fact could not be written, and the
+process ended there and at each start after it. Nobody could free the shard, as a client removes a check
+only from an `ingest` that runs.
+
+- **The fact without the labels, or with a part of them.** Whoever reads it is not told on what the
+  check raised, or reads the name of another series.
+- **A bound where the series comes in (chosen).** At most 61,440 bytes, counted as the fact has them. The
+  other parts of the greatest one take 2,879, and 4,096 are left. The sample that would define a wider
+  series is refused with 12, and no other of its frame. Cost: labels between the two limits are refused,
+  though a record would hold them.
 
 ### Two answers of their own
 
@@ -205,6 +224,9 @@ The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
   one in silence.
 - A refusal with 18 is not cured by a removal alone. The removal moves the newest end, so the same
   first definition then gets 19, and is reported anew after a new reading.
+- A client changes an entity only if its report names the fact in force, or it had read past the newest
+  end. It need not have read of that fact: a client that lost an answer is told the LSN of the same
+  content that another put into force since, and may go on from there.
 - The kinds of fact are rows of one table (`BUNDLE_FACTS`). On-call brings rows and lifecycles, and
   the five rules stay. Two things of on-call are more than that:
   - a rule across entities, such as that a policy names a schedule that exists, is judged on the
@@ -217,7 +239,10 @@ The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
   relies on this rule.
 - **Open: a data directory put back from a copy** has the id of the log it was copied from. An old
   bundle is refused only until that log has grown past its READ_UP_TO. Whoever puts a copy back has
-  every client read again first.
+  every client read again first. **So has a copy that is run as a second shard beside the first:** two live
+  logs then share one id for ever, and a bundle meant for one may fit the other. Options were that a
+  bundle also names the last audit record its client read, or this. `ingest` would have to read its
+  audit back, for an operator's error. A second shard starts in a new directory.
 
 ## How it is held
 

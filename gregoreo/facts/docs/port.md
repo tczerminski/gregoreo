@@ -40,8 +40,10 @@ are written from this page, never from the output of a program.
 - **Acknowledgement**: `ingest`'s answer to one frame, its word that every report up to a number is
   settled. For a BUNDLE it is ACCEPTED or REFUSED, for any other frame ACKNOWLEDGED. What this page
   says of acknowledgements holds for all three.
-- **Settled**: durable in the WAL, or needing no write, or refused. With a refused bundle every report
-  of it is settled, those without a fault too. A settled report never has to be sent again.
+- **Settled**: `ingest` is done with the report: it is durable in the WAL, or needed no write, or is
+  refused. So its fate is known, and it never has to be sent again to learn it. With a refused bundle
+  every report of it is settled, those without a fault too: none is written. One without a fault may
+  stand in the next bundle, where it is a new report with a new number.
 - **Refusal**: a report `ingest` does not accept as sent. It has a place in
   its frame, a code and a text.
 - **Bundle**: reports of one BUNDLE frame, accepted or refused as a whole.
@@ -85,6 +87,7 @@ are written from this page, never from the output of a program.
   and the sign of zero matter.
 - `str`: LENGTH `u16`, then that many bytes of UTF-8. Invalid UTF-8 is a body
   that does not follow this page (STREAM_ENDED, code 4), wherever it stands.
+- A *character* is a Unicode code point, in every limit that counts characters.
 - A count is checked against the bytes that are left, never trusted to reserve
   memory. One that cannot fit is code 4 too.
 - `labels`: COUNT `u32`, then COUNT pairs of NAME `str`, VALUE `str`, as the
@@ -131,7 +134,7 @@ BODY and the padding (code 4, but 2 for a FACT_KIND it does not know in a BUNDLE
 without reading the rest. Nothing of a frame that ends the stream is written.
 
 A client checks the frames of `ingest` in the same way, but skips the BODY and
-padding of a kind it does not know. On a frame that does not follow this page, a
+padding of a kind it does not know, and of a kind that only clients send. On a frame that does not follow this page, a
 TEXT over its bound included, it closes the connection and forgets what it was
 told of problems in that stream. Its reports that are not settled are reported
 again on a new stream (see "When the stream ends") or left to their source.
@@ -419,9 +422,10 @@ kind but BUNDLE.
 | SERIES_COUNT | `u32` | the series of a LABELLED_SAMPLES frame; otherwise 0 |
 | REFUSED_COUNT | `u32` | refusals among the reports of this frame |
 | series | SERIES_COUNT times | ID `u32`, REPLICA `u32`, in the order of the frame |
-| refusals | REFUSED_COUNT times | PLACE `u32`, CODE `u16`, TEXT `str`, by rising place |
+| refusals | REFUSED_COUNT times | PLACE `u32`, CODE `u16`, TEXT `str` |
 
-PLACE is the report's place in the frame, from 1.
+PLACE is the report's place in the frame, from 1. The places rise, none twice; anything else does
+not follow this page.
 
 ID is the series the labels name once the frame is settled, whether or not this
 frame defined it. It is 0 when there is no such series, or when its id does not
@@ -453,7 +457,8 @@ its cluster's leader.
 TEXT is for people and is at most 256 bytes, cut between characters. It is
 empty from the 101st refusal of a frame on. An acknowledgement therefore always
 fits a frame: a refusal without a text takes 8 bytes and no report takes fewer than
-12, and a series takes 8 bytes here and at least 24 in its frame. Clients act on CODE only.
+12, and a series takes 8 bytes here and at least 24 in its frame. Clients act on CODE only, together with
+the kind of the frame that it refuses: 12 is final for a sample, and may pass later for a bundle.
 
 | Code | Refusal | Kinds |
 |---|---|---|
@@ -561,8 +566,8 @@ every one of 4,096 reports refused the body has 91,148 bytes, and fits a frame.
 | 16 | the content is not valid, or is of semantics that `ingest` does not implement, or is another definition of the version in force, or a removal has REPLACES 0 | refused again |
 | 17 | a second report about one entity in the bundle; PLACE is of the second | refused again |
 | 18 | too many checks, or too many bytes of definitions; PLACE is of the first report with no room | may fit once there is room; if a removal made it, a first definition then gets 19 |
-| 19 | something ended after READ_UP_TO, or READ_UP_TO is beyond the end of the log; LSN is the newest end | refused again |
-| 20 | LOG_ID is another log's; PLACE is 1 | refused again |
+| 19 | something ended after READ_UP_TO; LSN is the newest end | refused again |
+| 20 | this is not the log that the client read: LOG_ID is another log's, or READ_UP_TO is beyond the end of this one; PLACE is 1 | refused again |
 
 "Refused again" holds for as long as the same is true of the log. If somebody else has meanwhile
 put into force just what the bundle asks for, it is accepted without a write (rules 1 and 2 below).
@@ -600,18 +605,23 @@ REPLACES.
 this order, and nothing else is judged once one applies:
 
 1. LOG_ID is not the id of this log: 20 at place 1.
-2. READ_UP_TO is beyond the end of the log: 19 at place 1. A client that sends LOG_ID and READ_UP_TO
+2. READ_UP_TO is beyond the end of the log: 20 at place 1, too. What the client read is not in this
+   log. A client that sends LOG_ID and READ_UP_TO
    of one read meets it only where a data directory was put back from a copy, and only until that
    log has grown past READ_UP_TO
    ([gotchas](gotchas.md#a-data-directory-put-back-from-a-copy-can-take-an-old-bundle)).
 
 **Then each report by itself.** The first of these that applies gives the code:
 
-1. The content is not valid, or a removal has REPLACES 0: 16. A definition is valid here if it is
-   canonical, by every rule of the semantics that `ingest` implements. One whose `semantics` is
-   another number, from 1, is asked only for its spelling, its limits of size and nesting and its
-   name; the rest comes after the five rules below. A removal is asked for nothing: the empty name
-   is judged like any other, though no check has it, and a definition with an empty name is 16.
+1. It is not valid: 16, whatever REPLACES says. Such a report is about no check, so no other report of
+   the bundle gets 17 because of it. Not valid are:
+   - a definition that is not canonical, by every rule of the semantics that `ingest` implements. So
+     one of other semantics is refused, also where an earlier release has put just those bytes into
+     force: the check does not run, and an answer that it is so already would say that it does;
+   - a definition with other bytes than the one in force and the same version, the first 16 hex digits
+     of their SHA-256: the log tells definitions apart by name and version;
+   - a removal with REPLACES 0. Its name is asked for nothing: the empty name is judged like any
+     other, though no check has it, and a definition with an empty name is 16.
 2. An earlier report of the bundle is about the same check: 17. A definition and a removal of one
    check are two reports about it.
 
@@ -631,14 +641,11 @@ this order, and nothing else is judged once one applies:
 So a REPLACES beyond the end of the log fits nothing: no fact stands there yet, and one that comes
 to stand there later is not the one the client meant.
 
-A definition that fits is then refused with 16 in two cases, the only content that can get another
-code first:
-
-- `ingest` does not implement its semantics (15 or 19 first). It is asked this late because
-  an earlier release may have put it into force, and sent again it is no news (rule 1);
-- it has other bytes than the definition in force and the same version, the first 16 hex digits of
-  their SHA-256 (15 first, never 19, as something is in force). The log tells definitions apart
-  by name and version.
+What the rules hold to: a client changes a check only if its report names the fact in force, or it had
+read past the newest end. It need not have written that fact, nor have read of it. Say a client defines
+`hot` and loses the answer, another removes it, and a third defines the same bytes at 1300. The first
+client's repeat is accepted with 1300 (rule 1), and with REPLACES 1300 it may then change `hot`. It
+replaces just what it had asked for.
 
 **Last, the room**, asked only when no report was refused, 18 before 12:
 
@@ -656,7 +663,8 @@ code first:
 - 12: what is written has to fit one record, 65,536 bytes. A bundle takes 12, and in it a first
   definition of d bytes d + 4, one that replaces another d + 12, and a removal of a name of n bytes
   n + 30. Reports that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
-  the greatest.
+  the greatest. The sizes are here to plan by. Whether a bundle fits a client does not work out from
+  them, as it cannot know which reports need a write: it reports the bundle, and reads 12.
 
 **A lost answer.** `hot` is in force from 500. A client reports another threshold for it, with
 REPLACES 500. It is written at 900, the answer is lost, and the client reports the same bundle again:
@@ -676,12 +684,9 @@ check. The client reads again.
 
 ### What a client does after a refused bundle, or none
 
-- **19 with an LSN that is not above the READ_UP_TO sent:** the client had read beyond the end of
-  this log, so the log has lost history (a copy was put back). As after 20, nothing that it has read
-  holds, and it does not report again by itself.
-- **15, or 19 with an LSN above it: read the audit again, from its first entry**, and look for
+- **15 or 19: read the audit again, from its first entry**, and look for
   definitions and removals above the old READ_UP_TO of any check of the bundle, not only of the
-  refused ones.
+  refused ones. A fact whose LSN the client was given in ACCEPTED is its own, and no news to it.
   - There is none: the client may by itself report the same decisions as a new bundle, with the
     LOG_ID, READ_UP_TO and REPLACES of the new reading. Three times at most, then a person looks. If
     the audit does not yet reach the LSN in the refusal, it is behind; reading it again a little
@@ -691,7 +696,8 @@ check. The client reads again.
     client that took over the new LSN by itself would undo that decision, which is what the
     rules are there to prevent. It is not enough that the same is in force as before: `new` above
     was defined and removed in between, and nothing is in force, as at first.
-- **20:** everything the client has read, every REPLACES included, is about another log. It reads the
+- **20:** everything the client has read, every REPLACES included, is about another log, or about more
+  than this one holds, as after a copy was put back. It does not report again by itself: it reads the
   audit anew, and what it wanted is decided anew.
 - **16, 17:** the bundle has to be mended.
 - **12, 18:** the client says so to whoever asked. It never divides a bundle by itself: that would
@@ -706,11 +712,27 @@ check. The client reads again.
 
 A client does not have to wait for the answer to one bundle before it sends the next, but a bundle
 that builds on another one waits for the other's answer. And a bundle with a removal moves the
-newest end: a client reads the audit again after it, before it reports a first definition.
+newest end: a client reads the audit again after it, before it reports a first definition. A
+definition that replaces another needs no new reading: the LSN from ACCEPTED is its REPLACES.
 
 A refusal speaks of this report and not of an earlier one. A bundle that was written, and one of whose
 checks somebody changed since, is refused when it is repeated, unless it was changed back. What became
 of it is in the audit.
+
+**One log, two shards.** A data directory that is copied and started beside the first gives two logs with one
+LOG_ID for ever, and neither `ingest` can tell a bundle that was meant for the other: a second shard
+starts in a new directory, never in a copy.
+
+### The easiest mistakes of a client
+
+- **A repeat built from a new reading.** After a lost answer it takes over the LSNs of what others
+  did since, passes, and undoes it. The repeat is the identical bundle, byte for byte.
+- **READ_UP_TO taken from ACCEPTED.** It says that the client saw what ended before its own fact. It did
+  not, so a check that somebody removed comes back. READ_UP_TO comes from the audit alone.
+- **A first definition after the client's own removal, with the READ_UP_TO from before it.** The
+  removal moved the newest end, so the answer is 19. Read the audit again first.
+- **Not reading while sending.** `ingest` stops reading from a client whose answers it cannot send,
+  and each then waits for the other.
 
 ### How long an answer takes
 
@@ -752,8 +774,12 @@ any rule of this list (see SAMPLES for what ends the stream first).
    (ADR [0042](../../../docs/adr/0042-local-recovery.md), "Memory is the hot tail").
 7. More than 255 labels: 4. A name or value over 255 bytes: 3.
 8. A time below 0: 11.
-9. The sample, with its series' labels and the decisions it causes, does not
-   fit where the log keeps them: 12.
+9. Too large for the log: 12. Either the labels of a series that the sample would define take more than
+   61,440 bytes: 4, and for each label 4 and the bytes of its name and its value, as `labels` above has
+   them, without the replica label. Or the sample, with its series' labels and the decisions it causes,
+   does not fit one record of 65,536 bytes. That is so of a sample that opens the alerts of several
+   hundred checks at once, about 640 with names of 10 bytes, and stays so for each later sample that would
+   open them.
 
 ### STREAM_ENDED (129)
 
@@ -810,8 +836,7 @@ moment without a problem while one replaces another.
 | cause | | FACT `u64`, TIME `i64`, VALUE `f64`, SERIES `labels` |
 
 Sent again with the same FACT, it replaces what was told before. An ABOUT the
-client does not know is still an open problem. A character is a Unicode code
-point. The labels of the cause's SERIES are in the order of their names' bytes,
+client does not know is still an open problem. The labels of the cause's SERIES are in the order of their names' bytes,
 and no name comes twice.
 
 ### PROBLEM_CLOSED (131)

@@ -1348,8 +1348,9 @@ generation 0 only.
 
 **Log id (`log_id`, LOG_ID).** 16 random bytes that a log gets when it is made, in the header of
 every segment, of the catalog and of the audit. A *bundle* carries the id of the log its client
-read, as an *LSN* means nothing in another log; one with another id is refused (`ANOTHER_LOG`). A
-copy of a data directory keeps it.
+read, as an *LSN* means nothing in another log. One with another id is refused (`ANOTHER_LOG`), and so is
+one whose client had *read up to* beyond the end of this log: both say that this is not the log it read. A
+copy of a data directory keeps the id.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
@@ -1802,7 +1803,8 @@ it reads only the index and the blocks the index picks. Not a replay
 
 **Read up to (`Bundle.read_up_to`, READ_UP_TO).** The LSN of the last audit entry a client had
 read when it decided the *bundle* it reports, 0 for none. A first definition is refused if the
-*newest end* is after it (`ENDED_SINCE_READ`). Never taken from the answer to a bundle.
+*newest end* is after it (`ENDED_SINCE_READ`), and any bundle of reports if it is beyond the end of the
+log (`ANOTHER_LOG`). Never taken from the answer to a bundle.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
@@ -1879,7 +1881,8 @@ while a *delivery problem* is open; a client does not repeat it. One refusal in 
 the whole bundle, and may name the LSN of the fact *in force* or of the *newest end*; the bundle's
 reports without a fault are *refused with it*. Not a *bad frame*. Inside `ingest` a refused report
 is an error with a type of its own, and `refusal_code` gives the code of each: what the log cannot
-hold is `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery of
+hold is `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog` (also the labels of a
+series over 61,440 bytes, `MAX_LABELS_BYTES`), and a delivery of
 what is not *owed* is `NotOwed`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)

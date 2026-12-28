@@ -294,21 +294,18 @@ recorded. A gotcha that spans packages stays in the root
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md)).
 - **Where:** `gregoreo/facts/infrastructure/event_log.py`.
 
-### A quarantine too large for a record stops every start, and nothing frees the shard
+### A series is refused though its labels would fit a record
 
-- **You might expect:** a start that fails to leave the log as it was, or the next one to pass.
-- **What happens:** a check raises on a sample in the replay that it had passed live. The start is to
-  write its quarantine, which holds the labels of that sample's series, the check's identity and the
-  error. Labels that just fit a record of 64 KiB leave no room for the other two, and the start fails
-  with `quarantine exceeds a record`. Each later start meets the same sample, writes nothing and
-  fails in the same way.
-- **What to do:** nothing helps yet. A client could remove the check, but only from an `ingest` that
-  runs, and no config names a check. Planned: a bound on a series' labels at the port, so that a
-  quarantine always fits.
-- **Why:** without its fact the check would be out and nobody told. A series with labels of nearly
-  64 KiB is rare enough for the shard to stop and say so.
-- **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
-  `tests/test_too_many_checks.py`.
+- **You might expect:** at most 255 labels, with names and values of at most 255 bytes, to be all that is
+  asked of labels.
+- **What happens:** together they may take 61,440 bytes: 4, and for each label 4 and the bytes of its name
+  and its value. A sample that would define a series over that is refused with code 12, the others of its
+  frame are taken.
+- **Why:** a check that raises on a sample is put out by one record, `CheckQuarantined`, with the labels
+  of the series. Without room for them the process would end there and at every start after it, and
+  nothing could free the shard.
+- **Where:** `bound_labels` in `gregoreo/ingest/domain/label_rules.py`, `tests/test_label_bound.py`, ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md).
 
 ### A bundle is accepted though one of its checks does not run
 
