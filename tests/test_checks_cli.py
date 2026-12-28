@@ -84,7 +84,7 @@ def ingest(data: Path) -> Iterator[Port]:
 
 @pytest.fixture
 def tool(tmp_path: Path, data: Path, capsys: pytest.CaptureFixture[str]) -> Tool:
-    files = tmp_path / "config"
+    files = tmp_path / "checks"
     files.mkdir()
     return Tool(files, data, capsys)
 

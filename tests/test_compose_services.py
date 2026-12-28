@@ -135,17 +135,22 @@ def test_a_bare_up_starts_gregoreo_and_not_the_gates(services: dict[str, Any]) -
     }
 
 
-def test_define_is_given_a_verb_and_the_files_of_the_config(
+def test_define_is_given_a_verb_and_the_files_of_checks(
     services: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # `docker compose run --rm define define /config/checks/cpu_high.json`: what is typed after
-    # the service's name follows its entrypoint, and the three places are where they are for
-    # `ingest`. It is run here with those places made in a directory of the test's.
+    # `docker compose run --rm define define /checks/cpu_high.json`: what is typed after the
+    # service's name follows its entrypoint, and the data and the socket are where they are for
+    # `ingest`. It is run here with those places made in a directory of the test's. The files of
+    # checks have a directory of their own and the config is not there: `ingest` refuses a
+    # config with `checks` in it, and shard.json beside them would be taken for a check.
     service = services[DEFINE]
     assert "command" not in service
     assert service["entrypoint"][:4] == ["python", "-m", "gregoreo", "checks"]
-    places = dict(mount.split(":")[:2] for mount in service["volumes"])
-    assert places == {"./config": "/config", "data": "/data", "port": "/run/gregoreo"}
+    assert sorted(service["volumes"]) == [
+        "./checks:/checks:ro",
+        "data:/data:ro",
+        "port:/run/gregoreo:ro",
+    ]
     given = service["entrypoint"][4:]
     assert "/data" in given
     assert "/run/gregoreo/port" in given
