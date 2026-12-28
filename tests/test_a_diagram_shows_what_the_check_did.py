@@ -689,6 +689,35 @@ def test_a_series_that_began_after_what_retention_took_has_its_beginning(tmp_pat
     assert withheld_in(page.section) == []
 
 
+ALERTED: list[tuple[int, int, float] | bytes] = [_up(0.5), (0, 0, 0.1), (0, 5, 0.9), (0, 10, 0.1)]
+CHART_ENDS = 310
+"""Five minutes after the closing."""
+
+
+def test_samples_that_only_a_later_definition_judged_are_not_said_to_be_judged(
+    tmp_path: Path,
+) -> None:
+    """The definition of the alert judged one after the chart too, but all that it judged is
+    deleted. The sample left is of the next definition: it must not stand for a judged one."""
+    after = (0, CHART_ENDS + 10, 0.1), _up(0.7), (0, CHART_ENDS + 60, 0.1)
+    page, oldest = _kept(tmp_path / "data", [*ALERTED, *after])
+    # The closing, the sample after the chart, the next definition.
+    assert page.answer["closed"]["lsn"] + 2 < oldest
+    assert page.chart["end"] == WALL + CHART_ENDS * 1_000
+    [why] = withheld_in(page.section)
+    assert "none of the samples that the check judged is retained" in why
+
+
+def test_a_judged_sample_at_the_end_of_the_chart_is_outside_it(tmp_path: Path) -> None:
+    """A chart does not hold its end. The last sample that the definition judged is there, and is
+    the only one left: judged samples are retained, and none is in the chart."""
+    page, oldest = _kept(tmp_path / "data", [*ALERTED, (0, CHART_ENDS, 0.1), _up(0.7)])
+    assert page.answer["closed"]["lsn"] < oldest
+    assert page.chart["end"] == WALL + CHART_ENDS * 1_000
+    [why] = withheld_in(page.section)
+    assert "none of the samples that the check judged is in this chart" in why
+
+
 class _Asked:
     """A log of series that counts what it is asked for. `refuses`: a time, and a window that
     holds it is not read."""
