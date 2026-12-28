@@ -242,8 +242,9 @@ A pair costs after that too: 35 bytes in every later snapshot, also when no samp
 seen, and some 270 bytes of memory (internal, as the seconds are). With the last row's checks each
 segment begins with a snapshot of 90.3 MB.
 
-**Not bounded:** the last row. The loop is held for as long as it takes, so with more series than
-that the ten seconds are passed and the client gives up waiting. The bundle is in force all the
+**Not bounded:** the last row. The loop is held for as long as it takes. Other runs of that row took
+up to 14.1 s, so the ten seconds can be passed with that many series, and are with more; the client then
+gives up waiting. The bundle is in force all the
 same, and sent again it is answered at once. The options were a limit of pairs in a bundle, a refusal
 that would depend on the series there happen to be, or none (this). A shard that is sent such bundles
 would change that.

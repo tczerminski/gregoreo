@@ -346,13 +346,13 @@ this section and is refused with code 16. How a canonical definition is written,
 in [formats.md](formats.md#the-stored-definition). Two definitions are the same if their bytes are.
 
 **Where a client reads LOG_ID, READ_UP_TO and REPLACES.** From the audit, the file `audit.log` in the
-data directory (ADR [0031](../../../docs/adr/0031-audit-log.md)):
+data directory. Its bytes are in [formats.md](formats.md#the-audit-log), which is all a client needs to
+read it:
 
-- LOG_ID is in its first record, AUDIT_HEADER: the payload is one byte, the format's version, and
-  then the 16 bytes. A log keeps its id for as long as it lives, and one made in an emptied
-  directory has another.
-- READ_UP_TO is the SOURCE_LSN of the last entry of one unbroken read, from the first entry on: a
-  place in the WAL, not an offset in `audit.log`. **It is never
+- LOG_ID is in its first record. A log keeps its id for as long as it lives, and one made in an
+  emptied directory has another.
+- READ_UP_TO is the SOURCE_LSN of the last entry, of any kind, of one unbroken read from the first
+  entry on, and 0 when there is none: a place in the WAL, not an offset in `audit.log`. **It is never
   taken from ACCEPTED**: the LSN of a client's own fact does not say that the client has seen what
   others ended before it.
 - REPLACES is the LSN of the check's definition in force after that same read, 0 when it has none.
@@ -361,9 +361,9 @@ data directory (ADR [0031](../../../docs/adr/0031-audit-log.md)):
   check](formats.md#a-removed-check-in-the-audit), and ends it, unless a definition of the same name
   has the same SOURCE_LSN: then that one is in force.
 
-All three are of one read. The audit is written after the WAL, and a large bundle in several parts,
-so a read may be behind or show a part of a bundle. That is safe: what was decided on too little is
-refused with 15 or 19.
+All three are of one read. The audit is written after the WAL, so a read may be behind. That is safe:
+what was decided on too little is refused with 15 or 19. The entries of a bundle are one write of the
+audit, so a read has all of them or none.
 
 `up` defined for the first time, by a client that read an audit with no entries. LOG_ID is `00` to
 `0f` in all the examples:
@@ -505,10 +505,9 @@ the size in 64 bits: in 32 bits 2^29 times 8 is 0. Then it compares it with the 
 sent, and closes the connection if they differ.
 
 An LSN is that of the fact written now, or of an earlier one when the same was in force already. It
-is 0 for the removal of a check that had nothing in force, so also for a removal reported again after
-it was written: its answer has 0 where the first had the LSN of the `CheckRemoved`. A client may use an LSN that is not 0 as
-the REPLACES of its next report about that check: if somebody changed the check since, that report
-is refused.
+is 0 for the removal of a check that had nothing in force, so also for a removal reported again. A
+client may use the LSN of a definition as the REPLACES of its next report about that check: if
+somebody changed the check since, that report is refused.
 
 A check that fails while it is brought up to date is quarantined, and its bundle stays accepted. The
 client is told by PROBLEM_OPEN, before ACCEPTED like any news of the state.
@@ -712,6 +711,23 @@ newest end: a client reads the audit again after it, before it reports a first d
 A refusal speaks of this report and not of an earlier one. A bundle that was written, and one of whose
 checks somebody changed since, is refused when it is repeated, unless it was changed back. What became
 of it is in the audit.
+
+### How long an answer takes
+
+No limit is set on it. `ingest` has one thread, and a bundle holds it until each new check has taken every
+series it matches: one step for each pair of a check and a series. The counts and times measured are in
+[checks-cost.md](../../../docs/bench/checks-cost.md#a-bundle-that-defines-checks). All other clients wait
+as long, those that report samples too.
+
+A client may give up waiting, and closes the connection. That does not call the bundle back: it may be
+written all the same. So the client reports the identical bundle again, as after any lost answer, and that is
+safe. If the first was written and nobody changed its checks since, nothing is written again: each definition
+gets the LSN it got then, and each removal 0.
+
+Before it connects again a client waits, and longer after each failure in a row. So it does after a
+connection that was closed without a word, too, which is also what it sees while `ingest` has no room
+for one more (see "Connection"). The gateway has no such delay, as it repeats nothing: it connects when its next
+request comes.
 
 ### How `ingest` judges a sample
 

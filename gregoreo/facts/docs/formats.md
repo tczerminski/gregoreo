@@ -190,6 +190,152 @@ What a read of the log checks of a cited LSN (`CitedDefinitions`, `log_checks.py
 
 Whether that definition was still in force is `DefinedChecks`' to refuse, in `ingest`.
 
+## The audit log
+
+`audit.log`, format 7 (ADR [0031](../../../docs/adr/0031-audit-log.md)). A client of the port reads
+it to learn what it reports with a bundle
+([port.md](port.md#bundle-5)). Everything is little endian.
+A `str` is a `u16` length and that many bytes of UTF-8; `labels` are COUNT `u32`, then COUNT pairs of
+NAME `str` and VALUE `str`, in the order of their names' bytes, no name twice.
+
+`ingest` alone writes the file, by appending. A reader opens it for reading only and takes no lock.
+
+### Its records
+
+The file is records, one after another from its first byte:
+
+| Field | Type | Meaning |
+|---|---|---|
+| CRC | `u32` | CRC-32, as in zlib and gzip, of LSN, TYPE and PAYLOAD, in this order. LENGTH is not in it |
+| LENGTH | `u32` | bytes of PAYLOAD, at most 65,536 |
+| LSN | `u64` | where this record begins in `audit.log`. It is no place in the WAL |
+| TYPE | `u8` | 15: AUDIT_HEADER; 16: AUDIT |
+| PAYLOAD | LENGTH bytes | |
+
+The fields before PAYLOAD take 17 bytes, and the next record begins 17 + LENGTH further on. A record is valid
+if all of it is there, LENGTH is within its bound, LSN is where the record begins, and the CRC fits.
+
+**The first record is AUDIT_HEADER**, and there is no other of its type. Its payload has 17 bytes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| FORMAT | `u8` | 7 |
+| LOG_ID | 16 bytes | the log's id, the same in every file of the log |
+
+A reader refuses the whole file for any other FORMAT, and reads nothing after it: the number changes
+whenever a reader of the one before would misread the file. A payload of 16 bytes is a LOG_ID alone, from
+before there was a number, and is refused too.
+
+**All others are AUDIT**:
+
+| Field | Type | Meaning |
+|---|---|---|
+| FLAG | `u8` | 1: the write goes on in the next record; 0: it ends in this one |
+| PART | bytes, to the end | at least 1; with FLAG 1 exactly 65,535 |
+
+A *write* is what `ingest` appends at once: every entry of one bundle, for example. The PARTs of its
+records, joined, are its entries. An entry may begin in one record and end in another, so a
+reader joins the PARTs up to a FLAG of 0 before it reads any entry.
+
+**The end of the file.** A reader takes whole writes only. These two are no damage, and nothing of them is
+read, no SOURCE_LSN either:
+
+- *a torn tail*: the bytes at the end are no valid record;
+- *an unfinished write*: the last record has FLAG 1.
+
+`ingest` is writing just then, or it was killed as it wrote. In the second case its next start cuts
+the tail off and writes those entries again. A reader reads again later. An empty file, or one
+whose header is torn, is a log that is only being made.
+
+**Damage** is bytes that are no valid record with a valid one beginning at any later byte, a valid record
+of another TYPE, a FLAG over 1, a PART of another size than above, or entries that do not follow the
+next section. A reader decides nothing by such a file. It first reads the file once more, from the
+beginning: a start of `ingest` that cuts a tail and writes on during a read can look the same.
+
+### Its entries
+
+A write is entries, one after another, that use it up exactly:
+
+| Field | Type | Meaning |
+|---|---|---|
+| SOURCE_LSN | `u64` | the place in the WAL of the fact that the entry tells of |
+| KIND | `u8` | below |
+| LENGTH | `u32` | bytes of BODY |
+| BODY | LENGTH bytes | by KIND |
+
+SOURCE_LSN never goes down from one entry to the next, and entries can share one: the fact is first, then
+what followed from it. So a definition that replaced another is followed at its SOURCE_LSN by the
+end of the version it replaced. A reader that has no use for a kind skips LENGTH bytes. A KIND that is not
+here is damage, as format 7 has no other:
+
+| KIND | Name | BODY |
+|---|---|---|
+| 0 | TRANSITION: an alert changed state | CHECK `str`, VERSION `str`, GROUP `labels`, FROM `u8`, TO `u8`, CAUSE `u8`, TIMESTAMP `u64`, then by CAUSE, below |
+| 1 | CHECK_REMOVED | [a removed check](#a-removed-check-in-the-audit) |
+| 3 | SERIES_DROPPED_OPERATOR | AT `i64`, NOTE `str`, COUNT `u32`, then COUNT times `labels` |
+| 4 | SERIES_DROPPED_TTL | AT `i64`, COUNT `u32`, the lowest and the highest series id, each `u64` |
+| 5 | RETENTION_FORCED: a segment was deleted | START `u64`, END `u64`, AT `i64`, REASON `str` |
+| 6 | DELIVERED | [the DELIVERED record](#the-delivered-record) |
+| 7 | SCRAPING_LEADER_CHANGED | TIMESTAMP `u64`, HAS_PREVIOUS `u8`, CLUSTER `str`, LEADER `str`, with HAS_PREVIOUS 1 PREVIOUS `str`, then the sample behind it: `labels`, VALUE `f64` |
+| 8 | SCRAPERS_CONFIG_APPLIED | AT `i64`, ON `u8`, with ON 1 CLUSTER_LABEL `str`, REPLICA_LABEL `str`, FAILOVER_TIMEOUT_MS `u64` |
+| 9 | CHECK_QUARANTINED | AT `i64`, FAILED_LSN `u64`, HAS_CAUSE `u8`, IDENTITY `str`, with HAS_CAUSE 1 the sample: TIMESTAMP `u64`, VALUE `f64`, LSN `u64`, `labels`; then ERROR_TYPE `str`, ERROR_MESSAGE `str` |
+| 10 | DELIVERY_FAILED | AT `i64`, LSN `u64`, ABOUT `u8`, CHECK `str`, VERSION `str`, with ABOUT 0 GROUP `labels`; then ERROR_TYPE `str`, ERROR_MESSAGE `str` |
+| 11 | DELIVERY_RESTORED | AT `i64` |
+| 12 | SEGMENT_COMPACTED | START `u64`, END `u64`, SIZE `u64`, 32 bytes of SHA-256 |
+| 13 | SERIES_PHASE_CHANGED: a series moved in its check's lifecycle | CHECK `str`, VERSION `str`, FROM `u8`, TO `u8`, CAUSE `u8`, HAS_WINDOW `u8`, TIMESTAMP `u64`, SINCE `u64`, COUNT `u32`, then by CAUSE, below |
+| 14 | CHECK_DEFINED | [a definition](#a-definition-in-the-audit-and-in-a-snapshot) |
+
+2 was the list of the checks in force. It is retired, and never given to another entry.
+
+AT is wall clock and TIMESTAMP the time of a sample, or of the drop, both in ms since the epoch. FROM and TO
+are 0 OK and 2 FIRING, and in kind 13 also 1 PENDING and 3 RESOLVING. With CAUSE 0, a sample, follow the
+`labels` of its series and VALUE `f64`. With CAUSE 2, a dropped series, follow REASON `u8` (0: TTL, 1: an
+operator), NOTE `str` and the `labels` of the series. ABOUT is as in the DELIVERED record. With HAS_WINDOW 0
+SINCE and COUNT are 0.
+
+### An example
+
+An audit of 282 bytes. `up`, the smallest check below, is defined at LSN 900 of the WAL and removed at LSN 1200:
+
+```text
+cc cf 74 5b                               CRC
+11 00 00 00                               LENGTH 17
+00 00 00 00 00 00 00 00                   LSN 0
+0f                                        AUDIT_HEADER
+07                                        FORMAT 7
+00 01 02 03 04 05 06 07                   LOG_ID
+08 09 0a 0b 0c 0d 0e 0f
+
+01 4b 0e 91                               CRC
+aa 00 00 00                               LENGTH 170
+22 00 00 00 00 00 00 00                   LSN 34
+10                                        AUDIT
+00                                        FLAG 0: the write ends here
+84 03 00 00 00 00 00 00                   SOURCE_LSN 900
+0e                                        KIND 14, a definition
+9c 00 00 00                               LENGTH 156
+00                                        SIGNATURE 0, the name's first
+00 b2 32 f2 9a 01 00 00                   AT 1765000000000
+91 00                                     LENGTH 145, then the definition
+
+94 c6 89 e4                               CRC
+2c 00 00 00                               LENGTH 44
+dd 00 00 00 00 00 00 00                   LSN 221
+10                                        AUDIT
+00                                        FLAG 0
+b0 04 00 00 00 00 00 00                   SOURCE_LSN 1200
+01                                        KIND 1, a removed check
+1e 00 00 00                               LENGTH 30
+60 9c 33 f2 9a 01 00 00                   AT 1765000060000
+02 00 75 70                               CHECK "up"
+10 00 65 31 62 32 64 35 63 64             VERSION "e1b2d5cd41b197ca"
+34 31 62 31 39 37 63 61
+```
+
+A client that reads it has LOG_ID `00` to `0f`, READ_UP_TO 1200, and no definition in force. Had the last
+byte not come yet, the last record would be a torn tail: READ_UP_TO 900, and `up` in force
+at 900.
+
 ## A definition, in the audit and in a snapshot
 
 The stored form: the body of the audit's kind 14 since format 6, and the payload in a snapshot's

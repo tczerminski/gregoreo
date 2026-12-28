@@ -127,7 +127,7 @@ reads nothing (ADR
 |---|---|---|---|
 | Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.34 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
 | Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
-| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 s where each takes all of 10,000 | Yes, but for checks that take everything on a shard with more series than that. Nothing refuses such a bundle (ADR 0089) |
+| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 to 14.1 s where each takes all of 10,000, in runs on the same machine, the slower ones with other work beside them | Yes where each takes few series. Where each takes all of 10,000 there is no margin: some runs passed and some did not, and with more series none would. Nothing refuses such a bundle (ADR 0089) |
 
 The 33,554,432 bytes, half a segment, are the bound of the definitions that a client reports: a bundle
 that would leave more is refused. A start is not held to it.
