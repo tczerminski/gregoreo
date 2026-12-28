@@ -650,7 +650,7 @@ read past the newest end. It need not have written that fact, nor have read of i
 client's repeat is accepted with 1300 (rule 1), and with REPLACES 1300 it may then change `hot`. It
 replaces just what it had asked for.
 
-**Last, the room**, asked only when no report was refused, 18 before 12:
+**Last, the room**, asked only when no report was refused, in this order; the first that applies is the only one told:
 
 - 18: at most 100,000 checks may be defined, and all definitions in force together may have
   33,554,432 bytes. Both are counted in the state that the bundle would leave, so with 100,000
@@ -663,16 +663,16 @@ replaces just what it had asked for.
   order, and PLACE is of the first that goes past the limit, or past what there was if that is more.
   If both limits are passed, PLACE is the earlier of the two. So with 100,000 checks a bundle that
   defines `a`, defines `b` and removes `c` is refused at place 2.
-- 18 too, asked after those two: the definitions to be written may bring at most 1,000,000 pairs of a
-  check and a series that its matcher takes, by the series there are as the bundle is judged. A definition that is so
-  already brings none. A removal brings none, and makes no room here; nor does the definition that is replaced.
-  PLACE is of the first report with which the sum passes the bound. A bundle has one refusal of 18 at
-  most.
 - 12: what is written has to fit one record, 65,536 bytes. A bundle takes 12, and in it a first
   definition of d bytes d + 4, one that replaces another d + 12, and a removal of a name of n bytes
   n + 30. Reports that need no write take nothing. So 257 first definitions of 250 bytes fit, or 3 of
   the greatest. The sizes are here to plan by. Whether a bundle fits a client does not work out from
   them, as it cannot know which reports need a write: it reports the bundle, and reads 12.
+- 18 again, for the pairs: the definitions to be written may bring at most 1,000,000 pairs of a
+  check and a series that its matcher takes, by the series there are as the bundle is judged. A definition that is so
+  already brings none. A removal brings none, and makes no room here; nor does the definition that is replaced.
+  PLACE is of the first report with which the sum passes the bound. A bundle has one refusal of 18 at
+  most.
 
 **A lost answer.** `hot` is in force from 500. A client reports another threshold for it, with
 REPLACES 500. It is written at 900, the answer is lost, and the client reports the same bundle again:

@@ -168,9 +168,9 @@ again. The text says which of the two it was.
   2026-12-28. That limit is of the bundle and not of the state it leaves: a removal makes no room
   for it (ADR
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md), "At most
-  1,000,000 pairs a bundle"). It is asked after the two of the state.
-- **The room is asked last** (18, then 12), when nothing else is wrong. Otherwise a client would
-  divide a bundle that has to be mended.
+  1,000,000 pairs a bundle"). It is asked last of all, after the record (12).
+- **The room is asked last**, when nothing else is wrong: the limits of the state (18), one record (12), then
+  the pairs (18). Otherwise a client would divide a bundle that has to be mended.
 
 A refused bundle names every report at fault that the judging came to, not the first alone, so that
 one round mends them all.

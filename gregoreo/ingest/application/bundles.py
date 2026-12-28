@@ -44,25 +44,28 @@ def judge(
                     return place
         return None
 
-    # The rest of the room, and here: the domain knows no series. Not asked at a replay, or a
-    # shard whose series grew since would not start.
-    if (place := _too_many_pairs()) is not None:
-        text = (
-            f"no room: a bundle may bring at most {MAX_NEW_PAIRS} pairs of a new check and a series"
-            " that it takes; fewer checks to a bundle may pass"
-        )
-        return (BundleRefusal(place, RefusalCode.NO_ROOM, 0, text),)
-    # Last, and here: how much one record holds is the log's layout, which the domain does not
+    # First what one record holds, and here: that is the log's layout, which the domain does not
     # know. Asked of what is written and not of what was sent, as what is so already takes no
     # room. Options were as many records as it takes (a crash would leave a part of a bundle,
     # which its client was promised is whole or not there), to let `append_bundle` raise (it
     # does not know the places of the reports) or this. Cost: each fact is sized twice.
     over = log.fits([(fact, cited) for _, fact, cited in judged.written])
-    if over is None:
-        return judged
-    place, *_ = judged.written[over]
-    text = f"one record holds the {over} facts before this one, and not this one too"
-    return (BundleRefusal(place, RefusalCode.TOO_LARGE, 0, text),)
+    if over is not None:
+        place, *_ = judged.written[over]
+        text = f"one record holds the {over} facts before this one, and not this one too"
+        return (BundleRefusal(place, RefusalCode.TOO_LARGE, 0, text),)
+    # Then the pairs, and here: the domain knows no series. After the record, whose answer needs
+    # the sizes alone: a check may walk many series and take none, so the bound does not end the
+    # count, and 4,096 of them held `ingest` for 27.5 s to be refused for the record after all.
+    # Cost: a client may divide a bundle for its size, and then hear of its pairs. Not asked at
+    # a replay, or a shard whose series grew since would not start.
+    if (place_over := _too_many_pairs()) is not None:
+        text = (
+            f"no room: a bundle may bring at most {MAX_NEW_PAIRS} pairs of a new check and a series"
+            " that it takes; fewer checks to a bundle may pass"
+        )
+        return (BundleRefusal(place_over, RefusalCode.NO_ROOM, 0, text),)
+    return judged
 
 
 def lsns_of(judged: Judged, record: Sequence[Recorded[Bundle.Fact]]) -> tuple[int, ...]:

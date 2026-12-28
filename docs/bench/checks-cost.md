@@ -20,7 +20,9 @@ docker compose --profile dev run --rm dev uv run python -m bench checks-cost   #
 The bundles were measured later that day, when a running store began to take them. The bytes and
 counts of the other rows came out the same again. On 2026-12-28 each snapshot became 4 bytes shorter, as
 it no longer counts the checks that ended. The bytes are of that day, the seconds as before. That day
-too a bundle got its bound of 1,000,000 pairs, and the row D-all was measured anew.
+too a bundle got its bound of 1,000,000 pairs, and the row D-all was measured anew. The counts of the
+restarts and the sizes of the audits are of that day as well: the benchmark defines its checks through bundles of up to
+64,000 bytes since then, some more records than when a start wrote them.
 
 What the text says of shards that are in no row was measured on the same code by scripts of their
 own, which are not kept.
@@ -69,13 +71,13 @@ The same three shards, opened again with the same checks.
 
 | Row | Bytes read | Reads | Records | Writes | Seconds | Predicted |
 |---|---:|---:|---:|---:|---:|---|
-| R 100,000 × 250 bytes | 153,150,869 | 4,720 | 2,360 | 0 | 31.3 | the snapshot once |
+| R 100,000 × 250 bytes | 153,153,943 | 4,932 | 2,466 | 0 | 31.3 | the snapshot once |
 | R 2,048 × 16,384 bytes | 168,446,985 | 5,856 | 2,928 | 0 | 13.0 | the snapshot once |
-| R 100,000 × 335 bytes | 195,665,151 | 6,016 | 3,008 | 0 | 34.8 | the snapshot once |
+| R 100,000 × 335 bytes | 195,668,399 | 6,240 | 3,120 | 0 | 34.8 | the snapshot once |
 
 The prediction was wrong. A start reads each segment of the hot tail twice, once to check every
 record and once to replay it, and the head of each, up to the end of its snapshot, once more.
-In the first row the closed segment has 25,411,640 bytes, 169 of them its head, and the active
+In the first row the closed segment has 25,413,177 bytes, 169 of them its head, and the active
 one, which is a head alone, 34,109,140: twice the first, 169, and three times the second.
 
 These are the log's segments only. A start also reads two other files, which are not in the
@@ -83,10 +85,10 @@ rows: `audit.log`, whole, and the series catalog. The audit has an entry for eac
 
 | Shard | `audit.log`, read once | Catalog, read twice |
 |---|---:|---:|
-| 1,000 × 250 bytes | 274,160 | 237 |
-| 100,000 × 250 bytes | 27,414,056 | 237 |
+| 1,000 × 250 bytes | 274,124 | 237 |
+| 100,000 × 250 bytes | 27,408,008 | 237 |
 | 2,048 × 16,384 bytes | 33,615,912 | 16,127 |
-| 100,000 × 335 bytes | 35,918,700 | 322 |
+| 100,000 × 335 bytes | 35,910,384 | 322 |
 
 So of the segments a start reads the hot tail alone, as ADR
 [0042](../adr/0042-local-recovery.md) asks, and the audit grows with every definition there

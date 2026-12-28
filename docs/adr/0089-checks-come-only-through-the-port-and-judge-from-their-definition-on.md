@@ -208,11 +208,10 @@ restored.
 thread:
 
 1. **It is judged** (ADR 0088), against the log's end. The clock is read once, for the time of all its
-   facts. Then
-   the pairs of a check and a series that it would bring are counted (18, "At most 1,000,000 pairs a
-   bundle" below). Last comes what only the log knows: whether one record holds the facts to be
-   written (12, at the place of the first report with no room). A refused bundle ends here. Nothing was changed, in
-   memory or on the medium, and no check was built.
+   facts. Then comes what only the log knows: whether one record holds the facts to be written (12, at
+   the place of the first report with no room). Last the pairs of a check and a series that it would bring
+   are counted (18, "At most 1,000,000 pairs a bundle" below). A refused bundle ends here. Nothing was
+   changed, in memory or on the medium, and no check was built.
 2. **One record, one sync** (ADR 0087). A crash before the end of it leaves nothing of the bundle.
 3. **Each fact is applied**, in the client's order: the life it ends is over, with a closing at its own
    LSN, and the life it defines begins. A check that raises as it begins adds its `CheckQuarantined`,
@@ -290,12 +289,18 @@ What the bound costs:
 - **A check that takes more than 1,000,000 series cannot be defined on that shard at all.** Dividing the
   bundle does not help it, only a narrower matcher.
 - **The same bundle may pass today and be refused tomorrow**, as series come.
-- **The matching is done twice**, once to count and once to build.
-- **A refusal can cost more than it did.** The pairs are asked before the record's size (12). A matcher of
-  labels that many series have, and none all together, brings no pair and walks the series of its rarest label.
-  4,096 checks with two labels, on a shard where half of 100,000 series have one and half the other, held the loop for 27.5 s before they were
-  refused with 12. No bound counts these steps. Asked after the record, at most some 430 definitions would
-  be counted, but a client would be told to divide a bundle for its bytes, and then again for its pairs.
+- **The index is walked twice**, once to count and once to build. A bundle is rare, so nothing is kept from
+  the first walk for the second.
+- **Whoever is over both bounds is told twice**: first to divide the bundle for its bytes (12), then for its
+  pairs. The option was to count the pairs first. But a matcher of labels that many series have, and none
+  all together, brings no pair and still walks the series of its rarest label, so no bound of pairs ends
+  that. 4,096 such checks over 100,000 series held the loop for 27.5 s, to be refused with 12
+  after all. What a record holds is worked out from the sizes alone.
+
+**What stays** is the walk of such checks where one record holds them. The worst is 440 checks whose labels are each
+common and never together. They bring 0 pairs, are accepted, and take 1.0 s over 10,000 series and 9.3 s
+over 100,000 (internal numbers), near the ten seconds of a client. Accepted: such definitions match nothing,
+the time grows with the series and the definitions, and the bound is there for the memory and the building.
 
 **Still not bounded:** several bundles one after another, and series that come after the definitions.
 Samples are taken in between such bundles, but the memory adds up.
