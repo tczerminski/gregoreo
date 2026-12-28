@@ -9,6 +9,7 @@ over random histories are in tests/test_two_clients_machine.py.
 """
 
 import hashlib
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
@@ -47,6 +48,7 @@ from tests.reported_kinds import (
     ENDED_ELSEWHERE,
     LOG_ID,
     OF_ONE_IDENTITY,
+    OF_OTHER_SEMANTICS,
     ONE_IDENTITY,
     REMOVED,
     Entry,
@@ -208,9 +210,19 @@ def test_another_definition_of_the_identity_in_force_is_refused(held: bytes, oth
     # With its bundle, as for any other fault.
     assert refused(shard.judge(define(NEW), define(other, 500))) == [(2, INVALID_CONTENT, 0)]
     assert refused(shard.judge(define(other, 500), define(NEW))) == [(1, INVALID_CONTENT, 0)]
-    # It does not fit what is in force: that is said first.
-    for replaces in (0, 499, END + 1):
-        assert refused(shard.judge(define(other, replaces))) == [(1, ANOTHER_IN_FORCE, 500)]
+    # Whatever it says that it replaces: no REPLACES would make it pass. So it is about no
+    # check, and a sound report about the same one is judged as if it stood alone.
+    for replaces in (0, 499, 500, END + 1):
+        lie = define(other, replaces)
+        assert refused(shard.judge(lie)) == [(1, INVALID_CONTENT, 0)]
+        for sound in (define(UP, 500), define(held), remove("up", 500)):
+            assert refused(shard.judge(lie, sound)) == [(1, INVALID_CONTENT, 0)]
+            assert refused(shard.judge(sound, lie)) == [(2, INVALID_CONTENT, 0)]
+        late = define(UP, 499)
+        assert refused(shard.judge(lie, late)) == [
+            (1, INVALID_CONTENT, 0),
+            (2, ANOTHER_IN_FORCE, 500),
+        ]
     # The bytes in force are no news, and a definition of another identity is one like any.
     for replaces in (0, 500):
         assert shard.judge(define(held, replaces)) == entities.Judged((), {1: 500})
@@ -282,9 +294,16 @@ BUNDLES: dict[str, tuple[Bundle.Report, ...]] = {
 def test_beyond_the_end_nothing_else_is_judged(bundle: tuple[Bundle.Report, ...]) -> None:
     shard = Shard(defined(HOT_60, 500), *ENDED_ELSEWHERE)
     verdict = shard.judge(*bundle, read_up_to=END + 1)
-    assert refused(verdict) == [(1, ENDED_SINCE_READ, 1200)]
+    assert refused(verdict) == [(1, ANOTHER_LOG, 0)]
+    # One code for a log that is not the client's, and the text says how it is known.
+    assert isinstance(verdict, tuple)
+    [longer] = verdict
+    assert {str(END), str(END + 1)} <= set(re.findall(r"\d+", longer.text))
     verdict = shard.judge(*bundle, read_up_to=END + 1, log_id=bytes(16))
     assert refused(verdict) == [(1, ANOTHER_LOG, 0)]
+    assert isinstance(verdict, tuple)
+    [another] = verdict
+    assert not {str(END), str(END + 1)} & set(re.findall(r"\d+", another.text))
     # At the end it is judged as if it had not said where it read.
     at_the_end = shard.judge(*bundle)
     if len(bundle) == 3:
@@ -320,6 +339,21 @@ def test_what_is_written_and_what_is_so_already_keep_their_places() -> None:
         (5, fact(HOT_65), (500,)),
     )
     assert verdict == entities.Judged(written, {2: 600, 3: 0})
+
+
+def test_a_report_that_is_not_valid_is_no_second_one_about_its_check() -> None:
+    """Whatever made it so, what it would do is not known, so it is about no check. Told of a
+    second report (17), a client would look for a fault in the sound one."""
+    shard = Shard(defined(HOT_60, 500))
+    for sound in (define(HOT_65, 500), define(HOT_60), remove("hot", 500)):
+        for lie in (define(b"{"), define(OF_OTHER_SEMANTICS, 500), remove("hot", 0)):
+            assert refused(shard.judge(lie, sound)) == [(1, INVALID_CONTENT, 0)]
+            assert refused(shard.judge(sound, lie)) == [(2, INVALID_CONTENT, 0)]
+            # Between two sound ones it hides neither from the other.
+            assert refused(shard.judge(sound, lie, sound)) == [
+                (2, INVALID_CONTENT, 0),
+                (3, ENTITY_TWICE, 0),
+            ]
 
 
 def test_names_that_differ_by_a_byte_are_two_entities() -> None:
@@ -382,7 +416,7 @@ def test_the_order_of_a_bundle_s_reports_does_not_change_its_verdict(
         return Counter((reports[place - 1], code, lsn) for place, code, lsn in refused(verdict))
 
     if read_up_to > END:
-        assert refused(one) == refused(two) == [(1, ENDED_SINCE_READ, 1200)]
+        assert refused(one) == refused(two) == [(1, ANOTHER_LOG, 0)]
     else:
         assert _by_report(bundle, one) == _by_report(other, two)
     event("accepted" if isinstance(one, entities.Judged) else "refused")

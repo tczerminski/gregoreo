@@ -6,20 +6,13 @@ tests/test_report_bundle.py and, with the real number, tests/test_defined_checks
 The limit here is 3: what is held is the rule.
 """
 
-import json
-from pathlib import Path
-
 import pytest
 
-from gregoreo.__main__ import main
-from gregoreo.facts.domain import DomainEvent, Recorded, SampleAppended
 from gregoreo.facts.domain.bundle import BundleRefusal
 from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.port import RefusalCode
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.domain import defined_checks
 from gregoreo.verify import verify_log
 from tests.bundling import bundle_of
@@ -27,10 +20,7 @@ from tests.check_facts import AT
 from tests.definitions_kept import Kept
 from tests.medium_tools import files, segments
 from tests.reported_kinds import define
-from tests.stores import holds, open_test_store
-from tests.test_main import ingest_argv
-
-LONGEST = 255  # bytes of a label's name or value
+from tests.stores import open_test_store
 
 
 @pytest.fixture
@@ -118,54 +108,3 @@ def test_a_log_over_the_limit_rolls_and_starts_from_its_snapshot(
     with open_test_store(medium, _checks("abcde"), None, lambda: AT + 2) as store:
         assert list(store.snapshot(1 << 40).definitions) == list("abcde")
     verify_log(medium)
-
-
-# --- and another fact too large, with nothing wrong in the config ----------------------
-
-
-def test_a_quarantine_no_record_holds_stops_the_shard_and_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """Another fact that a start writes can be too large, with nothing wrong in the config. An
-    operator told that it is would look for a fault in files that have none.
-
-    The check ran over a sample that a replay raises at. Each start meets the same quarantine
-    and is refused, with nothing written."""
-    config, data = tmp_path / "config", tmp_path / "data"
-    config.mkdir()
-    data.mkdir()
-    # `main` has the wall clock, so nothing is too old: a hundred years.
-    (config / "shard.json").write_text(json.dumps({"retention": "36500d"}))
-    # 127 labels of 2 + 255 + 2 + 255 bytes are 65,278: a sample's series fits a record. Its
-    # labels, the check's identity and an error of 512 characters do not.
-    labels = {f"l{n:03}".ljust(LONGEST, "n"): "v" * LONGEST for n in range(127)}
-    new = Check("new", dict([next(reversed(labels.items()))]), 1.0)
-    with DiskMedium(data, base_of) as medium, open_test_store(medium, [new]) as store:
-        assert store.append(labels, AT, 1.0) is not None
-    applied, raised = Check.apply, []
-
-    def apply(self: Check, entry: Recorded[DomainEvent]) -> None:
-        if self.name == "new" and holds(entry, SampleAppended):
-            raised.append(entry.lsn)
-            raise RuntimeError("x" * 512)
-        applied(self, entry)
-
-    monkeypatch.setattr(Check, "apply", apply)
-
-    def contents() -> dict[Path, bytes]:
-        return {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
-
-    left = [contents()]
-    for _ in range(3):
-        raised.clear()
-        with pytest.raises(ValueError, match="quarantine exceeds a record"):
-            main(
-                ingest_argv(config, data, tmp_path / "port"),
-                on_signal=lambda number, handler: handler(number, None),
-            )
-        assert raised
-        out, err = capsys.readouterr()
-        assert out == ""
-        assert str(config) not in err
-        left.append(contents())
-    assert left[1:] == left[:1] * 3

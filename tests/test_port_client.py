@@ -87,8 +87,6 @@ def test_it_counts_the_reports_of_a_sender_of_notifications(
         Acknowledged(3, ((7, 0),), ()),
         Acknowledged(2, (), ()),
         Acknowledged(2, ((7, 0),), (Refusal(3, 7, ""),)),
-        Acknowledged(2, ((7, 0),), (Refusal(0, 7, ""),)),
-        Acknowledged(2, ((7, 0),), (Refusal(2, 7, ""), Refusal(1, 7, ""))),
     ],
 )
 def test_it_refuses_an_acknowledgement_of_other_reports(

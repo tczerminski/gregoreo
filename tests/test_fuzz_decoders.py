@@ -4023,6 +4023,10 @@ _PORT_REFUSAL_TEXT = _PORT_TEXT | st.builds(
 )
 
 
+# Of the reports refused, which rise from 1: near each other, and up to the last there can be.
+_PORT_PLACES = st.integers(1, 5) | st.integers(1, 2**32 - 1)
+
+
 @st.composite
 def _port_blocks(draw: st.DrawFn) -> port.Block:
     samples = draw(st.lists(st.tuples(_PORT_VALUE, _PORT_U32), min_size=1, max_size=5))
@@ -4032,17 +4036,17 @@ def _port_blocks(draw: st.DrawFn) -> port.Block:
 
 @st.composite
 def _port_acknowledged(draw: st.DrawFn) -> port.Acknowledged:
-    refused = draw(
-        st.lists(
-            st.builds(
-                port.Refusal, _PORT_U32, st.sampled_from(port.RefusalCode), _PORT_REFUSAL_TEXT
-            ),
-            max_size=3,
-        )
-    )
+    codes = st.sampled_from(port.RefusalCode)
+    refused = [
+        port.Refusal(place, draw(codes), draw(_PORT_REFUSAL_TEXT))
+        for place in sorted(draw(st.sets(_PORT_PLACES, max_size=4)))
+    ]
     # Past the hundredth refusal no text is sent, so some lists go past it.
     if refused and draw(st.integers(0, 3)) == 0:
-        refused *= draw(st.integers(34, 102))
+        count = draw(st.integers(100, 306))
+        refused = [
+            dataclasses.replace(refused[at % len(refused)], place=1 + at) for at in range(count)
+        ]
     series = draw(st.lists(st.tuples(_PORT_U32, _PORT_U32), max_size=4))
     return port.Acknowledged(draw(_PORT_U64), tuple(series), tuple(refused))
 
@@ -4132,7 +4136,6 @@ def _port_accepted(draw: st.DrawFn) -> port.Frame:
 
 @st.composite
 def _port_refused(draw: st.DrawFn) -> port.Frame:
-    places = st.integers(1, 5) | st.integers(1, 2**32 - 1)
     refusals = tuple(
         bundle.BundleRefusal(
             place,
@@ -4140,7 +4143,7 @@ def _port_refused(draw: st.DrawFn) -> port.Frame:
             draw(_PORT_U64),
             draw(_PORT_REFUSAL_TEXT),
         )
-        for place in sorted(draw(st.sets(places, min_size=1, max_size=4)))
+        for place in sorted(draw(st.sets(_PORT_PLACES, min_size=1, max_size=4)))
     )
     if draw(st.integers(0, 3)) == 0:
         # Past the hundredth no text is sent, as in ACKNOWLEDGED.

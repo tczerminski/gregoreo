@@ -322,9 +322,8 @@ def _of_size(total: int) -> dict[str, str]:
         ),
         ((dict(NAME), 0), (dict(NAME), -1), RefusalCode.TIME_OUT_OF_RANGE),
         ((dict(NAME), 2**64 - 1), (dict(NAME), 2**64), RefusalCode.TIME_OUT_OF_RANGE),
-        ((_of_size(65_536), 0), (_of_size(65_537), 0), RefusalCode.TOO_LARGE),
     ],
-    ids=["labels", "name", "value", "value-in-bytes", "time-0", "time-u64", "record"],
+    ids=["labels", "name", "value", "value-in-bytes", "time-0", "time-u64"],
 )
 def test_the_last_sample_allowed_and_the_first_refused(
     allowed: tuple[dict[str, str], int], refused: tuple[dict[str, str], int], code: RefusalCode
@@ -383,6 +382,18 @@ def test_the_farthest_a_decision_can_be_from_its_sample(last_name_bytes: int, me
         assert (refusal_code(error), str(error)) == (RefusalCode.TOO_LARGE, message)
     finally:
         store.close()
+
+
+def test_a_record_of_samples_is_full_at_65_536_bytes() -> None:
+    # Through the log's encoder: the labels of a series that the port takes leave more room
+    # (tests/test_label_bound.py).
+    def _unit(total: int) -> list[SeriesDefined | SampleAppended]:
+        labels = Labels.of(_of_size(total))
+        return [SeriesDefined(SeriesId(1), labels), SampleAppended(SeriesId(1), Sample(0, 1.0))]
+
+    assert len(encode_events(_unit(65_536)).data) == 65_536
+    with pytest.raises(TooLargeForTheLog, match=r"^WAL - one sample's events exceed a record$"):
+        encode_events(_unit(65_537))
 
 
 # --- the types, where the bytes are made ------------------------------------------------

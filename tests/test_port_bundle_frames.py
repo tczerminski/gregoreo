@@ -317,6 +317,7 @@ def test_the_exchanges_of_bundles_are_all_there() -> None:
         "a first definition after an end is refused with 19",
         "an unknown fact kind ends the stream",
         "a bundle of another log is refused",
+        "a report that is not valid is about no check",
     }
 
 

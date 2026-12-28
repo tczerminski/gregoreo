@@ -9,10 +9,10 @@ again, and reports again by itself only if it read nothing new about the entitie
 bundle, three times at most. Else a person decides, from what is in force.
 
 The model is the list of the facts written. It is asked for the same verdict. And what the
-rule is for is asserted of the list alone, with no word of the rule: whoever wrote a fact
-knew every earlier one about its entity, and a bundle that was accepted once writes nothing
-when it comes again. From these two no change is undone by one who has not seen it, and no
-entity that ended comes back.
+rule is for is asserted of the list alone, with no word of the rule: whoever changed an entity
+named the fact in force, or had read past the newest end, and a bundle that was accepted once
+writes nothing when it comes again. From these two no change is undone by one who has not seen
+it, and no entity that ended comes back.
 
 Whatever passes is applied at the LSNs it would lie at, as a restart does: a fact that passes
 and that the lifecycle refuses would leave a log that does not open again. Two of the
@@ -47,7 +47,8 @@ from tests.reported_kinds import DEFINED, LOG_ID, OF_ONE_IDENTITY, Shard, define
 NAMES = ("hot", "new", "up")
 CONTENTS = {
     name: [up_with(name=b'"%s"' % name.encode(), threshold=t) for t in (b"0.5", b"1.5", b"2.5")]
-    # Of semantics nobody implements here: in force only since an earlier release.
+    # Of semantics nobody implements here: in force only since an earlier release, and never
+    # taken again.
     + [b'{"name":"%s","semantics":2}' % name.encode()]
     for name in NAMES
 }
@@ -96,17 +97,19 @@ class Model:
         if bundle.log_id != LOG_ID:
             return [(1, 20, 0)], []
         if bundle.read_up_to > end:
-            return [(1, 19, self.newest_end())], []
+            return [(1, 20, 0)], []
         refusals, answers = [], list[object]()
+        seen = set[str | None]()  # what the sound reports before this one are about
         for place, report in enumerate(bundle.reports, 1):
             name, ends = self._name_of(report), report.kind is not DEFINED
             now = self.in_force(end).get(name or "")
             lsn = now.lsn if now else 0
             twin = now is not None and {now.content, report.content} == set(OF_ONE_IDENTITY)
+            sound = name is not None and report.content not in OTHER_SEMANTICS and not twin
             code, said, answer = 0, 0, None
-            if name is None or (ends and not report.replaces):
+            if not sound or (ends and not report.replaces):
                 code = 16
-            elif name in [self._name_of(before) for before in bundle.reports[: place - 1]]:
+            elif name in seen:
                 code = 17
             elif report.replaces > end:
                 code, said = 15, lsn
@@ -118,8 +121,8 @@ class Model:
                 code, said = 15, lsn
             elif not now and bundle.read_up_to < self.newest_end():
                 code, said = 19, self.newest_end()
-            elif report.content in OTHER_SEMANTICS or twin:
-                code = 16
+            if code != 16:
+                seen.add(name)
             if code:
                 refusals.append((place, code, said))
             answers.append(answer)
@@ -150,13 +153,15 @@ REACHED = {
     "refused: 15 with the LSN in force",
     "refused: 15 with nothing in force",
     "refused: a REPLACES beyond the end of the log",
-    "refused: 16 before the rules",
-    "refused: 16 after the rules",
+    "refused: 16",
+    "refused: 16 with a sound report about the same check",
     "refused: another definition of the identity in force",
+    "refused: another definition of the identity in force, whose REPLACES is wrong too",
+    "refused: of semantics no longer implemented, in force",
     "refused: 17",
-    "refused: 19 after an end",
-    "refused: 19 beyond the end of the log",
-    "refused: 20",
+    "refused: 19",
+    "refused: 20 for the id",
+    "refused: 20 beyond the end of the log",
     "a bundle written in part",
     "a repeat with nothing changed",
     "a repeat after another client's change",
@@ -169,8 +174,7 @@ REACHED = {
     "a report again by itself, accepted",
     "left to a person",
     "left to a person after three tries",
-    "left to a person: the log has lost history",
-    "of semantics no longer implemented, no news",
+    "left to a person: not the log it read",
     "restored",
 }
 
@@ -323,15 +327,17 @@ class TwoClientsMachine(RuleBasedStateMachine):
             assert refused(verdict) == refusals
             for place, code, lsn in refusals:
                 self._refusal(sent, place, code, lsn)
-            # What a client can tell from the answer: it had read past the end of this log, which
-            # has lost history. Then nothing it read holds, and it does not go on by itself.
-            lost = any(code == 19 and lsn <= bundle.read_up_to for _, code, lsn in refusals)
-            assert lost == (bundle.log_id == LOG_ID and bundle.read_up_to > self.end)
-            by_others = {15, 19} >= {code for _, code, _ in refusals}
-            if by_others and fate == "answered":
+            # What a client can tell from the code alone: with 20 nothing that it read holds
+            # here, and it does not go on by itself. With 19 it reads on, as the end that it is
+            # told of lies past all it had read.
+            codes = {code for _, code, _ in refusals}
+            lost = bundle.log_id != LOG_ID or bundle.read_up_to > self.end
+            assert (codes == {20}) == (20 in codes) == lost
+            assert all(lsn > bundle.read_up_to for _, code, lsn in refusals if code == 19)
+            if fate == "answered":
                 if lost:
-                    self._reach("left to a person: the log has lost history")
-                else:
+                    self._reach("left to a person: not the log it read")
+                elif codes <= {15, 19}:
                     self.refused.append(sent)
             return
 
@@ -349,15 +355,10 @@ class TwoClientsMachine(RuleBasedStateMachine):
         if verdict.written and verdict.known:
             self._reach("a bundle written in part")
         for place in verdict.known:
-            self._known(bundle.reports[place - 1])
+            kind = "a definition" if bundle.reports[place - 1].kind is DEFINED else "a removal"
+            self._reach(f"so already: {kind}")
         sent.accepted = True
         self._write(sent, verdict)
-
-    def _known(self, report: Bundle.Report) -> None:
-        if report.content in OTHER_SEMANTICS:
-            self._reach("of semantics no longer implemented, no news")
-        kind = "a definition" if report.kind is DEFINED else "a removal"
-        self._reach(f"so already: {kind}")
 
     def _refusal(self, sent: Sent, place: int, code: int, lsn: int) -> None:
         if code == RefusalCode.ANOTHER_IN_FORCE:
@@ -365,29 +366,45 @@ class TwoClientsMachine(RuleBasedStateMachine):
                 self._reach("refused: a REPLACES beyond the end of the log")
             self._reach(f"refused: 15 with {'the LSN' if lsn else 'nothing'} in force")
         elif code == RefusalCode.INVALID_CONTENT:
-            content = sent.bundle.reports[place - 1].content
-            if content in OF_ONE_IDENTITY:
-                self._reach("refused: another definition of the identity in force")
-            sound = content in OTHER_SEMANTICS or content in OF_ONE_IDENTITY
-            self._reach(f"refused: 16 {'after' if sound else 'before'} the rules")
+            self._reach("refused: 16")
+            reports = sent.bundle.reports
+            report, name = reports[place - 1], name_of(reports[place - 1])
+            now = self.model.in_force(self.end).get(name or "")
+            if report.content in OF_ONE_IDENTITY:
+                assert now is not None
+                twin = "refused: another definition of the identity in force"
+                self._reach(twin)
+                if report.replaces != now.lsn:
+                    self._reach(f"{twin}, whose REPLACES is wrong too")
+            if now is not None and report.content == now.content:
+                self._reach("refused: of semantics no longer implemented, in force")
+            told = {place for place, code, _ in self.model.verdict(sent.bundle, self.end)[0]}
+            others = [name_of(r) for p, r in enumerate(reports, 1) if p not in told]
+            if name is not None and name in others:
+                self._reach("refused: 16 with a sound report about the same check")
         elif code == RefusalCode.ENDED_SINCE_READ:
-            beyond = sent.bundle.read_up_to > self.end
-            self._reach(f"refused: 19 {'beyond the end of the log' if beyond else 'after an end'}")
-            if sent.accepted and not beyond:
+            self._reach("refused: 19")
+            if sent.accepted:
                 self._reach("a repeat of a first definition that somebody ended")
+        elif code == 20:
+            beyond = sent.bundle.log_id == LOG_ID
+            self._reach(f"refused: 20 {'beyond the end of the log' if beyond else 'for the id'}")
         else:
             self._reach(f"refused: {code}")
 
     def _write(self, sent: Sent, verdict: entities.Judged) -> None:
         self.end += BEFORE_A_FACT
+        newest_end = self.model.newest_end()  # before the bundle: its own removals are no news
         for place, fact, cited in verdict.written:
             lsn, asked = self.end, sent.bundle.reports[place - 1]
             self.end += 40
-            # Of the list of facts alone: its client knew all there is about the entity, for
-            # it read so far or names the newest one.
-            knew = max(sent.bundle.read_up_to, asked.replaces)
-            assert self.model.news({fact.check}, knew) == []
+            # Of the list of facts alone: its client names the fact in force, or had read past
+            # the newest end.
             before = self.model.in_force(lsn).get(fact.check)
+            if before is None:
+                assert sent.bundle.read_up_to >= newest_end
+            else:
+                assert asked.replaces == before.lsn
             assert cited == (() if before is None else (before.lsn,))
             if isinstance(fact, CheckDefined):
                 assert (fact.definition, asked.kind) == (asked.content, DEFINED)

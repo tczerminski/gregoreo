@@ -472,11 +472,11 @@ def test_a_bundle_of_nothing_new_writes_nothing(shard: Shard) -> None:
 
 
 def test_a_bundle_may_say_it_read_up_to_the_very_end_of_the_log(shard: Shard) -> None:
-    """Its facts lie past that. One byte further is a log that lost history."""
+    """Its facts lie past that. One byte further is another log than the one it read."""
     shard.sample(1_000, 62.0)
     end = end_of(shard.store)
     beyond = shard.store.report_bundle(bundle_of(shard.store, define(UP), read_up_to=end + 1))
-    assert _refusals(beyond) == [(1, 19, 0)]
+    assert _refusals(beyond) == [(1, 20, 0)]
     assert shard.store.report_bundle(bundle_of(shard.store, define(UP), read_up_to=end)) == (
         end + FIRST,
     )
@@ -745,9 +745,7 @@ def test_a_bundle_of_another_log_or_of_a_longer_one_leaves_everything(shard: Sha
     refusing.refuses(bundle_of(shard.store, *refusing.good, log_id=bytes(16)), (1, 20, 0))
     refusing = _Refusing(_fresh(shard))
     beyond = end_of(refusing.shard.store) + 1
-    refusing.refuses(
-        bundle_of(refusing.shard.store, *refusing.good, read_up_to=beyond), (1, 19, refusing.end)
-    )
+    refusing.refuses(bundle_of(refusing.shard.store, *refusing.good, read_up_to=beyond), (1, 20, 0))
 
 
 def _fresh(shard: Shard) -> Shard:

@@ -14,8 +14,9 @@ import pytest
 from gregoreo.facts.domain.bundle import BUNDLE_FACTS, Bundle
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.ingest.domain import entities
-from tests.check_facts import AT, HOT_60, HOT_70, NEW, UP
+from tests.check_facts import AT, HOT_60, HOT_65, HOT_70, NEW, UP
 from tests.reported_kinds import (
+    BEFORE,
     END,
     ENDED_ELSEWHERE,
     KINDS,
@@ -170,11 +171,9 @@ def test_read_up_to_beyond_the_end_refuses_the_whole_bundle(kind: Kind) -> None:
     shard = Shard(kind.before, *ENDED_ELSEWHERE)
     for report in (kind.reported(500), kind.reported(0), kind.reported(1, b"\xff")):
         verdict = shard.judge(report, define(UP), read_up_to=END + 1)
-        assert refused(verdict) == [(1, ENDED_SINCE_READ, 1200)]
+        assert refused(verdict) == [(1, ANOTHER_LOG, 0)]
     assert isinstance(shard.judge(kind.reported(500)), entities.Judged)
-    assert refused(Shard().judge(kind.reported(500), read_up_to=1, end=0)) == [
-        (1, ENDED_SINCE_READ, 0)
-    ]
+    assert refused(Shard().judge(kind.reported(500), read_up_to=1, end=0)) == [(1, ANOTHER_LOG, 0)]
 
 
 @every_kind
@@ -198,29 +197,28 @@ def test_content_that_names_no_entity_is_refused(kind: Kind) -> None:
                 assert refused(verdict) == [(1, INVALID_CONTENT, 0)]
 
 
-@pytest.mark.parametrize(
-    ("kind", "content"),
-    [(k, k.not_valid) for k in KINDS.values() if k.not_valid is not None],
-    ids=[name for name, k in KINDS.items() if k.not_valid is not None],
-)
-def test_content_that_is_refused_is_refused_after_the_rules(kind: Kind, content: bytes) -> None:
-    """Which are asked first: its bytes may be in force since an earlier release, and
-    sent again they are no news."""
-    held = Shard(kind.before)
-    assert refused(held.judge(kind.reported(500, content))) == [(1, INVALID_CONTENT, 0)]
-    assert refused(Shard().judge(kind.reported(0, content))) == [(1, INVALID_CONTENT, 0)]
-    # A report that is refused by the rules is not looked into.
-    assert refused(held.judge(kind.reported(499, content))) == [(1, ANOTHER_IN_FORCE, 500)]
-    ended = Shard(*ENDED_ELSEWHERE)
-    verdict = ended.judge(kind.reported(0, content), read_up_to=1199)
-    assert refused(verdict) == [(1, ENDED_SINCE_READ, 1200)]
+def test_a_repeat_of_a_definition_that_only_an_earlier_release_took_is_refused() -> None:
+    """In force it runs nowhere here, so "it is so already" would tell its client that its check
+    works. Another definition may take its place, and it may be removed."""
+    shard = Shard(BEFORE, defined(OF_OTHER_SEMANTICS, 900, 500))
+    for replaces in (0, 500, 900, END + 1):
+        verdict = shard.judge(define(OF_OTHER_SEMANTICS, replaces))
+        assert refused(verdict) == [(1, INVALID_CONTENT, 0)]
+    for report in (define(HOT_65, 900), remove("hot", 900)):
+        assert isinstance(shard.judge(report), entities.Judged)
+        # And a repeat beside it says nothing against that one.
+        verdict = shard.judge(define(OF_OTHER_SEMANTICS, 900), report)
+        assert refused(verdict) == [(1, INVALID_CONTENT, 0)]
 
-    in_force = Shard(kind.before, defined(content, 900, 500))
-    for replaces in (0, 500, 900):
-        assert in_force.judge(kind.reported(replaces, content)) == entities.Judged((), {1: 900})
-    # And what is in force of an earlier release can be replaced and ended.
-    assert isinstance(in_force.judge(kind.reported(900)), entities.Judged)
-    assert isinstance(in_force.judge(remove("hot", 900)), entities.Judged)
+
+@every_kind
+def test_content_that_is_not_valid_is_refused_for_that_before_any_rule(kind: Kind) -> None:
+    """Its other faults would be told one by one, to a report that no change of them saves."""
+    ended = Shard(*ENDED_ELSEWHERE)
+    for content in kind.no_entity:
+        for replaces in (0, 700, END + 1):
+            verdict = ended.judge(kind.reported(replaces, content), read_up_to=1199)
+            assert refused(verdict) == [(1, INVALID_CONTENT, 0)]
 
 
 @every_kind
@@ -256,28 +254,22 @@ def test_a_second_report_about_one_entity_refuses_the_bundle(first: str, second:
 
 
 @ends
-def test_a_report_s_own_fault_is_named_before_that_it_is_the_second(kind: Kind) -> None:
-    """One place has one code. And a report that is refused is about its entity all the same."""
+def test_a_report_s_own_fault_is_named_in_place_of_that_it_is_the_second(kind: Kind) -> None:
+    """One place has one code, and what names no fact to end is about no entity."""
     shard, nothing = Shard(kind.before), kind.reported(0)
     twice = [(1, INVALID_CONTENT, 0), (2, INVALID_CONTENT, 0)]
     assert refused(shard.judge(nothing, nothing)) == twice
     assert refused(shard.judge(define(HOT_60), nothing)) == [(2, INVALID_CONTENT, 0)]
-    assert refused(shard.judge(nothing, define(HOT_60))) == [
-        (1, INVALID_CONTENT, 0),
-        (2, ENTITY_TWICE, 0),
-    ]
+    assert refused(shard.judge(nothing, define(HOT_60))) == [(1, INVALID_CONTENT, 0)]
 
 
-def test_content_that_is_refused_is_about_the_entity_it_names_if_it_names_one() -> None:
-    """Of semantics not implemented a definition has a name all the same. Of those that are,
-    one that is not valid names nothing, however well its name can be seen."""
-    shard, sound = Shard(defined(HOT_60, 500)), define(HOT_70, 500)
-    unnamed = define(HOT_70.replace(b'"type":"threshold"', b'"type":"another"'), 500)
-    assert refused(shard.judge(unnamed, sound)) == [(1, INVALID_CONTENT, 0)]
-    assert refused(shard.judge(define(OF_OTHER_SEMANTICS, 500), sound)) == [
-        (1, INVALID_CONTENT, 0),
-        (2, ENTITY_TWICE, 0),
-    ]
+@every_kind
+def test_content_that_is_not_valid_is_about_no_entity(kind: Kind) -> None:
+    shard, sound = Shard(kind.before), define(HOT_70, 500)
+    for content in kind.no_entity:
+        lie = kind.reported(500, content)
+        assert refused(shard.judge(lie, sound)) == [(1, INVALID_CONTENT, 0)]
+        assert refused(shard.judge(sound, lie)) == [(2, INVALID_CONTENT, 0)]
 
 
 # --- a data directory made again ------------------------------------------------------------------

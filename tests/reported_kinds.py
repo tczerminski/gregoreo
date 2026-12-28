@@ -142,8 +142,7 @@ class Kind:
     event: Bundle.Fact  # the fact that `content` becomes when it takes the place of `before`
     same: Recorded[CheckDefined] | None  # `content` in force already, at 900; None: it ends
     another: bytes | None  # other content about the same entity; None: there is none
-    no_entity: tuple[bytes, ...]  # content that names no entity
-    not_valid: bytes | None  # content that names the entity, and is refused
+    no_entity: tuple[bytes, ...]  # content that is not valid, and so names no entity
     greatest: tuple[int, bytes]  # the most bytes a frame may carry, and content of that size
     before: Recorded[CheckDefined] = BEFORE
     replaced: Recorded[CheckDefined] = REPLACED
@@ -165,8 +164,8 @@ KINDS: Mapping[str, Kind] = {
         event=CheckDefined("hot", HOT_65_IDENTITY.removeprefix("hot@"), HOT_65, AT),
         same=defined(HOT_65, 900, 500),
         another=HOT_70,
-        # A name can be seen in most of them. Of the semantics implemented a definition has one
-        # only if all of it is valid, of any other if its spelling, limits and name are.
+        # A name can be seen in most of them, but only a definition that a check can be built
+        # from here is about one.
         no_entity=(
             b"{",
             b"",
@@ -175,11 +174,11 @@ KINDS: Mapping[str, Kind] = {
             HOT_65 + b" ",
             HOT_65.replace(b'"type":"threshold"', b'"type":"another"'),
             HOT_65.replace(b'"semantics":1', b'"semantics":0'),
+            OF_OTHER_SEMANTICS,
             OF_OTHER_SEMANTICS + b" ",
             b'{"a":' + b"[" * 32 + b"]" * 32 + b',"name":"hot","semantics":2}',
             b'{"name":"","semantics":2}',
         ),
-        not_valid=OF_OTHER_SEMANTICS,
         greatest=(16_384, up_of_size(16_384)),
     ),
     "a removal of a check": Kind(
@@ -189,7 +188,6 @@ KINDS: Mapping[str, Kind] = {
         same=None,
         another=None,
         no_entity=(b"\xff", b"ho\xc3"),
-        not_valid=None,
         greatest=(255, b"n" * 255),
     ),
 }

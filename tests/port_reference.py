@@ -158,7 +158,10 @@ BUNDLE_REPORT = then(
 )
 
 
-def _fit(refused: list[Means]) -> bool:
+def _as_sent(refused: list[Means]) -> bool:
+    """By rising place from 1, and with texts of the sizes that are sent."""
+    if not rising([0, *(refusal["place"] for refusal in refused)]):
+        return False
     sizes = [len(refusal["text"].encode()) for refusal in refused]
     return max(sizes[:100], default=0) <= 256 and not any(sizes[100:])
 
@@ -172,7 +175,7 @@ def _read_acknowledged(body: io.BytesIO) -> Means:
     up_to, series, refused = U64.read(body), U32.read(body), U32.read(body)
     learnt = [SERIES.read(body) for _ in range(series)]
     refusals = [REFUSAL.read(body) for _ in range(refused)]
-    must(_fit(refusals), "the text of a refusal is too long")
+    must(_as_sent(refusals), "a text too long, or places that do not rise from 1")
     return {"up_to": up_to, "series": learnt, "refused": refusals}
 
 
@@ -186,7 +189,7 @@ ACKNOWLEDGED = Layout(
 )
 REFUSED = judged(
     fields(up_to=U64, refused=counted(BUNDLE_REFUSAL, least=1)),
-    lambda m: _fit(m["refused"]) and rising([0, *(one["place"] for one in m["refused"])]),
+    lambda m: _as_sent(m["refused"]),
     "a text too long, or places that do not rise from 1",
 )
 CAUSES = counted(fields(fact=U64, time=I64, value=F64, series=ORDERED_LABELS), most=1, count=U8)

@@ -305,7 +305,6 @@ ENDINGS = {
     "UP_TO one short": says(ack(3)),
     "UP_TO one over": says(ack(5)),
     "a series in answer to ids": says(ack(4, (7, 0))),
-    "a place of 0": says(ack(4, refused=(Refusal(0, 7, "late"),))),
     "a place past the frame": says(ack(4, refused=(Refusal(3, 7, "late"),))),
     "a place in the frame and one past it": says(
         ack(4, refused=(Refusal(1, 7, "late"), Refusal(3, 7, "late")))

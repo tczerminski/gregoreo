@@ -37,15 +37,17 @@ def medium() -> MemoryMedium:
 
 
 def test_samples_alone_lead_to_a_delivery_too_large_for_the_log(medium: MemoryMedium) -> None:
-    group = wide(240)
-    series = CPU | group
+    series = CPU | wide(230)
+    # Ten more that the series lacks, with an empty value each in the group: together they are
+    # more than the labels of a series may be.
+    group = [*wide(230), *(f"m{i:03}".ljust(255, "n") for i in range(10))]
 
     def second() -> Check:  # a new one for each start: a check holds its state
-        return WideCheck("cpu", CPU, 0.9, debounce=Samples(2), independent_by=list(group))
+        return WideCheck("cpu", CPU, 0.9, debounce=Samples(2), independent_by=group)
 
     # A record holds the group once with room to spare, and not twice. So the sample that
     # both defines the series and fires is refused, and its alert is never owed.
-    at_once = WideCheck("cpu", CPU, 0.9, independent_by=list(group))
+    at_once = WideCheck("cpu", CPU, 0.9, independent_by=group)
     with opened(MemoryMedium(), [at_once]) as store:
         assert refusals(list(store.append_batch([(series, 1, 1.0)]).rejected)) == [(0, 12)]
         assert names(store) == []

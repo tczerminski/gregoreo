@@ -203,6 +203,9 @@ def test_every_refusal_of_a_bundle_is_told(path: Path) -> None:
             client, store, define(b"{"), define(HOT_65, hot + 1), define(HOT_70), define(UP)
         )
         assert told(answer) == (5, [(1, 16, 0), (2, 15, hot), (3, 17, 0)])
+        # The first is not valid, so the second is the only one about the check.
+        answer = reported(client, store, remove("hot", 0), define(HOT_65, hot))
+        assert told(answer) == (7, [(1, 16, 0)])
 
 
 def test_up_to_counts_every_report_of_every_frame(path: Path) -> None:
@@ -351,7 +354,7 @@ def test_a_bundle_is_judged_at_its_place_in_the_stream(
         assert (end > end_of(store)) == before
         if cited == "READ_UP_TO":
             bundle = Bundle(store.log_id, end + past, (define(UP),))
-            answer: Any = [(1, 19, 0)] if past else (end + FIRST,)
+            answer: Any = [(1, 20, 0)] if past else (end + FIRST,)
         else:  # of a definition that is in force already, so 15 can only be for the LSN cited
             bundle = Bundle(store.log_id, 0, (define(HOT_60, end + past),))
             answer = [(1, 15, hot)] if past else (hot,)
@@ -840,6 +843,46 @@ def test_what_one_client_removes_the_other_does_not_bring_back(path: Path) -> No
         removed_at = end_of(store) - 33
         assert told(one.report_bundle(first)) == (2, [(1, 19, removed_at)])
         assert [type(fact.event) for fact in Kept.of(medium).facts] == [CheckDefined, CheckRemoved]
+
+
+def test_a_client_that_lost_an_answer_may_name_the_fact_that_another_wrote_since(
+    path: Path,
+) -> None:
+    """A defines and its answer is lost, B removes, C defines the same bytes. A repeats, and is
+    told the LSN of C's fact, as that is what is in force. By that LSN it then redefines, though
+    all it ever read is the empty log.
+
+    That undoes nobody's change unseen: a client changes an entity only if its report names the
+    fact in force, or it had read past the newest end. A names C's fact, and what is replaced
+    are the very bytes that A had asked for."""
+    medium = MemoryMedium()
+    with port_store(medium) as store, Loop(store, path) as loop:
+        a, b, c = loop.client(), loop.client(), loop.client()
+        first = Bundle(store.log_id, end_of(store), (define(HOT_60),))
+        a.report_bundle(first)
+        a.close()  # it never saw the answer
+        by_a = in_force(store)["hot"]
+        assert reported(b, store, remove("hot", by_a)).lsns == (end_of(store) - 33,)
+        [by_c] = reported(c, store, define(HOT_60)).lsns
+        assert by_c > by_a
+        a, before = loop.client(), files(medium)
+        assert a.report_bundle(first) == Accepted(1, (by_c,))
+        assert files(medium) == before
+        # Its own fact, which it might have read of in the audit, is not the one in force.
+        stale = Bundle(store.log_id, first.read_up_to, (define(HOT_70, by_a),))
+        assert told(a.report_bundle(stale)) == (2, [(1, 15, by_c)])
+        change = Bundle(store.log_id, first.read_up_to, (define(HOT_70, by_c),))
+        answer = a.report_bundle(change)
+        assert isinstance(answer, Accepted)
+        assert in_force(store) == {"hot": answer.lsns[0]}
+        facts = Kept.of(medium).facts
+        assert [type(fact.event) for fact in facts] == [
+            CheckDefined,
+            CheckRemoved,
+            CheckDefined,
+            CheckDefined,
+        ]
+        assert facts[-1].context == (by_c,)
 
 
 # --- what a client reads of the shard -----------------------------------------------------------------------------

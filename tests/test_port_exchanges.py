@@ -132,6 +132,7 @@ BUNDLES_LEAVE: dict[str, list[DomainEvent]] = {
     "a bundle of another log is refused": [DEFINED],
     "a first definition after an end is refused with 19": [DEFINED, REMOVED, DEFINED],
     "a removal and its repeat": [DEFINED, REMOVED],
+    "a report that is not valid is about no check": [DEFINED],
     "an unknown fact kind ends the stream": [DEFINED],
 }
 

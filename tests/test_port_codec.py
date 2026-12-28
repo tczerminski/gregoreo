@@ -478,6 +478,26 @@ def test_the_101st_refusal_has_no_text() -> None:
     assert [r.place for r in decoded.refused] == [r.place for r in late]
 
 
+def test_the_places_of_refused_samples_rise_from_1() -> None:
+    """A place given twice, or one of no report, leaves a client to guess which of its samples
+    are not in the log."""
+
+    def told(*places: int) -> bytes:
+        refused = b"".join(struct.pack("<IHH", place, 7, 0) for place in places)
+        # With a series learnt, whose number is no place.
+        return framed(128, struct.pack("<QIIII", 9, 1, len(places), 5, 0) + refused)
+
+    rising: list[tuple[int, ...]] = [(), (1,), (9,), (1, 2), (3, 7, 9), (1, 2**32 - 1)]
+    for places in rising:
+        frame = read(told(*places), from_ingest=True)
+        assert isinstance(frame, port.Acknowledged)
+        assert tuple(refusal.place for refusal in frame.refused) == places
+    for places in ((0,), (0, 1), (2, 1), (2, 2), (1, 3, 2), (1, 3, 3), (1, 2, 1)):
+        with pytest.raises(port.BadFrame) as refused:
+            read(told(*places), from_ingest=True)
+        assert refused.value.code is port.EndCode.BAD_BODY
+
+
 def test_a_text_on_the_101st_refusal_is_a_bad_body() -> None:
     def body(texts: int) -> bytes:
         return struct.pack("<QII", 101, 0, 101) + b"".join(

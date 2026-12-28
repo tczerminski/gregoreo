@@ -109,11 +109,14 @@ def not_owed(*places: int) -> list[tuple[int, int]]:
 
 # --- an alert so wide that its name leaves a record no room for a large receipt ------------
 
-_WIDE = {f"l{i:03}": "v" * 255 for i in range(240)}
+_WIDE = {f"l{i:03}": "v" * 255 for i in range(230)}
+# The check groups by these too, and the series has none of them: the group has each with an
+# empty value, so it is wider than the labels of any series may be.
+_LACKING = [f"m{i:03}".ljust(255, "n") for i in range(10)]
 # What a DELIVERED record of 64 KiB has left for the receipts of a wide alert, from the
 # layout (gregoreo/facts/docs/formats.md, "The DELIVERED record"): COUNT, the head, the check,
-# its version, the group's 240 labels and `host`, RECEIPT_COUNT.
-_WIDE_NAME = (2 + 3) + (2 + 16) + (4 + 240 * (2 + 4 + 2 + 255) + 2 + 4 + 2 + 1)
+# its version, the group's 230 labels, the 10 that the series lacks and `host`, RECEIPT_COUNT.
+_WIDE_NAME = (2 + 3) + (2 + 16) + (4 + 230 * (2 + 4 + 2 + 255) + 10 * (2 + 255 + 2) + 2 + 4 + 2 + 1)
 WIDE_ROOM = 65_536 - 4 - 19 - _WIDE_NAME - 2
 # And what a DELIVERY_FAILED record has left for the texts of the error: AT, LSN and KIND
 # come first, then the name, and each text stands behind its length.
@@ -121,7 +124,7 @@ WIDE_ERROR = 65_536 - (8 + 8 + 1) - _WIDE_NAME - 2 * 2
 
 
 def grouped() -> Check:
-    return WideCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, "host"])
+    return WideCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, *_LACKING, "host"])
 
 
 def owed_wide(medium: MemoryMedium, *, wide: Iterable[str], narrow: Iterable[str]) -> MemoryMedium:

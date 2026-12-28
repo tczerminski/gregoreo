@@ -433,8 +433,8 @@ def test_a_stored_definition_of_other_semantics_is_in_force_like_any() -> None:
     assert checks.state("up") is DEFINED
     assert checks.in_force("up") == defined(OTHER_SEMANTICS, 100)
     assert news(checks, remove("up", 100)) == removed("up", OTHER_VERSION, END, 100)
-    # Its bytes are refused as news (above). In force they are none.
-    assert news(checks, define(OTHER_SEMANTICS, 100)) is None
+    # Its bytes are refused, in force or not: "it is so already" would say that it runs.
+    assert refusals(judged(checks, define(OTHER_SEMANTICS, 100))) == [(1, INVALID_CONTENT, 0)]
 
     assert news(checks, define(UP, 100)) == defined(UP, END, 100)
     assert ended(checks, defined(UP, 200, 100)) == OTHER_SEMANTICS_IDENTITY
