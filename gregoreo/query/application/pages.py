@@ -28,7 +28,7 @@ from collections.abc import Collection, Mapping
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
-from gregoreo.query.application.alert_cards import definition_html, identity_title
+from gregoreo.query.application.alert_cards import definition_html
 from gregoreo.query.application.definitions import interpreted
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
@@ -175,7 +175,7 @@ def check_page(
         for entry in check["definitions"]:
             identity = entry["identity"]
             items.append(
-                f'<li><details><summary title="{esc(identity_title(identity, entry["source"]))}">'
+                f'<li><details><summary title="{esc(identity)}">'
                 f"{icon('settings')}{esc(screen_text(identity))}</summary>"
                 f"{definition_html(entry['definition'], entry['note'])}</details></li>"
             )

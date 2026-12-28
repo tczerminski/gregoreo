@@ -33,7 +33,6 @@ answer and its first fact:
           "type": "threshold",
           ...
         },
-        "source": "config",
         "note": null
       },
       ...
@@ -130,12 +129,11 @@ is guessed from samples (the pending facts come with the next release)."""
 
 
 class DefinitionEntry(TypedDict):
-    """The definition that judged an alert: the LSN of its fact, where it came from, and a
-    note when it is not interpreted (`_definition`)."""
+    """The definition that judged an alert: the LSN of its fact, and a note when it is not
+    interpreted (`_definition`)."""
 
     lsn: int
     definition: ParsedDefinition
-    source: Literal["config"]
     note: str | None
 
 
@@ -146,7 +144,6 @@ class CheckDefinition(TypedDict):
     identity: str
     lsn: int | None
     definition: ParsedDefinition | None
-    source: Literal["config"] | None
     note: str | None
 
 
@@ -452,16 +449,13 @@ def _definition(lsn: int | None, definitions: Definitions) -> DefinitionEntry | 
     not interpreted (definitions.py); None when none is recorded.
 
     By LSN, so an alert reads beside the definition that judged it, and not beside another
-    of its identity (Explorer). `source` says where a check is defined, not where its
-    definition was read: the config, the one place there is.
-    """
+    of its identity (Explorer)."""
     found = None if lsn is None else definitions(lsn)
     if lsn is None or found is None:
         return None
     return {
         "lsn": lsn,
         "definition": found,
-        "source": "config",
         "note": why_not_interpreted(found),
     }
 
@@ -615,7 +609,6 @@ def check_of(view: ShardView, summary: CheckSummary, definitions: Definitions) -
             "identity": identity,
             "lsn": None,
             "definition": None,
-            "source": None,
             "note": not_recorded(identity),
         }
 

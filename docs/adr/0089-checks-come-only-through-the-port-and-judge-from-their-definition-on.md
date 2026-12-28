@@ -1,11 +1,9 @@
 # 89. Checks come only through the port, and judge from their definition on
 
-- Status: Accepted. The first half is built in part: a start builds its checks from the log, but
-  still writes what its config changes, and a running shard takes bundles through the port. That
-  definitions come through the port alone is planned.
+- Status: Accepted. The command that reports checks, `gregoreo checks`, is planned.
 - Date: 2026-12-27
-- Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (a check that comes
-  announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in
+- Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (no config has a check,
+  and one that comes announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in
   the snapshot), [0028](0028-a-check-is-one-alert.md) (no alert opens at a definition, and one is
   open only under a definition in force),
   [0031](0031-audit-log.md) (audit format 7),
@@ -17,8 +15,11 @@
   [0061](0061-one-word-per-state-one-colour-per-word.md) (versions have no hues),
   [0067](0067-facts-form-a-causal-dag.md) (no announcement, so no cause of one),
   [0069](0069-dead-code-is-a-gate.md) (what `subscribe` is kept for),
+  [0081](0081-compose-runs-a-container-per-process.md) (what a missing `./config` leaves out),
+  [0085](0085-a-checks-definition-is-a-fact.md) (a start defines nothing),
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) ("An announcement's cause is
-  the definition"), [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) (alerts of
+  the definition", and a start removes nothing),
+  [0087](0087-a-bundle-of-reported-facts-is-one-record.md) (a start writes no bundle), [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) (alerts of
   two definitions with one version are told apart)
 - Builds on: [0085](0085-a-checks-definition-is-a-fact.md) (a definition is a fact, whole),
   [0087](0087-a-bundle-of-reported-facts-is-one-record.md),
@@ -61,9 +62,6 @@ sample: in its record, with the cause `sample`.
 **A definition decides one thing:** the closing of the version it replaces, if there is one. Nothing is
 announced, so a definition is no cause of an alert: a decision's cause is `sample` or
 `series_dropped`, and nothing else.
-
-One rule holds for every definition, whether a start wrote it or a client reported it, as a replay
-cannot tell the two apart.
 
 ### What a user sees
 
@@ -175,12 +173,25 @@ silently does nothing) or this.
 A mismatch in a life that has ended writes no fact. It is no problem of today, and there is
 nothing left to take out.
 
-### The config only says what should be in force
+### No config has a check, and a start changes none
 
-`TimeSeriesStore` takes `definitions`, the canonical bytes by name, and `check_of`. It writes the
-facts that bring the log there, and `Lives` builds the checks from those facts as from any other.
-`None` leaves in force what the log says, and an empty mapping removes every check. A definition that is not
-acceptable, or two checks of one name, are refused before anything is written.
+What runs is what the log says. A definition or a removal enters the log through the ingest port alone,
+in a bundle, and a start writes neither. `ingest`'s config holds the shard's settings.
+
+| Option | For | Against |
+|---|---|---|
+| the config beside the port, as while this was built | a check in git runs after a restart, with no client | two writers: a start removed what a client had defined, and brought back what it had removed |
+| the config for a fresh shard alone | a first start with checks | the same files say something once and nothing later |
+| the port alone (chosen) | one way in, judged one way; a restart changes nothing | a shard has no check until a client defines one, and a config repo needs a client to bring it there |
+
+A config directory with anything by the name `checks` is refused (exit 2), before `shard.json` is read
+and before the data directory is touched. Passed over, it would hold checks that somebody takes to run.
+An empty directory is refused too: one rule, with nothing read to apply it. The refusal names the
+command to use.
+
+What only a start's own changes needed is gone with them: the facts worked out from a config, the refusal
+of a start for too many checks, several records for what one record cannot hold, and the `source` of a
+definition in the answers, which could only say `config`. Nothing says who reported a definition.
 
 The definitions in force may hold bytes that this release cannot run, written by another one. Such a
 check is quarantined at its definition (`InvalidDefinition`), once, and seen at `/status`. The others run.
@@ -215,17 +226,16 @@ may be durable by then and memory behind it. The process ends with no answer (AD
 [0072](0072-ingest-has-one-thread.md)), and the same bundle reported again is not written twice: each
 definition gets the LSN it was written at, and each removal 0, if nobody changed them since.
 
-**One way for a life to begin.** A start that writes its config's changes, a replay and a bundle apply a
-fact by the same code (`_change`), so what a bundle does live is what every later start does again. What
-differs is around it: a start may need several records and owes everything at its end, a bundle has
-one and owes its closings at once.
+**One way for a life to begin.** A replay and a bundle apply a fact by the same code (`_change`), so
+what a bundle does live is what every later start does again. What differs is around it: a start owes
+everything at its end, a bundle owes its closings at once.
 
 | What was open | The options | Decided |
 |---|---|---|
 | when a check is built | before the record, so that one that cannot be built refuses the bundle; after the sync | after. What a check does as it begins depends on the release and on the machine, and a replay has to meet it anyway. The definition itself was judged by `check_of` before |
 | a check that raises as it begins | refuse the bundle, which is durable by then; take the fact back with another one; accept it, with the check out | accept. It is a problem like any quarantine, at `/status` and in the audit, and the other checks of the bundle run |
 | a bundle that fills the segment | roll at its end, as a batch does; leave that to the next batch | leave it, as a report of deliveries does. Cost: the segment is longer by every bundle until the next batch. A shard that gets no samples meanwhile neither rolls nor runs retention, and a start replays all of it |
-| a bundle too large for a record | several records, as a start; refuse | refuse. "As a whole" is what its client was promised |
+| a bundle too large for a record | several records; refuse | refuse. "As a whole" is what its client was promised |
 
 **What it costs** is one step for each pair of a new check and a live series that it takes, found through
 the registry's index of label pairs. The series that no new check takes cost nothing, and the log is not read. The seconds are internal
@@ -266,8 +276,14 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
 - What `ingest` owes and what the audit says is owed can differ in one case only, a check that
   breaks its contract at a drop of series ([gotchas](../gotchas.md)).
 - Every alert that opens names the sample that opened it, in the log and in the audit.
-- A release that raises `EVALUATION_SEMANTICS` closes every open alert. Each opens again at its series'
-  next sample, or after its debounce.
+- A release that raises `EVALUATION_SEMANTICS` can run no check of the log. Its first start quarantines
+  every one of them, and what is open stays open. A client that defines a check anew closes its alerts,
+  and each opens again at its series' next sample, or after its debounce.
+- A fresh shard runs no check, and `ingest` does not say so. The status page does ("no checks yet").
+- A check whose quarantine fits no record, as its series has labels of nearly 64 KiB, stops every start,
+  and nothing frees the shard: a client can remove the check only from an `ingest` that runs. Planned: a bound on
+  a series' labels at the port
+  ([gotchas](../../gregoreo/ingest/docs/gotchas.md#a-quarantine-too-large-for-a-record-stops-every-start-and-nothing-frees-the-shard)).
 - **Too many checks opening at one sample refuse it, for as long as the series stays above.** A sample and
   what it decides are one record of at most 65,535 bytes (ADR 0049). A phase change takes 45 + n bytes and
   an alert change 33 + n + 4, for a check's name of n bytes. With names of 7 bytes, 682 checks that
@@ -277,7 +293,6 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
   also follow a definition, or a release with a new number, where the series stands above already. What to do about it is open
   ([gotchas](../../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
 - A series with no new sample opens nothing for a new check, however far over the threshold it stands.
-- A start with a new check reads the log no more than one with none.
 - An alert's page and answer show one definition, also when two of one version were in force one after
   the other. An alert that a definition closed does not say on its strip which version came next. Its
   timeline does, in the definition's row.

@@ -2,7 +2,9 @@
 
 - Status: Accepted; amended 2026-12-25 by
   [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` mounts the socket and has 30 s
-  to stop, and a test starts the stack
+  to stop, and a test starts the stack; amended 2026-12-28 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): a config has
+  no checks
 - Date: 2026-12-25
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md) (`ingest` is the only
   writer), [0052](0052-linux-only.md) (Linux only),
@@ -62,11 +64,11 @@ the standard library only. It is for trying gregoreo on one host, not for produc
 ## Consequences
 
 - The first try off Linux is one command, and the data outlives the containers.
-- **Without `./config` there are no checks, and nobody says so.** Compose makes an empty
+- **Without `./config` the defaults hold, and nobody says so.** Compose makes an empty
   directory for a missing one, and `ingest` runs with the defaults. Started by hand, it refuses
   a missing directory for that very reason, but it cannot tell an empty one from one that was
   never there. The README and `compose.yaml` say to make it first. A refusal of a config with
-  neither `shard.json` nor `checks/` would hold it, and is a change of `ingest` of its own.
+  no `shard.json` would hold it, and is a change of `ingest` of its own.
 - The services have no profile, so a bare `docker compose up` means gregoreo. The gates keep
   the profile `dev`.
 - Not decided here: a tag for a published image, traffic for a demo, and a health check.

@@ -80,7 +80,7 @@ def check_of(definition: bytes) -> Check:
     """
     # Never stricter under one semantics number: it also reads the definitions in the log
     # (`name_in`), and one it stopped accepting would read as damage. A stricter rule is
-    # asked at the way in alone (the config, later the port), or it raises
+    # asked at the way in alone (the port), or it raises
     # EVALUATION_SEMANTICS. Always raising it was the other option: every check would get a
     # new identity, its alerts closed and opened again, for a rule on label names, say.
     # Cost: a rule of the way in stands apart from these (docs/adr/0085).

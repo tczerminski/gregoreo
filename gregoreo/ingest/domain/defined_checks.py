@@ -35,12 +35,8 @@ MAX_CHECKS = 100_000
 # How many bytes all definitions in force may have together, for the same snapshot: half a
 # segment. Options were the count alone (100,000 of the greatest size, 16,384 bytes, make a
 # snapshot of 1.6 GB) or this beside it. Cost: of definitions of that size a shard holds
-# 2,048. It is asked of a bundle that a client reports, not of a start's config (`changes`).
+# 2,048.
 MAX_DEFINITIONS_BYTES = 33_554_432
-
-
-class TooManyChecks(ValueError):
-    """A config wants more names than MAX_CHECKS, a new one among them."""
 
 
 class DefinedChecks:
@@ -180,41 +176,6 @@ class DefinedChecks:
             (i, f"no room: at most {most} may be defined") for i, most in limits if i is not None
         ]
         return min(over, default=None)
-
-    def changes(
-        self, wanted: Mapping[str, bytes], at: int
-    ) -> list[tuple[CheckDefined | CheckRemoved, tuple[int, ...]]]:
-        """The facts, each with what it cites, that leave these definitions in force and no
-        other, `wanted` by name: the removals by name, then the definitions by name, in the
-        order they are to be written. `InvalidDefinition` for bytes that are not in force and
-        that `event` refuses, `TooManyChecks` when more than MAX_CHECKS are wanted and one of
-        them is a new name.
-
-        All are decided before the first is written, so that a refusal leaves the log as it
-        was. The removals come first: the names that go make room for those that come. A name
-        that gets another version has no removal, its definition ends the one before.
-
-        A start has read the whole log, so it asks nothing that `Entities.judge` asks of what a
-        client had read. Nor does it ask for MAX_DEFINITIONS_BYTES."""
-        gone = [
-            Bundle.Report(Bundle.FactKind.CHECK_REMOVED, held.lsn, name.encode())
-            for name, held in self.snapshot().items()
-            if name not in wanted
-        ]
-        came = []
-        for name in sorted(wanted):
-            held = self.in_force(name)
-            replaces = 0 if held is None else held.lsn
-            report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, replaces, wanted[name])
-            if not self.says(name, report):
-                came.append(report)
-        changes = [self.event(report, at) for report in (*gone, *came)]
-        # The removals are written first, so once the last new name is in, just what is wanted
-        # is in force: some new name finds no place exactly if that is over the limit. With no
-        # new name none is refused, as a log over the limit starts with the checks it has.
-        if len(wanted) > MAX_CHECKS and any(report.replaces == 0 for report in came):
-            raise TooManyChecks(f"{MAX_CHECKS} checks may be defined, {len(wanted)} are wanted")
-        return changes
 
     def apply(self, entry: Recorded[CheckDefined | CheckRemoved]) -> None:
         """Take in a fact of the log. `IllegalFact`, with nothing changed, for one that is never

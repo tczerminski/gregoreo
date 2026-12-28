@@ -46,10 +46,9 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`, at a start: it says which checks should be in force. A start writes
-the removal of each check that the config no longer has, then the definition of each one
-that is not in force (below), so no reader of the log needs the config to know what runs and
-by what rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). At `--socket` it makes
+settings from `--config`, at a start. No check is there: the log says what runs and by what
+rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)), and a start writes no
+fact about a check but the quarantine of one that it found out of order. At `--socket` it makes
 a socket file, which holds nothing
 and stays after a stop. Every other process reads what it writes, read-only.
 
@@ -135,20 +134,14 @@ At most 100,000 names may be defined, and all definitions together may have 33,5
 bundle that would leave more is refused (`room`, 18), unless it leaves no more than there was. `apply`
 never asks, so a log written under higher limits is still read.
 
-At a start the store asks it what the config changes (`changes`), after the replay and before the
-first write, so a config with too many checks is refused with the log as it was. The bytes are not
-asked of a config. Then it writes
-the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
-definitions by name. A name that gets another version has the definition alone. At the LSN of each,
-the version it ends is closed (`CheckClosing`), with nothing held of its alerts any more, and the
-one it begins judges the samples after it
+At the LSN of each fact the version it ends is closed (`CheckClosing`), with nothing held of its
+alerts any more, and the one it begins judges the samples after it
 (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
-The checks themselves are built from the definitions in the log (`Lives`), never from the config. A start with the checks that are in force writes nothing.
+The checks themselves are built from the definitions in the log (`Lives`), live and at a start.
 
-For each record, before the next: one write and one sync of the log; the quarantines of its checks
-that raised as they came; and one audit of all that, in several records if it is over 65,535 bytes.
-1,000 checks of 250 bytes are 4 records of the log and 7 of the audit. A cut leaves whole records, and
-the next start writes the rest.
+A bundle is one write and one sync of the log; the quarantines of its checks that raised as they
+came; and one audit of all that, in several records if it is over 65,535 bytes. 257 checks of 250
+bytes fill a record.
 
 ## Ports and adapters
 

@@ -125,8 +125,7 @@ class Log(ReadableLog, Protocol):
 
     def fits(self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         """How many of these facts, from the first, one `append_bundle` has room for; None if
-        for all. Asked by a start, whose facts may be more than one record holds, and of a
-        client's bundle, which is refused if they are.
+        for all. Asked of a client's bundle, which is refused if one record cannot hold it.
 
         Options were to let `append_bundle` divide them (a bundle is whole or refused, and its
         caller would not learn where one record ends), the bound in the domain (it is the

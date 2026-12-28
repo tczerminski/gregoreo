@@ -8,7 +8,7 @@
   which fact a report is, and all definitions together have a limit of bytes;
   amended 2026-12-27 by
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
-  a definition announces nothing
+  a definition announces nothing; amended 2026-12-28 by it too: a start writes neither fact
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),

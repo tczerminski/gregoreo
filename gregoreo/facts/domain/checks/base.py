@@ -160,7 +160,7 @@ class CheckClosing:
     the store can't know every alert it had open (a FIRING notified just
     before a crash may have no durable Delivered). One closing for all of
     them depends only on the log's facts, never on which checks
-    happen to be configured today.
+    happen to run today.
     """
 
     check: str

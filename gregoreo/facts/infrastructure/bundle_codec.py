@@ -215,10 +215,7 @@ def fact_lsns(lsn: int, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) ->
 
 def fits(facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
     """The index of the first fact that has no room in one record after those before it; None
-    if all have.
-
-    Stops there: a start asks it of all it has left, for each record it fills, and sizing the
-    rest each time would cost the square of their number."""
+    if all have."""
     ends = islice(fact_lsns(-HEADER_SIZE, facts), 1, None)  # as places in the payload
     return next((index for index, end in enumerate(ends) if end > MAX_PAYLOAD_SIZE), None)
 

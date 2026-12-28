@@ -314,8 +314,7 @@ definition (`CheckDefined`) or its removal (`CheckRemoved`). What a client sends
 *frame* of the kind a report is to become. `BUNDLE_FACTS` has a row for each kind
 (`Bundle.FactTraits`): the kind of *entity* it is about, whether it ends that entity, and how large
 its content may be in a frame. It is a *reported fact*, and of those the only ones a bundle holds:
-samples and deliveries have records of their own. A client reports them through the *ingest port*,
-and today a start does too, from the config.
+samples and deliveries have records of their own. A client reports them through the *ingest port*.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
@@ -412,7 +411,7 @@ audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
 *change of a check* it made. It begins the *life* of a check, and closes the alerts of the version
 before, if there was one (*closed by* `defined check`); it decides nothing else, and opens no alert. Not the same as in force: see *definition in force*. `ingest`
-writes one at a start for each configured check whose definition is not in force.
+writes one for a client that reports it, and none at a start.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 `ingest/domain/defined_checks.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
@@ -424,9 +423,7 @@ its definition (`Check.identity`). Change any parameter and it is a new
 identity, which starts fresh; what the old one was stays in the audit
 (*check defined*). Not the name alone: two versions of `cpu_high`
 are two identities. The threshold is held as a float (`Check.threshold`), the
-one value the version hashes and `evaluate` compares; the config refuses an
-integer threshold a float cannot hold exactly (`2**53 + 1`), naming the
-nearest float.
+one value the version hashes and `evaluate` compares.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Check language (planned).** gregoreo's own rule language, not PromQL
@@ -449,8 +446,8 @@ pass. A draft: its open issues are its Appendix A.
 **Check removed (`CheckRemoved`).** The fact that a check was removed: its name and
 version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
 `reported`, with one *role*, `defined`: the `CheckDefined` it ends. Written in a *bundle*, audited as a `CheckRemovedEntry` and shown as a *fact row*,
-`check_removed`. `ingest` writes one at a start for each name in force that the config no
-longer has; at its LSN the check gets its *check closing*.
+`check_removed`. `ingest` writes one for a client that reports it; at its LSN the check gets its
+*check closing*.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
@@ -607,7 +604,7 @@ and calls the `compose.run` of `deliver` and of `gateway`. Not a port and not an
 
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
-place of today's raise-on-first-error loading. Static (syntax, types,
+place of the first error alone, as `load_config` and `check_of` give it. Static (syntax, types,
 cycles, the state budget; fast enough for CI) and data-aware (matchers
 that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
@@ -806,8 +803,7 @@ makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UN
 again. *Entities* asks it, as the `Lifecycle` of a check, what is *in force*, which event a
 *bundle fact* becomes (`event`) and whether there is *room* (`room`), and gives it every definition
 and removal, live and on replay. It refuses a fact of a log that `ingest` never writes
-(`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start writes
-(`changes`), which refuses a config of more than 100,000 checks (`TooManyChecks`).
+(`IllegalFact`). A *quarantined* check is `DEFINED`.
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
@@ -975,8 +971,9 @@ by *`WallClockTicked`* facts, never by a timer. → [ADR 0059](adr/0059-notifica
 what the *series phase machine* (`SeriesPhaseMachine.evaluate`) decides, 1 today. It
 is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
-that decides differently for some input, it gives every check a new
-identity instead of a `DecisionMismatch`; kept by one that decides the
+that decides differently for some input: the release then runs no check of the
+number before, until a client defines it anew, under a new identity, and none meets a
+`DecisionMismatch`. Kept by one that decides the
 same. Bumped too if `check_of` is to refuse a definition it accepted
 ([ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)). Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
 [`check.py`](../gregoreo/facts/domain/checks/check.py)
@@ -1991,8 +1988,7 @@ one *frame* of *reported deliveries* or failures in one try, and says whether `i
 
 **Reported fact.** A *fact* in the WAL that a client reported, as against one `ingest` derived while
 it applied another. Before it is written it is a *report*. It has no *trigger*, only *context*, and
-cites nothing of its own record. Samples and deliveries come that way today. *Bundle facts* are
-reported by a start, from the config, and to a running store by a client through the port. Planned:
+cites nothing of its own record. Samples, deliveries and *bundle facts* come that way today. Planned:
 ticks, drops, acknowledgements of alerts.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)

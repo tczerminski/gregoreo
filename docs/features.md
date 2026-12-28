@@ -357,8 +357,8 @@ firing series stops.
 labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
 
-**Unique check names.** Decisions identify a check by name, so a config with
-two checks of one name is refused, with nothing written. `subscribe()` takes
+**Unique check names.** Decisions identify a check by name, so a name has one definition in
+force: another one replaces it. `subscribe()` takes
 no check, only plain projections, and refuses one that is quarantined.
 
 ### Notifications, at least once
@@ -433,26 +433,10 @@ caller hears; a crash in between is caught up at the next start. `store.audit()`
 
 `--config` is the shard's config repo (ADR
 [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)):
-reviewed, in git. Every file is strict: an unknown key, a wrong type or an
-unknown check type refuses the whole config and names the file.
+reviewed, in git. It holds the shard's settings and no check. It is strict: an
+unknown key or a wrong type refuses the config and names the file.
 
-Only `ingest` runs what the config says, and it reads it at a start. It writes the
-removal of each check that the config no longer has to the log (`CheckRemoved`), and then
-the definition of each one that is not in force (`CheckDefined`), as many to a record as fit (ADR
-[0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)). A start with the same
-checks writes neither. `query` and `explain` take the
-definitions from there, not from the config (ADR
-[0085](adr/0085-a-checks-definition-is-a-fact.md),
-[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). At most 100,000
-checks can be defined at once. An edited check is another check,
-with a definition of its own, and the alerts decided before the edit are still
-explained by the rule that decided them.
-
-A running shard takes definitions and removals through the ingest port, as one bundle that passes whole
-or not at all (ADR [0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md),
-[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
-No command reports one yet (planned), and the next start brings the checks back to what the config
-says.
+Only `ingest` reads it, at a start. `query` and `explain` need none.
 
 `shard.json`, every key optional:
 
@@ -467,67 +451,73 @@ says.
 A directory that holds `tenant.json`, the file's former name, is refused
 (ADR [0074](adr/0074-shard-not-tenant.md)).
 
-`checks/*.json`, one check per file. `threshold` is the only type (ADR
-[0043](adr/0043-one-check-type.md)):
+A directory with anything by the name `checks` is refused too, an empty directory
+included: `checks are not read from a config; define them with `gregoreo checks define``.
+
+### Checks
+
+A shard runs the checks that its log defines, and a fresh one runs none: its status page says "no
+checks yet", and `/status` says nothing about it. A client of the ingest port defines, replaces and
+removes them on a running shard, in bundles that pass whole or not at all (ADR
+[0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md),
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). Each
+definition is a fact of the log (`CheckDefined`), as each removal is (`CheckRemoved`), so a restart
+changes no check, whatever its config. `query` and `explain` take the definitions from there too (ADR
+[0085](adr/0085-a-checks-definition-is-a-fact.md),
+[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). An edited check is another
+check, with a definition of its own, and the alerts decided before the edit are still explained by the
+rule that decided them.
+
+No command reports a bundle yet (planned: `gregoreo checks define`, which reads a check from a file).
+At most 100,000 checks can be defined at once, in at most 33,554,432 bytes together.
+
+A definition is JSON in one spelling, its *canonical* form, with every key there. It is shown
+indented here:
 
 ```json
 {
   "type": "threshold",
+  "semantics": 1,
   "name": "cpu_high",
   "matcher": {
     "job": "api"
   },
   "threshold": 0.9,
-  "debounce": 3,
-  "resolve_debounce": "30s",
-  "max_gap": "1m",
+  "debounce": {
+    "samples": 3
+  },
+  "resolve_debounce": {
+    "ms": 30000
+  },
+  "max_gap": 60000,
   "independent_by": [
     "cluster"
   ]
 }
 ```
 
-| Key | Required | Meaning |
-|---|---|---|
-| `type` | yes | `"threshold"` |
-| `name` | yes | the check's name, unique in the config, at most 255 bytes of UTF-8: the ingest port has no room for more |
-| `matcher` | yes | an object of label names to values |
-| `threshold` | yes | a finite number, at most the largest float (1.7976931348623157e+308) in size; a sample above it is "above" |
-| `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |
-| `resolve_debounce` | no | the wait before resolving, in the same two forms; absent means resolve on the first sample at or below |
-| `max_gap` | no | a duration string only; a sample after a longer silence restarts a running wait |
-| `independent_by` | no | a list of label names: one alert per combination of their values |
+| Key | Meaning |
+|---|---|
+| `type` | `"threshold"`, the only one (ADR [0043](adr/0043-one-check-type.md)) |
+| `semantics` | the *evaluation semantics number*, 1 (ADR [0056](adr/0056-evaluation-semantics-number.md)) |
+| `name` | the check's name, at most 255 bytes of UTF-8: the ingest port has no room for more |
+| `matcher` | an object of label names to values |
+| `threshold` | a finite float; a sample above it is "above" |
+| `debounce` | the wait before firing: `samples`, a count per series from 1 to 2^32 - 1, or `ms`, a time; null fires on the first sample above |
+| `resolve_debounce` | the wait before resolving, in the same two forms; null resolves on the first sample at or below |
+| `max_gap` | milliseconds: a sample after a longer silence restarts a running wait; null for no limit |
+| `independent_by` | at most 8 label names: one alert per combination of their values. The key is left out if there are none |
 
-A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
-a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
-it for no debounce". The old keys `for_duration` and `resolve_for`, and
-`"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). A threshold is held as a float. An integer a float cannot hold exactly
-is refused as "not exact" (`'threshold' <n> is not exact as a float, the
-nearest is <float>`); one written with a fraction or an exponent loads as
-`float()` reads it. From 2^1024 - 2^970 up, whatever the spelling (an
-integer of 400 digits, `1e400`) and of either sign, it is refused as "too
-large". The tokens `NaN`, `Infinity` and
-`-Infinity`, which are no JSON numbers, as "the wrong type". See
-`gregoreo/ingest/application/config.py`.
+`canonical` in `gregoreo/facts/domain/checks/definition.py` writes these bytes of a `Check`, and
+`check_of` reads them.
 
 ### Running `ingest`
 
 ```sh
-mkdir -p config/checks data run
+mkdir -p config data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
-}
-JSON
-cat > config/checks/cpu_high.json <<'JSON'
-{
-  "type": "threshold",
-  "name": "cpu_high",
-  "matcher": {
-    "__name__": "cpu"
-  },
-  "threshold": 0.9
 }
 JSON
 uv run python -m gregoreo ingest --config config --data data --socket run/port
@@ -562,7 +552,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the frame in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one of more than 100,000 checks included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one with `checks` in it included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |

@@ -47,13 +47,13 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from bench.defining import define
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import (
     AlertChanged,
     Check,
     Samples,
     SeriesPhaseChanged,
-    canonical,
 )
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -112,8 +112,8 @@ def _run(
         # their size doesn't depend on the value, but the sizes then repeat.
         # The bytes don't: each store gets a random log id.
         writer = LogWriter(medium, SEGMENT_SIZE)
-        definitions = {check.name: canonical(check) for check in checks}
-        with TimeSeriesStore(writer, clock=lambda: 0, definitions=definitions) as store:
+        with TimeSeriesStore(writer, clock=lambda: 0) as store:
+            define(store, checks)
             for batch in _scrapes(series, samples, shape):
                 store.append_batch(batch)
         names = medium.names()

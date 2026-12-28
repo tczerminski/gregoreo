@@ -405,7 +405,7 @@ def mismatched(
     # The identities only once a mismatch is found: this runs at every
     # dispatched entry and every batch's end, and almost always finds
     # nothing, so reading every check's identity first was work per sample
-    # for every check configured.
+    # for every check there is.
     running: dict[str, DecidingProjection] | None = None
     for m in found:
         if m is None:

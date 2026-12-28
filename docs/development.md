@@ -230,8 +230,8 @@ Four more markers are left out of the plain run too:
   torn last line. `tests/test_gateway_process.py` runs the gateway before an
   `ingest` that is killed and stopped. `tests/test_processes_together.py` and
   `tests/test_processes_killed.py` run all four together and kill them, at chosen points and at
-  random ones. `tests/test_config_changed_while_running.py` starts `ingest` again with other checks
-  while samples come.
+  random ones. `tests/test_checks_changed_while_running.py` changes the checks of a running
+  `ingest` while samples come.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about

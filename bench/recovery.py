@@ -144,7 +144,7 @@ def summary(runs: Sequence[dict[str, Any]], measures: Sequence[str]) -> dict[str
 def _config(segment_size: int) -> Config:
     # The same config at build and at every start: another one would make the
     # start write what changed, and those writes would be timed too.
-    return Config(Retention(TTL_MS), segment_size, ())
+    return Config(Retention(TTL_MS), segment_size)
 
 
 def build(data: Path, closed: int, series: int, segment_size: int) -> int:

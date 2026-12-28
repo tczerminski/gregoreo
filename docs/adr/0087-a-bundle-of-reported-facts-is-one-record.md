@@ -1,6 +1,8 @@
 # 87. A bundle of reported facts is one record
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-28 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): a start writes
+  no bundle, a client alone reports them
 - Date: 2026-12-27
 - Amends: [0085](0085-a-checks-definition-is-a-fact.md) (the record of a definition, a second
   signature, and a sync for each fact of a start),

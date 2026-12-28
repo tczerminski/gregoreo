@@ -1,9 +1,8 @@
-from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from functools import partial
 
 from gregoreo.facts.domain import Projection
-from gregoreo.facts.domain.checks import Check, MalformedState, canonical, check_of
+from gregoreo.facts.domain.checks import Check, MalformedState, check_of
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -28,12 +27,9 @@ def open_store(
     `config.retention` is the TTL and disk limit (docs/adr/0029), `config.scrapers`
     the scrapers' config (docs/adr/0034). `projections` are plain ones.
 
-    Of `config.checks` the store gets the definitions, not the objects: it removes
-    and defines by facts what differs from those in force as it opens
-    (docs/adr/0086), and runs a check of its own for each definition in the log
-    (docs/adr/0089). So a `Config` may be opened again. ValueError, with nothing
-    written, for two checks of one name. A new `segment_size` takes effect at the
-    next roll (a segment is closed by the size the running log has, never resized).
+    The checks it runs are those that the log defines: a start changes none
+    (docs/adr/0089). A new `segment_size` takes effect at the next roll (a
+    segment is closed by the size the running log has, never resized).
 
     The store does not own `medium`: closing the store closes the log's
     files, and whoever opened the medium closes it (a `DiskMedium` releases
@@ -43,18 +39,12 @@ def open_store(
     `MemoryMedium` doesn't have, and every caller must know which way the
     flag points), or this: one rule, the opener closes, as for any file.
     """
-    # By name below, so a second one of a name would be lost unseen. `load_config` refuses it
-    # with the file's name; a `Config` made in code comes here.
-    names = Counter(check.name for check in config.checks)
-    if duplicates := sorted(name for name, times in names.items() if times > 1):
-        raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
     return open_store_over(
         LogWriter(medium, config.segment_size),
         projections,
         clock,
         retention=config.retention,
         scrapers=config.scrapers,
-        definitions={check.name: canonical(check) for check in config.checks},
         check_of=check_of,
     )
 
@@ -67,7 +57,6 @@ def open_memory_store(
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
-    definitions: Mapping[str, bytes] | None = None,
     check_of: Callable[[bytes], Check] = check_of,
 ) -> TimeSeriesStore:
     """`open_store` over a memory medium, with each setting its own argument.
@@ -76,10 +65,10 @@ def open_memory_store(
     `open_store` (`open_store_over`), so the two roots can't drift
     apart, but no `Config`, because the tests that use it need what a
     config can't say: no retention at all (`retention` None keeps
-    everything and refuses no sample for its age), the definitions left as the
-    log says (`definitions` None), a check that is a double (`check_of`). `projections`
-    are stateful: give each store its own. Closing the store writes nothing, so
-    leaving a `with` block after a simulated crash only closes handles.
+    everything and refuses no sample for its age), a check that is a double
+    (`check_of`). `projections` are stateful: give each store its own. Closing the
+    store writes nothing, so leaving a `with` block after a simulated crash only
+    closes handles.
     `scrapers`: the shard's scrapers' config (docs/adr/0034); with None, the
     default, every sample passes as it is.
 
@@ -94,7 +83,6 @@ def open_memory_store(
         clock,
         retention=retention,
         scrapers=scrapers,
-        definitions=definitions,
         check_of=check_of,
     )
 
@@ -106,7 +94,6 @@ def open_store_over(
     *,
     retention: Retention | None,
     scrapers: ScrapersConfig | None,
-    definitions: Mapping[str, bytes] | None,
     check_of: Callable[[bytes], Check],
 ) -> TimeSeriesStore:
     """The builder behind both roots: a store over a log already made.
@@ -134,7 +121,6 @@ def open_store_over(
             projections,
             retention=retention,
             scrapers=scrapers,
-            definitions=definitions,
             check_of=check_of,
         )
         return store() if clock is None else store(clock=clock)

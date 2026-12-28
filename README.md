@@ -144,7 +144,7 @@ recommended for gregoreo's write pattern: many small synced appends and no
 parallel writes. Nothing checks it. On macOS or
 any other system, `python -m gregoreo` refuses to start, with one line naming
 the command that runs it in containers; with [Docker](https://docs.docker.com/get-docker/),
-replace the last two lines below with
+define the check as said below and replace the last two lines with
 
 ```sh
 docker compose up
@@ -153,7 +153,7 @@ docker compose up
 It runs `ingest`, `gateway`, `query` and `deliver`, a container each
 ([ADR 0081](docs/adr/0081-compose-runs-a-container-per-process.md)). `ingest` reads `config`,
 so make it first, as below: where it is missing, compose makes an empty one, and `ingest`
-runs with no checks and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
+runs with the defaults and does not say so. They keep their data in volumes, which outlive the containers. `deliver`'s journal is there too:
 `docker compose exec deliver cat /journal/journal.jsonl`. A command that the sections
 below run on `--data data` runs there as
 `docker compose run --rm --no-deps query explain cpu_high --data /data`.
@@ -162,28 +162,42 @@ How to run the tests in a container, and which suites need CI:
 
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
-mkdir -p config/checks data run
+mkdir -p config data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
 }
 JSON
-cat > config/checks/cpu_high.json <<'JSON'
-{
-  "type": "threshold",
-  "name": "cpu_high",
-  "matcher": {
-    "__name__": "cpu"
-  },
-  "threshold": 0.9
-}
-JSON
+cat > cpu_high.py <<'PY'
+import sys
+
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Check, canonical
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_store
+from gregoreo.ingest.application.config import load_config
+
+config, data = sys.argv[1:]
+check = Check("cpu_high", {"__name__": "cpu"}, 0.9)
+report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(check))
+with DiskMedium(data, base_of) as medium, open_store(medium, load_config(config)) as store:
+    print(store.report_bundle(Bundle(store.log_id, 0, (report,))))
+PY
+uv run python - config data < cpu_high.py   # before ingest runs: prints the definition's LSN
 uv run python -m gregoreo ingest --config config --data data --socket run/port
 uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-`ingest` writes the log and runs the checks. At its start it writes the definition of each check in
-`config` to the log, and runs what the log defines, each check from its definition on. It listens on the Unix socket `run/port` only.
+`ingest` writes the log and runs the checks that the log defines, each from its definition on. A
+check is no file of `config`, and a start defines none
+([ADR 0089](docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
+definitions come from a client of the ingest port. No command of gregoreo sends one yet (planned:
+`gregoreo checks define`), so `cpu_high.py` above opens the log itself, which it can only while no
+`ingest` runs. With Docker it is, before the `up`,
+`docker compose run --rm -T --entrypoint python ingest - /config /data < cpu_high.py`.
+
+`ingest` listens on the Unix socket `run/port` only.
 `gateway` takes the HTTP of the senders and prints
 `gregoreo listening on 127.0.0.1:8428`. In a third terminal, send one sample above the
 threshold and ask for the status:

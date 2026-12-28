@@ -31,8 +31,9 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # as it was. Each check would then meet its own recorded decisions on
 # replay, differ, and be quarantined for a DecisionMismatch: with one check
 # type, the whole fleet at once, with no way back but removing and re-adding
-# each check. Bumping this number instead changes every check's
-# identity: each is closed and begins as a new check (docs/adr/0056, 0089).
+# each check. With this number bumped, no definition of the old one is run,
+# and the start says so of each check. One that a client defines anew has a new identity: the
+# old one is closed, and it begins as a new check (docs/adr/0056, 0089).
 # Bump it with any change to what the series phase machine decides;
 # a change that decides the same (a refactor, a comment) keeps it.
 # Bump it too if `check_of` is to refuse a definition it accepted under this
@@ -44,7 +45,7 @@ EVALUATION_SEMANTICS = 1
 # (gregoreo/facts/docs/port.md, CHECK), so a delivery of such a check's alert could never
 # be reported. Options were a wider field on the port (a name then takes a larger part of
 # each fact, for names nobody writes) or a bound where a check is defined (this): whoever
-# writes the name hears of it, at the start. Cost: a config with a longer one is refused.
+# writes the name hears of it. Cost: a longer one is refused.
 # The port's codec reads the number from here, for CHECK_VERSION too.
 MAX_NAME_BYTES = 255
 
@@ -149,7 +150,7 @@ class Check:
             # A str is a Sequence[str] of letters: "cluster" would group by
             # labels c, l, u, ... and quietly mean something else.
             raise ValueError("independent_by must be a list of label names")
-        # Checked as objects: a config is JSON, and anything may stand where a
+        # Checked as objects: a definition is JSON, and anything may stand where a
         # label name should.
         given: tuple[object, ...] = tuple(independent_by)
         if not all(isinstance(n, str) and n for n in given):
@@ -179,9 +180,7 @@ class Check:
         self._decided: list[Decision] = []
         # NaN or an infinity is refused: every comparison with NaN is false,
         # so a NaN threshold never fires, and an infinite one never (inf) or on
-        # every sample (-inf), a check that can't mean what it says. Config
-        # refuses them already (json.loads reads NaN and Infinity); checked
-        # here too, as a check built in code is no less configured.
+        # every sample (-inf), a check that can't mean what it says.
         if not math.isfinite(threshold):
             raise ValueError(f"threshold must be a finite number, not {threshold}")
         # One float, compared and hashed: as given, 2**53 + 3 hashed as 2**53 + 4 but
@@ -276,7 +275,7 @@ class Check:
     @property
     def version(self) -> str:
         # Why a hash of the built check's parameters, options were: (a) a
-        # hash of the config file text, which changes with whitespace, key
+        # hash of the text a check was written in, which changes with whitespace, key
         # order or 0.9 vs 0.90 though nothing was decided differently, and
         # misses checks built in code; (b) a number someone bumps by hand,
         # which is forgotten exactly when it matters; (c) this. Hashed are

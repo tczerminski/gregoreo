@@ -21,7 +21,8 @@
   writes as many of them to a record as fit;
   amended 2026-12-27 by
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
-  a check that comes announces nothing
+  a check that comes announces nothing, and no config has a check: the port is the only way in, a
+  start changes none, and the config is the shard's settings. The identity below holds
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is

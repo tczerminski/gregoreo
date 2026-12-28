@@ -25,7 +25,7 @@ from dataclasses import dataclass
 # state (series_state.py): a Duration window keeps counting for as long as the
 # value holds, so its count saturates here, and an n above it could never be
 # reached, so a check with it could never fire. One constant for the type,
-# the state codec and the config loader, so the three cannot drift apart.
+# the state codec and `check_of`, so the three cannot drift apart.
 # Options were a u64 count (4 more bytes per series in every snapshot, for
 # windows of over 4 billion samples: over a century at a 1 s scrape) or a
 # u32 that saturates (chosen): a count this high is only ever compared with

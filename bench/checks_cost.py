@@ -39,6 +39,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
 
+from bench.defining import define
 from bench.ingest_syncs import SegmentOps
 from bench.recovery import EPOCH, TTL_MS
 from gregoreo.facts.domain import DomainEvent, Recorded
@@ -103,8 +104,8 @@ def _cost(ops: SegmentReads, work: Callable[[], object]) -> dict[str, Any]:
     }
 
 
-def _config(segment_size: int, checks: Sequence[Check] = ()) -> Config:
-    return Config(Retention(TTL_MS), segment_size, tuple(checks))
+def _config(segment_size: int) -> Config:
+    return Config(Retention(TTL_MS), segment_size)
 
 
 def _matcher(size: int) -> dict[str, str]:
@@ -130,7 +131,7 @@ def _checks(count: int, matcher: Mapping[str, str]) -> list[Check]:
 def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[str, Any]]:
     """The rows S and R."""
     matcher = _matcher(size)
-    config = _config(1, _checks(count, matcher))
+    config = _config(1)
 
     def _snapshot_sizes(file: Path) -> dict[str, int]:
         """Of the snapshot this segment begins with, as it is in the file."""
@@ -161,6 +162,7 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
             open_store(medium, _config(SEGMENT_SIZE), lambda: EPOCH) as store,
         ):
             store.append_batch([(matcher, EPOCH, 0.0)])
+            define(store, _checks(count, matcher))
         ops = SegmentReads()
         with (
             DiskMedium(data, base_of, ops=ops) as medium,
@@ -210,7 +212,6 @@ def bundle(series: int, matchers: Sequence[Mapping[str, str]]) -> dict[str, Any]
             lambda: EPOCH,
             retention=Retention(TTL_MS),
             scrapers=None,
-            definitions=None,
             check_of=_counted,
         ) as store:
             store.append_batch([({**_CPU, "host": f"h{n}"}, EPOCH, 0.0) for n in range(series)])

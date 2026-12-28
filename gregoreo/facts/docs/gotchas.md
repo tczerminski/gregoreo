@@ -37,7 +37,7 @@ root [gotchas](../../../docs/gotchas.md).
   - **a changed scrape interval**: the same file fires sooner or later.
 - **Also:** `"debounce": 1` (`Samples(1)`) behaves exactly like no debounce:
   both fire on the first sample above. It is a different definition, so a
-  different check identity. `0` is refused: omit the key instead.
+  different check identity. `0` is refused: no debounce is null.
 - **NaN:** a NaN sample neither counts nor breaks a count. `▲ NaN ▲ ▲`
   with `"debounce": 3` fires on the last sample. A gap longer than `max_gap`
   restarts the count at 1.
@@ -51,23 +51,6 @@ root [gotchas](../../../docs/gotchas.md).
   [`checks/debounce.py`](../domain/checks/debounce.py),
   [`checks/series_phase_machine.py`](../domain/checks/series_phase_machine.py) (`_held`),
   ADR [0043](../../../docs/adr/0043-one-check-type.md).
-
-### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
-
-- **You might expect:** an old check file with `"for_duration": 30000` is
-  fixed by renaming the key: `"debounce": 30000`.
-- **What happens:** the old keys held milliseconds as a bare integer; a
-  bare integer in `debounce` is now a **count of samples**. The renamed
-  file loads without an error and waits for 30,000 samples in a row: over
-  5 days at a 15 s scrape, so in practice the check never fires.
-- **Why it is not refused:** 30,000 is a valid count, and a loader can't
-  tell a migrated value from an intended one. The old keys themselves are
-  refused, and their message says that an integer is now a count of
-  samples, not milliseconds.
-- **What to do:** write the old value as a duration string:
-  `"debounce": "30s"` (or `"30000ms"`).
-- **Where:** `_RENAMED_KEYS` and `parse_debounce` in
-  [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### A check knows nothing older than its definition
 
@@ -273,8 +256,8 @@ root [gotchas](../../../docs/gotchas.md).
   writes nothing: it is no problem of today. A changed `evaluate` that differs only
   on samples behind the newest snapshot is never seen, and after the next
   roll nothing can see it. A check that was quarantined stays so when the
-  fixed release starts: there is no re-arm. The way back is to remove it
-  from the config and restart, then add it back and restart. Its alerts
+  fixed release starts: there is no re-arm. The way back is a client that removes it
+  and defines it again. Its alerts
   are closed by `CheckClosing`, and it begins as a new check, with nothing
   seen.
 - **Why:** a start trusts the snapshot and replays the hot tail (ADR
@@ -284,18 +267,19 @@ root [gotchas](../../../docs/gotchas.md).
   `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A release that bumps `EVALUATION_SEMANTICS` closes every alert, and each opens again at its series' next sample
+### A release that bumps `EVALUATION_SEMANTICS` quarantines every check until a client defines it anew
 
-- **You might expect:** a release that changes no config to leave every
-  check's identity as it was.
+- **You might expect:** a release to run the checks that the log defines, as the one before did.
 - **What happens:** `"semantics"` is part of every check's
-  definition, so a bump gives every check a new identity. The start
-  writes a `CheckDefined` for each: it ends the old one (its alerts closed by
-  `CheckClosing`) and begins the new, which knows nothing older. An alert
-  opens again at the next sample of its series, or after its debounce. Nothing is quarantined.
-- **Why:** the other way, every check would meet its own recorded
-  decisions, decided by the old code, and be quarantined for a
-  `DecisionMismatch`: the whole fleet at once, with no re-arm.
+  definition, and this release runs its own number alone. The start quarantines each check at
+  its definition, and its open alerts stay open. A client that defines it under the new
+  number gives it a new identity, which ends the old one (its alerts closed by `CheckClosing`) and
+  knows nothing older. An alert opens again at the next sample of its series, or after its debounce.
+- **What to do:** define the checks again right after the start of such a release.
+- **Why:** a start changes no check (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+  Run by the new code, each check would meet its own recorded decisions, decided by the old one,
+  and be quarantined for a `DecisionMismatch`, which says less.
 - **Where:** `EVALUATION_SEMANTICS` in
   `gregoreo/facts/domain/checks/check.py`, ADR
   [0056](../../../docs/adr/0056-evaluation-semantics-number.md).
@@ -310,7 +294,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** the number belongs to the release and never changes within a
   process. Hashing the definition at every read (a JSON dump and a
   SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
-  configured and R routed.
+  defined and R routed.
 - **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
 
@@ -334,34 +318,18 @@ root [gotchas](../../../docs/gotchas.md).
   [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
   (amended 2026-12-21).
 
-### A check that can be built in code can be refused as a file
+### A check that can be built in code can be refused as a definition
 
-- **You might expect:** a check file to load whenever `Check` takes its
+- **You might expect:** a definition to be taken whenever `Check` takes its
   values.
-- **What happens:** the file is refused, by its name, for an empty `"name"`, for
+- **What happens:** `check_of` refuses it for an empty `"name"`, for
   more than 8 names in `"independent_by"` (or one over 255 bytes), for
   `"threshold": -0.0`, for half of a surrogate pair in the matcher or in
   `"independent_by"`, and for a definition of over 16,384 bytes. `Check(...)`
   takes all of these. Half of a pair in the name it refuses itself, with a
   `UnicodeEncodeError`, as it counts the name's bytes.
-- **Why:** a file has to give a definition the log may hold, so
-  `load_config` returns what `check_of` makes of the check's canonical bytes,
-  and `check_of` is the stricter one.
-- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`,
-  `load_config` in `gregoreo/ingest/application/config.py`, ADR
-  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
-
-### `"threshold": -0` loads, `-0.0` is refused
-
-- **You might expect:** both spellings of a negative zero to be treated alike.
-- **What happens:** in a check file `-0` loads as `0.0`, while `-0.0` (and a
-  number that rounds to it, `-1e-999`) is refused. In the bytes of a
-  canonical definition both are refused.
-- **Why:** `-0` has no fraction and no exponent, so it is read as an integer,
-  and integers have one zero. `-0.0` is a float, and a float keeps the sign:
-  it decides as `0.0` does and is hashed as other bytes, so one check would have
-  two identities. Canonical bytes have one spelling for each value, and `-0` is
-  not how `0.0` is written.
+- **Why:** `check_of` says what the log may hold, for every reader of it, and `Check` only what it
+  can run.
 - **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`, ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
 

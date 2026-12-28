@@ -5,7 +5,7 @@
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check);
   amended 2026-12-27 by
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
-  what a bump does to an open alert
+  what a bump does to an open alert, and that a start defines no check anew
 - Date: 2026-12-16
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (what a check's version hashes),
@@ -109,7 +109,16 @@ Option 3.
 
 ## Amended 2026-12-27: an alert opens again at a sample
 
-A bump defines each check anew. That closes every open alert, and announces none (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): each
+A check defined anew closes its open alerts, and announces none (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): each
 opens again at the next sample of its series, or after its debounce. The number itself stays 1 with that
 change, though a check is given other samples than before: no log written under the older rule
 exists, as nothing is deployed (ADR [0042](0042-local-recovery.md)). With logs deployed, such a change is a new number.
+
+## Amended 2026-12-28: a bump quarantines each check until a client defines it anew
+
+A start writes no definition any more (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)),
+so the start after a bump has the definitions of the number before, which it cannot run. Each check
+is quarantined at its definition (`InvalidDefinition`, naming the number), once, and `/status` is
+degraded. Its open alerts stay as they are until a client reports the definition under the new number,
+which closes them. The fleet is blind for that time, and says so. Nothing is decided by a rule that nobody
+defined. Whoever deploys such a release defines the checks right after its start.

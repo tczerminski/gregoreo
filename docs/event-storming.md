@@ -238,42 +238,33 @@ flowchart LR
 
 ## 3. Change the checks
 
-Checks come from the config repo, read at a start (ADR 0026). A check's identity
-is `name@version`, the version a hash of its definition, so a changed check is a
+Checks come from a client of the ingest port, and a start changes none (ADR 0089). A
+check's identity is `name@version`, the version a hash of its definition, so a changed check is a
 new identity. What runs is said by two facts: `CheckDefined`, a check's whole
 definition (ADR 0085), which cites the one it replaces if there is one, and
 `CheckRemoved`, which cites the definition it ends (ADR 0086). Both are written in the
-record of a bundle, which a start fills with as many as fit (ADR 0087). Each goes through
+record of a bundle (ADR 0087). Each goes through
 `Entities`, which hands it to the lifecycle of its entity and keeps the newest end, the LSN of the
-last removal. `DefinedChecks`, the lifecycle of a check's name, decides which of
-them a start writes (`changes`): the removals by name, then the definitions by
-name, each only where the config differs from what is in force. A name that gets
-another version has the definition alone. For each record the start writes the quarantines
-of its checks that raised as they came, and one audit, before the next record.
+last removal. `DefinedChecks` is the lifecycle of a check's name.
 
 A client reports a bundle of definitions and removals. `Entities` judges it as a whole
 (`judge`, ADR 0088): what to write, or every refusal, so that a bundle sent again undoes nobody's
 change. The running store takes it (`report_bundle`, ADR 0089): one record, then each fact is applied
-as a start or a replay applies it, then one audit. A `Stream` of the ingest port hands it the
+as a replay applies it, then the quarantines of its checks that raised as they came, and one audit. A `Stream` of the ingest port hands it the
 client's frame and answers with ACCEPTED or REFUSED. A command that reports one is planned.
 
 ```mermaid
 flowchart LR
-  dev([developer: commit to the config repo]):::actor --> start[start with a config: changes]:::command
-  start --> store[TimeSeriesStore]:::aggregate
-  store --> names[DefinedChecks: which definition of each name is in force]:::aggregate
   client([client of the ingest port]):::actor --> port{{"Stream: a frame of BUNDLE → one report of the whole; accepted → the LSN of each fact, refused → every refusal"}}:::policy
   port --> report[report_bundle: define checks, remove checks]:::command
-  report -->|judge| entities
+  report -->|judge| entities[Entities: the newest end]:::aggregate
+  entities -->|what is in force| names[DefinedChecks: which definition of each name is in force]:::aggregate
   entities --> twice{{"another fact is in force than the client knew, or something ended since it read → the whole bundle is refused, nothing written"}}:::policy
   entities --> noroom{{"over 100,000 checks, or 33,554,432 bytes of definitions, and more than before → the whole bundle is refused, 18, nothing written"}}:::policy
   report --> large{{"more than one record holds → the whole bundle is refused, nothing written"}}:::policy
-  report -->|passed| removed
-  report -->|passed| defined
-  names --> toomany{{"more than 100,000 checks wanted, one of them a new name → TooManyChecks: the start is refused, nothing written"}}:::policy
-  names --> removed[CheckRemoved, cites the CheckDefined it ends]:::event
-  names --> defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event
-  removed --> entities[Entities: the newest end]:::aggregate
+  report -->|passed| removed[CheckRemoved, cites the CheckDefined it ends]:::event
+  report -->|passed| defined[CheckDefined, cites the CheckDefined it replaces, if any]:::event
+  removed --> entities
   defined --> entities
   entities -->|apply| names
   removed --> gone{{"identity ended → close all its alerts, end its quarantine"}}:::policy
@@ -500,10 +491,9 @@ Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
-retention, then the scrapers' config, the removals and the definitions that the
-config asks for, as many to a record as fit (a check that raised as it came is quarantined
-after the record with its definition, before the next record; one whose definition the audit still lacks, before that catch-up), then
-the missing quarantines of the checks in force, each only if there is something to say, then a
+retention (with the missing quarantine of a check whose definition the audit still lacks,
+before that catch-up), then the scrapers' config, then the other
+missing quarantines of the checks in force, each only if there is something to say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
@@ -513,15 +503,12 @@ flowchart LR
   start([start]):::actor --> local[read the catalog and the hot tail; older segments: name, form and size against the manifest, unread]:::command
   local --> prepass[pre-pass over the hot tail and the snapshot's problems: the CheckQuarantined in force, earliest failed LSN per identity]:::command
   prepass --> replay[replay from the hot tail, the registry seeded with each series' newest sample: quarantine each check at its L before dispatching L, never append]:::command
-  replay -. the store refuses .-> refused{{"refused log, or too many checks: nothing was repaired, the medium is as found"}}:::policy
+  replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up with the missing quarantine of a definition the audit lacks, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
-  scrapersconfig --> removed[CheckRemoved, for each name in force that the config does not have]:::event
-  removed --> defined[CheckDefined, for each configured check whose definition is not in force]:::event
-  defined --> raised{{"it cannot run, or raised as it was given its series → append its CheckQuarantined after the record with its definition, before the next record; one audit of the record and its quarantines"}}:::policy
-  raised --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
+  scrapersconfig --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy

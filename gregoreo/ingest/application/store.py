@@ -47,7 +47,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.checks.definition import check_of as check_of_definition
+from gregoreo.facts.domain.checks.definition import check_of
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery, ReportedFailure
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.open_alerts import OpenAlerts
@@ -165,17 +165,14 @@ class TimeSeriesStore:
         retention: Retention | None = None,
         scrapers: ScrapersConfig | None = None,
         *,
-        definitions: Mapping[str, bytes] | None = None,
-        check_of: Callable[[bytes], Check] = check_of_definition,
+        check_of: Callable[[bytes], Check] = check_of,
     ) -> None:
         """Rebuilds the registry, the checks and all projections from the log, records the
-        definitions and the scrapers' config if they changed, then owes what nobody was told.
+        scrapers' config if it changed, then owes what nobody was told. The checks are those
+        that the log defines: a start defines none and ends none (docs/adr/0089).
 
-        `definitions`: the checks to be in force, each name with the canonical bytes of its
-        definition. The start removes and defines by facts what differs from the log
-        (docs/adr/0086), so `{}` removes every check, and None leaves in force what the log
-        says. `projections` are plain ones: ValueError for a check among them. `check_of`
-        builds the check of a definition; a test gives another to run a double.
+        `projections` are plain ones: ValueError for a check among them. `check_of` builds
+        the check of a definition in the log; a test gives another to run a double.
 
         `clock` gives wall time in ms. It stamps when a check was defined or
         removed and when delivery's problem closed, and with `retention` it says
@@ -187,8 +184,8 @@ class TimeSeriesStore:
         Over a log that takes no writes (`ReadableLog`): `gregoreo verify`'s store.
         It recovers and replays as any start does (a snapshot section a check
         refuses is refused), quarantines what the facts say, then stops before any
-        write (`definitions`, repairs, the facts of its checks, the audit's catch-up,
-        retention's deletions).
+        write (repairs, the facts of its checks, the audit's catch-up, retention's
+        deletions).
         RuntimeError from every write method, and from what only a start
         that may write works out (`owed`: an empty one would say nothing is owed)."""
 
@@ -232,7 +229,7 @@ class TimeSeriesStore:
         # A check comes by its definition alone, or no fact would say that it runs and a
         # restart would not have it.
         if any(isinstance(p, DecidingProjection) for p in self._projections.values()):
-            raise ValueError("a check is given as a definition, not as a projection")
+            raise ValueError("a check comes by its definition, not as a projection")
         # Those that are no Observer, which facts about deliveries, scrapers, checks and the
         # store itself go to (_dispatch).
         self._unobserving = [p for p in self._projections.values() if not is_observer(p)]
@@ -247,13 +244,6 @@ class TimeSeriesStore:
         # knows anyway. The second keeps the protocol as it is, for the
         # price of a dict lookup per dispatched event.
         self._touched: dict[str, Check] = {}
-        # `InvalidDefinition` (a ValueError) here, before the log is opened: a definition no
-        # reader accepts must refuse the start while nothing is written, not at its turn,
-        # after others. By the domain's own rule and not by `check_of`, which a test may
-        # replace: what the log may hold does not depend on the double that runs it. Cost:
-        # one more parse of each definition at a start.
-        for definition in (definitions or {}).values():
-            check_of_definition(definition)
         self._definitions = DefinedChecks()
         self._entities = Entities({"check": self._definitions})
         # What is out, in the order it went: a check by identity, for each recorded decision
@@ -658,15 +648,11 @@ class TimeSeriesStore:
         if (writer := self._writer) is None:
             # Everything a start checks was checked: what follows writes.
             return
-        # Which checks go and come, before the repairs: too many of them refuse the
-        # start (TooManyChecks), and a refused start leaves the log as it found it.
-        now = self._clock()
-        changes = [] if definitions is None else self._definitions.changes(definitions, now)
         # Nothing can refuse the log any more: now its repairs, before the
         # first write (the audit's catch-up below).
         writer.finish_recovery()
         # The replay loop is over: from here on the store writes as a live
-        # one does (the scrapers' config, its checks' facts, delivery's below).
+        # one does (the scrapers' config, the quarantines' facts, delivery's below).
         self._live = True
         # IDs are never reused (docs/adr/0030): the log may hold series it
         # didn't replay (dropped, with their drop's segment gone), whose IDs
@@ -690,14 +676,8 @@ class TimeSeriesStore:
             writer.audit([])
         else:
             # A definition the audit lacks gets its quarantine first (see "The missing fact"
-            # below), unless this start ends it: a check that goes is no problem of today, and
-            # what is out goes with it.
-            goes = {event.check for event, _ in changes}
-            _write_missing(
-                f.event.identity
-                for f in facts
-                if isinstance(f.event, CheckDefined) and f.event.check not in goes
-            )
+            # below).
+            _write_missing(f.event.identity for f in facts if isinstance(f.event, CheckDefined))
             self._audit(facts, [n for n in decided if n.lsn > audited_to])
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
@@ -711,31 +691,15 @@ class TimeSeriesStore:
         if self._retention is not None:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
 
-        # docs/adr/0034. As for the checks below: written when the scrapers' config
-        # differs from the one the log last applied, so replay decides with
-        # the config in force then, whatever shard.json says today. A log
-        # that never had one is read as none, so a store that never had one writes
-        # nothing. Before the checks' facts, though either order would do: the
-        # two are independent.
+        # docs/adr/0034. Written when the scrapers' config differs from the one the
+        # log last applied, so replay decides with the config in force then, whatever
+        # shard.json says today. A log that never had one is read as none, so a store
+        # that never had one writes nothing.
         if scrapers != self._scraping_leaders.config:
             applied = ScrapersConfigApplied(scrapers, self._clock())
             [entry] = writer.append(applied)
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
-
-        # docs/adr/0087. As many to a record as fit, in their order: a cut leaves whole
-        # records, and the next start writes the rest. Options were a record a fact (1,000
-        # checks: 1,000 syncs of the log, not 4) or this. One audit a record, over 65,535
-        # bytes several of the audit's own. Each fact decides as it is applied: after the last
-        # would be the same, as a start has one about a name, and takes a loop more. Before
-        # what is owed is worked out, so that is in LSN order.
-        while changes:
-            fitting = writer.fits(changes)  # None: all, as in a slice
-            record = writer.append_bundle(changes[:fitting], now)
-            del changes[:fitting]
-            made = [decision for fact in record for decision in self._change(fact)]
-            self._audit([self._fact(fact) for fact in record], made)
-            decided += made
 
         # The missing fact (problems as facts, "Recovery"): a check replay
         # quarantined at an LSN no fact in force says. A crash came between
@@ -756,8 +720,8 @@ class TimeSeriesStore:
         # raise: it is no problem of today, and its end took it from `_quarantined`.
         #
         # When: after the check's definition, as the log and the audit are read in order
-        # and a problem names a check. A check that raises as this start defines it has its
-        # fact with that record, in one write of the audit (_quarantine). If the audit had the
+        # and a problem names a check. A check that raises as a bundle defines it has its
+        # fact in the audit with that record, in one write (report_bundle). If the audit had the
         # definition alone and the process ended, the check might be well at the next start,
         # and nobody would be told that it was out. So at the catch-up too, the quarantine
         # comes before the audit: no cut leaves a definition audited without it. The rest are
@@ -785,10 +749,11 @@ class TimeSeriesStore:
         for name in delivered:
             with suppress(NotOwed):
                 self._owed.delivered(name)
-        # What failed may be owed no more without having been sent: a closing superseded it.
-        # With nothing left to send, no delivery
-        # would ever close the problem. Asked here and not at the end of every write: live,
-        # what is owed leaves only by a report, or by a closing that is itself owed.
+        # Delivery's problem may be open with nothing owed: a crash came between a Delivered
+        # and its DeliveryRestored (report_delivered), or what failed was of a check that this
+        # replay took out before it. With nothing left to send, no delivery would ever close
+        # the problem. Asked here and not at the end of every write: live, what is owed
+        # leaves only by a report, or by a closing that is itself owed.
         if not self._owed and self._problems.delivery_failed():
             self._record(DeliveryRestored(self._clock()))
             self._audit([])
@@ -1163,9 +1128,8 @@ class TimeSeriesStore:
         record: list[Recorded[Bundle.Fact]] = []
         if judged.written:
             record = log.append_bundle([(fact, cited) for _, fact, cited in judged.written], at)
-            # Durable. From here on as a start does with what it writes: lives begin and end in
-            # _change, the one way for a replay too. It does not roll: as a report of
-            # deliveries, what it fills the next batch rolls.
+            # Durable. Lives begin and end in _change, the one way for a replay too. It does not
+            # roll: as a report of deliveries, what it fills the next batch rolls.
             made = [decision for fact in record for decision in self._change(fact)]
             self._owe(made)
             self._audit([self._fact(fact) for fact in record], made)
@@ -1845,8 +1809,7 @@ class TimeSeriesStore:
         changes: list[Notification] = [*self._settled()]
         # Closing: one per identity, always, whether anything is known to be
         # open or not. It depends on the definitions and removals in the log
-        # alone, so the same log closes the same way
-        # whatever checks are configured today. Per series was the first
+        # alone, so the same log closes the same way. Per series was the first
         # take (docs/adr/0026 says why it was dropped): a removed check's
         # series are known only from Delivered, and a FIRING that went out
         # just before a crash may have none.

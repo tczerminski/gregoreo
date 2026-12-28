@@ -97,7 +97,7 @@ place the transitions live; a move not in it is refused.
 ### Reading the marble diagrams
 
 One line is one row, one column is one sample. The check is written in
-the words of a check file: an integer debounce is a count of samples, a
+short: an integer debounce is a count of samples, a
 string with a unit (`30s`) is a duration.
 
 | Row | Meaning |
@@ -450,9 +450,9 @@ the instances into one notification.
 ## A removed or changed check
 
 A check's identity is its name and a hash of its definition,
-`cpu_high@3f2a…` (ADR 0026). When the config read at a start no longer
-has a check, gregoreo writes `CheckRemoved` to the log (LSN `C`), and when it
-has another version of it, `CheckDefined` (ADR 0086). Either
+`cpu_high@3f2a…` (ADR 0026). When a client removes a check, gregoreo writes
+`CheckRemoved` to the log (LSN `C`), and when it reports another version of it,
+`CheckDefined` (ADR 0086). Either
 sends **one** closing for the identity that ended.
 
 A removal is no sample, so it is no column of a marble diagram. No sample

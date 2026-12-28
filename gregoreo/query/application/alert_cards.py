@@ -62,17 +62,6 @@ def definition_html(definition: ParsedDefinition | None, note: str | None) -> st
     return f"<pre>{esc(text)}</pre>{said}"
 
 
-def identity_title(identity: str, source: str | None) -> str:
-    """An identity line's tooltip: the whole identity, and where the check is
-    defined when its definition is recorded (`hot@7f64… · definition from the config`).
-
-    Why in the tooltip and not on a line under the JSON: every definition
-    comes from the config, so a line saying "config" under each said nothing
-    a reader needed. The evidence answer keeps `source`; with a second way
-    in for a definition, a visible mark is due only where the source differs."""
-    return identity if source is None else f"{identity} · definition from the {source}"
-
-
 def _anchor(row: EpisodeFact) -> str:
     """A fact's row id on the alert page: a decision's `d-<lsn>` (the marble
     diagrams link there), any other fact's `f-<lsn>-<index>` (`fact_id`, as
@@ -224,7 +213,6 @@ def judged(evidence: EvidenceAnswer) -> str:
     """The definition that judged the alert, open (not a collapsed `<details>`):
     beside the timeline, it is the context the facts are read in."""
     identity, entry = evidence["identity"], evidence["definition"]
-    source = None if entry is None else entry["source"]
     shown = (
         definition_html(None, not_recorded(identity))
         if entry is None
@@ -233,6 +221,6 @@ def judged(evidence: EvidenceAnswer) -> str:
     return (
         '<section id="definitions"><h2>definition</h2><ul class="defs">'
         f'<li data-identity="{esc(identity)}">'
-        f'<div title="{esc(identity_title(identity, source))}">{icon("settings")}'
+        f'<div title="{esc(identity)}">{icon("settings")}'
         f"{esc(screen_text(identity))}</div>{shown}</li></ul></section>"
     )

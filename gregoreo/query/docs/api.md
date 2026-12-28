@@ -62,18 +62,16 @@ An alert's `definition` is the one it opened under, or null where the audit hold
       "host"
     ]
   },
-  "source": "config",
   "note": null
 }
 ```
 
 - `lsn`: of the fact that defined it;
-- `source`: where the check is defined, today always `config`;
 - `note`: why a definition of other semantics is not interpreted, else null.
 
 A check's `definitions` is a list, one for each identity of its name: the same keys and the `identity`.
 Of an identity whose bytes were defined more than once `lsn` is the newest. One that the audit holds no definition
-of has null for `lsn`, `definition` and `source`, and a `note` that says so.
+of has null for `lsn` and `definition`, and a `note` that says so.
 
 A static file asked for by its
 current version is sent with a year's `immutable` cache; asked without it,

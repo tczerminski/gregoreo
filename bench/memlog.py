@@ -16,6 +16,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.infrastructure.event_log import LOG_ID_SIZE
 from gregoreo.ingest.application.ports import EventLog, Segment
 
 
@@ -163,7 +164,7 @@ class MemoryEventLog(EventLog[int]):
     @property
     @override
     def log_id(self) -> bytes:
-        raise NotImplementedError("the memory log has no segments to build a .col of")
+        return bytes(LOG_ID_SIZE)  # any: a bundle must name the log it is for
 
     @override
     def delete_segment(self, start: int) -> None:

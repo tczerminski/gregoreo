@@ -37,7 +37,7 @@
   `defined check`, `dropped series` and `removed check`. Amended 2026-12-27 by
   [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): an alert
   has one definition, the one in force where it opened, and is shown with it by the LSN of its
-  fact. The text below is amended in place.
+  fact; a definition has no `source`, as none comes from a config. The text below is amended in place.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -353,7 +353,6 @@ fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
         "host"
       ]
     },
-    "source": "config",
     "note": null
   },
   "group": {
@@ -764,9 +763,7 @@ tells the truth about the model.
   image of its own whose title names its state or its fact. Then a marble
   diagram per edge drawn at the page's text size, full width, and under
   it two columns: the episode timeline, headed "timeline" (its facts in
-  audit order), and the definition it opened under, open; where a
-  definition came from (today always the config) is in its identity's
-  tooltip, not on a line of its own.
+  audit order), and the definition it opened under, open.
   The page is the evidence as of one LSN, which its header names, and is
   never patched live. An open episode goes on, though, so its page listens
   to the status page's stream (`/events`) from the position it was

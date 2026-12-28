@@ -22,9 +22,9 @@ def judge(
         return judged
     # Last, and here: how much one record holds is the log's layout, which the domain does not
     # know. Asked of what is written and not of what was sent, as what is so already takes no
-    # room. Options were as many records as it takes, as a start does (a crash would leave a part
-    # of a bundle, which its client was promised is whole or not there), to let `append_bundle`
-    # raise (it does not know the places of the reports) or this. Cost: each fact is sized twice.
+    # room. Options were as many records as it takes (a crash would leave a part of a bundle,
+    # which its client was promised is whole or not there), to let `append_bundle` raise (it
+    # does not know the places of the reports) or this. Cost: each fact is sized twice.
     over = log.fits([(fact, cited) for _, fact, cited in judged.written])
     if over is None:
         return judged
