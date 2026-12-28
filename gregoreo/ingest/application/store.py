@@ -469,16 +469,6 @@ class TimeSeriesStore:
                 or n.lsn < out.lsn
             ]
 
-        def _write_missing(identities: Iterable[str]) -> None:
-            """Write the CheckQuarantined of each of these checks that replay quarantined at
-            an LSN no fact in force says. The next audit has them."""
-            for identity in identities:
-                out = self._quarantined.get(identity)
-                if out is not None and self._problems.failed_lsn(identity) != out.lsn:
-                    self._record(
-                        CheckQuarantined(identity, out.lsn, out.cause, out.error, self._clock())
-                    )
-
         def _delete_up_to() -> None:
             """Delete the oldest closed segments that end at or before `forced`: the start's
             repair of RetentionForced facts whose delete a crash cut short. No second
@@ -661,6 +651,39 @@ class TimeSeriesStore:
         # Before the deletes below: the audit must hold what replay decided
         # before a segment may go (docs/adr/0031).
         decided += self._settled()
+        # The missing fact (problems as facts, "Recovery"): a check replay
+        # quarantined at an LSN no fact in force says. A crash came between
+        # L and its fact F (a deterministic bug: replay hit it again), or its
+        # definition's bytes are none this release can run (docs/adr/0056). Or it
+        # raised earlier than its fact's L, at L'
+        # (an error of the environment, hit sooner this time): the fact for
+        # L' makes the next start obey L' too, rather than replay [L', L)
+        # into the check or not depending on whether the error comes back.
+        # Options were writing none (two starts of one log disagreeing on
+        # the check's decisions in [L', L)) or this, the rule for a
+        # quarantine without a fact applied to one whose fact says another
+        # L. The problem stays the one already open: its id and `since` don't
+        # move (see Problems). Without it a deterministic bug and a crash in
+        # that window would be silent again.
+        #
+        # Of a check whose life ended in the replay nothing is written, be it a mismatch or a
+        # raise: it is no problem of today, and its end took it from `_quarantined`.
+        #
+        # When: before the audit's catch-up. If the audit had a definition alone and the process
+        # ended, the check might be well at the next start, and nobody would be told that it was
+        # out. So no cut leaves a definition audited without the quarantine. A check that raises
+        # as a bundle defines it has both in the audit in one write, too (report_bundle).
+        #
+        # An environmental error and a crash before F: a clean replay either
+        # reproduces L's record (the check is healthy, nothing is written) or
+        # not, and quarantines the check at L, a DecisionMismatch (docs/adr/0049).
+        # Options were writing nothing for a quarantine replay made (a
+        # problem nobody sees) or this; a plain projection gets none, as live.
+        for identity, out in self._quarantined.items():
+            if isinstance(identity, str) and self._problems.failed_lsn(identity) != out.lsn:
+                self._record(
+                    CheckQuarantined(identity, out.lsn, out.cause, out.error, self._clock())
+                )
         # docs/adr/0031. Catching up: everything after the audit's last
         # SOURCE_LSN, derived again; the audit keeps what it lacks of it.
         # After, not from: writes are whole and no two share a SOURCE_LSN,
@@ -672,13 +695,9 @@ class TimeSeriesStore:
         # from a snapshot, decisions before it are only those still owed;
         # they are below the audit's last SOURCE_LSN (a roll comes after
         # its audit), so they are skipped like the rest.
-        if audited_to is None:
-            writer.audit([])
-        else:
-            # A definition the audit lacks gets its quarantine first (see "The missing fact"
-            # below).
-            _write_missing(f.event.identity for f in facts if isinstance(f.event, CheckDefined))
-            self._audit(facts, [n for n in decided if n.lsn > audited_to])
+        # A log that keeps no audit has nothing to catch up.
+        since = [] if audited_to is None else [n for n in decided if n.lsn > audited_to]
+        self._audit(facts, since)
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.
@@ -700,44 +719,6 @@ class TimeSeriesStore:
             [entry] = writer.append(applied)
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
-
-        # The missing fact (problems as facts, "Recovery"): a check replay
-        # quarantined at an LSN no fact in force says. A crash came between
-        # L and its fact F (a deterministic bug: replay hit it again), or its
-        # definition's bytes are none this release can run (docs/adr/0056). Or it
-        # raised earlier than its fact's L, at L'
-        # (an error of the environment, hit sooner this time): the fact for
-        # L' makes the next start obey L' too, rather than replay [L', L)
-        # into the check or not depending on whether the error comes back.
-        # Options were writing none (two starts of one log disagreeing on
-        # the check's decisions in [L', L)) or this, the rule for a
-        # quarantine without a fact applied to one whose fact says another
-        # L. The problem stays the one already open: its id and `since` don't
-        # move (see Problems). Without it a deterministic bug and a crash in
-        # that window would be silent again.
-        #
-        # Of a check whose life ended in the replay nothing is written, be it a mismatch or a
-        # raise: it is no problem of today, and its end took it from `_quarantined`.
-        #
-        # When: after the check's definition, as the log and the audit are read in order
-        # and a problem names a check. A check that raises as a bundle defines it has its
-        # fact in the audit with that record, in one write (report_bundle). If the audit had the
-        # definition alone and the process ended, the check might be well at the next start,
-        # and nobody would be told that it was out. So at the catch-up too, the quarantine
-        # comes before the audit: no cut leaves a definition audited without it. The rest are
-        # here: checks in force, whose definition the audit held already. Options were writing
-        # them before the catch-up too, in one call, or this. A quarantine that fits no record
-        # stops every start (ingest's gotchas), and before the catch-up it would keep from the
-        # audit, and so from `deliver`, what other checks decided right before a crash.
-        #
-        # An environmental error and a crash before F: a clean replay either
-        # reproduces L's record (the check is healthy, nothing is written) or
-        # not, and quarantines the check at L, a DecisionMismatch (docs/adr/0049).
-        # Options were writing nothing for a quarantine replay made (a
-        # problem nobody sees) or this; a plain projection gets none, as live.
-        _write_missing([key for key in self._quarantined if isinstance(key, str)])
-        if self._unaudited:
-            self._audit([])
 
         # What is owed (docs/adr/0082): everything decided, less what the log says went out.
         # Subtracted here, after the last drain, not as replay meets each Delivered: checks

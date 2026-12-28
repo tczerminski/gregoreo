@@ -490,10 +490,9 @@ flowchart LR
 Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
 segment and the active one), checks every older segment against the
 manifest without reading it, repairs the medium once nothing can refuse it
-any more, and only then writes: first what replay owes the audit and
-retention (with the missing quarantine of a check whose definition the audit still lacks,
-before that catch-up), then the scrapers' config, then the other
-missing quarantines of the checks in force, each only if there is something to say, then a
+any more, and only then writes: first the missing quarantines of the checks in force, then what
+replay owes the audit and retention, then the scrapers' config, each only if there is something to
+say, then a
 `DeliveryRestored` if a delivery problem is open and nothing is owed, with no
 roll (`TimeSeriesStore.__init__`, in this order).
 `gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
@@ -506,10 +505,10 @@ flowchart LR
   replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
-  live --> settle[settle the checks, audit catch-up with the missing quarantine of a definition the audit lacks, a RetentionForced's deletes, evict past the TTL]:::command
+  live --> missing{{"a quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
+  missing --> settle[audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> scrapersconfig[ScrapersConfigApplied, if the scrapers' config is another one]:::event
-  scrapersconfig --> missing{{"any other quarantined check with no fact in force at its L, also one that did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
-  missing --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
+  scrapersconfig --> restored{{"nothing owed and a delivery problem open → append DeliveryRestored; no roll"}}:::policy
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
   verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
