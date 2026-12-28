@@ -555,10 +555,13 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | it is so now, what was so already included. Also for a check that is quarantined at once: it is defined, and a line on stderr says what is wrong with it |
-| 2 | unusable arguments, `--data` and `--socket` included |
+| 2 | unusable arguments, `--data` and `--socket` included, also when this user may not use them |
 | 65 | refused: a file that is no check, a name with no check in force, a refusal of `ingest`, a check that somebody else changed meanwhile, or a damaged audit |
 | 70 | a disk error at `--data`, or `ingest` cannot read the bundle, which is a bug |
 | 75 | no answer of `ingest` within 10 s. The line on stderr says whether nothing was written, or that this is not known: then look with `list` before running the command again ([why](../gregoreo/define/README.md#after-a-75)) |
+| 130 | Ctrl-C, with the same line |
+
+An output that fails changes no exit code.
 
 ### Running `ingest`
 

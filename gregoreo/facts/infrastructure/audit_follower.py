@@ -104,6 +104,9 @@ class AuditFollower:
         self.look = SecondLook()
         """The second look's state (second_look.py), judged once per poll."""
         self._checkpoint = copy.copy(self._scanner)
+        self.unreadable: OSError | None = None
+        """The error that stopped the last `poll`, if one did. `doubt` has its text; its
+        kind tells a file that is not the reader's to read from a disk that fails."""
         self.last_offsets: list[int] = []
         """For the entries the last `poll` returned, the LSN of the first record
         of the write each is in (the same for every entry of one write)."""
@@ -151,6 +154,7 @@ class AuditFollower:
         writes (this: a write is what the fold applies at once).
         """
         self.last_offsets = []
+        self.unreadable = None
         self.behind = False
         if self.look.look is Look.STOPPED:
             return []
@@ -230,6 +234,7 @@ class AuditFollower:
             outcome, verdict = Outcome.DAMAGED, str(error)
         except OSError as error:
             outcome, verdict = Outcome.UNREADABLE, str(error)
+            self.unreadable = error
         self.look = judge(self.look, outcome, self._offset, verdict)
         # A write still arriving, or one that broke off, is read again from its
         # first record next time, with the ordering state as after the last

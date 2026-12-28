@@ -37,7 +37,11 @@ very large change by hand.
 **3. What is in force is read from the audit, `list` by the audit alone.** The port has no question for
 it, and needs none. So `list` works while `ingest` is down. Cost: each run reads the whole audit.
 
-**4. The identical bundle is repeated for 10 s, and that is the time of the whole command.** The options
+**4. The identical bundle is repeated for 10 s, and that is the time for `ingest`, whatever the command does
+with it:** reaching it, its answers, the tries after a refusal. It begins after the first reading of the
+audit. That takes a second for 100,000 alert changes, and counted in, a long audit would leave no time for an
+`ingest` that is well. A log that is not there yet is waited for before that, for 10 s of its own, so 20 s
+at most are spent waiting. The options
 were a time for each try, as the port's other clients have, and a number of tries. With either nobody could
 say when the command gives up. Between two tries it waits 0.1 s, always the same. The port's page
 had every client wait longer each time. That is for one that never gives up; this one is gone after a
@@ -46,7 +50,10 @@ hundred connects at most, and a wait that grows would only make it miss the `ing
 **5. "Not known" is said, and is not "failed".** If a bundle went out and no answer came, the exit is 75
 and the line says to look with `list` first. A new run is no repeat: it reads the audit anew, so it could
 bring back a check that somebody removed since. The option was for the command to look by itself. But
-`ingest` may still write the bundle after the look, so the answer would be a guess.
+`ingest` may still write the bundle after the look, so the answer would be a guess. It is said however the
+command ends once a try went unanswered: at a refusal, at an `ingest` that cannot read the bundle, at an
+audit that fails. After Ctrl-C (130) it is said as soon as a bundle went out, also if an answer came:
+one rule, which is never wrong.
 
 **6. After a refusal because something changed (15, 19), it reads again.** If one of its own checks was
 changed, it stops with 65 and says what is in force: a person decides which holds. If not, it reports
@@ -74,6 +81,17 @@ and a person types the verb and the rest. The service has a profile, `tools`, so
 **11. The files of checks have a directory of their own, `checks/` beside `config/`.** In `config` they
 would lie beside `shard.json`, which `define config/*.json` would take for a check, and `ingest` refuses a
 config with `checks` in it (ADR 0089).
+
+**12. A line says what the fact at its LSN did.** Two people may come to one definition by different ways.
+Then the answer is the LSN of the first, and what that one replaced is not what this command had read.
+"In place of" is taken from the audit read after the answer. The option was the reading before the
+report, which is wrong just then. Without that audit the line has the LSN and no "in place of". The audit
+is followed and not read anew, so this costs only what was written since.
+
+**13. The exit code is about the checks, and an output that fails does not change it.** A script that reads 1
+for a check that is defined would define it again. The option, a code of its own for a lost output, would hide
+which of the two happened. The failure is told on stderr, if that works. A socket or an audit
+that this user may not use is 2, at once: waiting would not make it theirs.
 
 ## Consequences
 

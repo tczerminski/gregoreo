@@ -19,6 +19,7 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.port_connection import PortConnection, connect
 
+EXIT_USAGE = 2
 EXIT_SOFTWARE = 70  # sysexits.h EX_SOFTWARE
 EXIT_TEMPFAIL = 75  # EX_TEMPFAIL: try again later
 
@@ -36,10 +37,31 @@ class Stopped(Exception):
         self.lines = lines
 
 
-class Allowance:
-    """The time a command has, from the moment this is made.
+class Fate:
+    """What is known of the bundles that a command sent.
 
-    One for the whole command, whatever it does with it. The option was a time for each try,
+    One for the whole command and kept up to date as it goes, because the command can end
+    anywhere: at an error of the disk, or at Ctrl-C. `lost` is of the last bundle: a try of
+    it got no answer, so it may have been written whatever was said to a later try.
+    """
+
+    def __init__(self) -> None:
+        self.sent = False
+        self.lost = False
+
+    def told(self) -> str:
+        return f"an earlier try got no answer: {UNKNOWN}" if self.lost else NOTHING_WRITTEN
+
+    def lines(self) -> list[str]:
+        """The same as a line of its own, for a command that may have sent nothing at all."""
+        return [self.told()] if self.sent else []
+
+
+class Allowance:
+    """The time to wait for one thing, from the moment this is made.
+
+    A command has one for `ingest`, whatever it does with it, and before that one for a log
+    that is not there yet. The option was a time for each try,
     as the port's other clients have: with tries that repeat, nobody could say when the
     command gives up.
     """
@@ -72,19 +94,17 @@ class Allowance:
 
 @dataclass(frozen=True)
 class Answer:
-    """What `ingest` said to a bundle, and the `problems` open as it said so. `repeated`: an
-    earlier try of the same bundle got no answer, so it may have been written by that one."""
+    """What `ingest` said to a bundle, and the `problems` open as it said so."""
 
     said: Accepted | Refused
     problems: tuple[Problem, ...]
-    repeated: bool
 
 
 def exchange(
-    bundle: Bundle, identities: Sequence[str], socket: Path, allowance: Allowance
+    bundle: Bundle, identities: Sequence[str], socket: Path, allowance: Allowance, fate: Fate
 ) -> Answer:
     """The answer of the `ingest` at `socket` to `bundle`, which is about the checks
-    `identities`; Stopped when there is none.
+    `identities`; Stopped when there is none. `fate` is told what becomes of it.
 
     The identical bundle goes out on each new connection, never one of a new reading. That
     one would name the LSNs of what others did meanwhile, pass, and undo it (docs/adr/0088).
@@ -104,6 +124,7 @@ def exchange(
         """The answer, or how the stream ended without one."""
         problems: dict[int, Problem] = {}
         # Read also after a send that failed: what `ingest` said before it closed is there.
+        fate.sent = True
         connection.send(bundle)
         while True:
             match connection.receive():
@@ -114,13 +135,13 @@ def exchange(
                 case Owed.Summary():
                     pass
                 case Accepted() | Refused() as said if _is_to_the_bundle(said):
-                    return Answer(said, tuple(problems.values()), ended is not None)
+                    return Answer(said, tuple(problems.values()))
                 case StreamEnded(code, text) if code in BLAMING_CODES:
                     # It would end the next stream in the same way.
                     raise Stopped(
                         EXIT_SOFTWARE,
                         f"socket {socket}: `ingest` cannot read the bundle of {named}: {text}",
-                        f"{NOTHING_WRITTEN}; this is a bug, or two versions of gregoreo",
+                        f"{fate.told()}; this is a bug, or two versions of gregoreo",
                     )
                 case StreamEnded(_, text):
                     return f"the stream ended: {text}"
@@ -129,11 +150,16 @@ def exchange(
                 case _:  # a bug on one side, which the next try would meet again
                     raise _no_answer("its answer is not one to this bundle")
 
+    fate.lost = False
     ended: str | None = None  # how the last stream that the bundle went out on ended
     not_reached = "the time was over before the first try"
     while (left := allowance.left()) > 0:
         try:
             connection = connect(socket, left, clock=allowance.clock)
+        except PermissionError as error:
+            # Another user's. It will be no more ours when the time is over.
+            why = f"socket {socket}: {error.strerror or error}"
+            raise Stopped(EXIT_USAGE, why, *fate.lines()) from None
         except OSError as error:
             not_reached = error.strerror or str(error)
         else:
@@ -146,7 +172,7 @@ def exchange(
                     raise _no_answer(f"its answer cannot be read: {error}") from None
             if isinstance(heard, Answer):
                 return heard
-            ended = heard
+            ended, fate.lost = heard, True
         if not allowance.pause():
             break
     if ended is not None:

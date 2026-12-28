@@ -59,6 +59,10 @@ What each prints, on stdout but for the last:
 ]
 ```
 
+`redefined … in place of …` says what the definition at that LSN replaced, by the audit read after the
+answer. It can be somebody else's: two people who define the same get the one LSN. If the audit cannot be
+read by then, the line is `defined …`, with the LSN alone.
+
 **A check judges from its definition on.** Samples from before do not count: an alert opens at the
 next sample of a series that is over the threshold, and a debounce counts from there.
 
@@ -91,10 +95,14 @@ two files that differ in layout alone are one check.
 | Code | Meaning |
 |---|---|
 | 0 | it is so now, what was so already included. A check that is quarantined at once is 0 too: it is defined, and its problem is on stderr and at `/status` |
-| 2 | unusable arguments: a missing one, a `--data` that is missing or not ours to read, a `--socket` that is over 107 bytes or no socket |
+| 2 | unusable arguments: a missing one, a `--data` that is missing, a `--data` or an `audit.log` in it that this user may not read, a `--socket` that is over 107 bytes, is no socket, or is one that this user may not connect to |
 | 65 | refused, and nothing was changed by it, or the line says that this is not known: a file that is no check, a name with no check in force, a refusal of `ingest`, a check that somebody else changed meanwhile, or a damaged audit |
-| 70 | `--data` cannot be read (a disk error), or `ingest` cannot read the bundle, which is a bug |
+| 70 | `--data` cannot be read (a disk error), or `ingest` cannot read the bundle, which is a bug. The line on stderr says what became of a bundle that was sent |
 | 75 | no answer of `ingest` within 10 s: it was not reached, or it was and it is not known whether the bundle was written. The line on stderr says which |
+| 130 | Ctrl-C. The line says "nothing was written" if nothing was sent yet, and else that it is not known |
+
+An output that fails changes no exit code: the code tells what became of the checks. A full disk or a closed
+stdout is told on stderr, `the output failed: ...`. What the output's encoding lacks is escaped.
 
 ### After a 75
 
@@ -127,12 +135,14 @@ flowchart LR
 
 - `source.py`: `compile_check` makes the canonical definition of a file, or says what is wrong with it.
 - `in_force.py`: `read` reads the audit once, whole: the log's id, how far it was read, the
-  definitions in force, and what was decided about a check since an LSN.
+  definitions in force, what each replaced, and what was decided about a check since an LSN. `following`
+  keeps it open, so that a later reading costs only what is new.
 - `report.py`: `report` makes the bundle of a reading. After a refusal because something changed
   (codes 15 and 19) it reads again. If one of its checks was changed, it stops and says what is in
   force. If only others were, it reports a new bundle, three in all.
 - `exchange.py`: `exchange` sends one bundle, the identical one on each new connection, until there is
-  an answer or the 10 s of the whole command are over.
+  an answer or the 10 s for `ingest` are over. `Fate` is what is known of what was sent, wherever the
+  command ends.
 - `command.py`: the command that `gregoreo/__main__.py` calls.
 - `docs/`: the [gotchas](docs/gotchas.md).
 
@@ -149,8 +159,9 @@ it runs, as `explain` does.
 
 ## Failure behaviour
 
-- **No `ingest` yet, or no log yet:** it tries every 0.1 s, for 10 s in all. So it can be started in
-  the same moment as `ingest`.
+- **No `ingest` yet, or no log yet:** it tries every 0.1 s, for 10 s each. So it can be started in
+  the same moment as `ingest`. The 10 s for `ingest` begin after the first reading of the audit, which
+  takes as long as it takes.
 - **`ingest` restarts with the bundle in hand:** the identical bundle goes out again. It is written
   once, whichever of the two was.
 - **Somebody else changes the same check at the same time:** one of the two gets 65 and the

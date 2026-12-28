@@ -6,7 +6,7 @@ somebody else's is never undone in silence, and "nothing was written" is never s
 bundle that may have been (docs/adr/0090).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
@@ -14,13 +14,13 @@ from pathlib import Path
 from gregoreo.define.exchange import (
     EXIT_TEMPFAIL,
     NOTHING_WRITTEN,
-    UNKNOWN,
     Allowance,
     Answer,
+    Fate,
     Stopped,
     exchange,
 )
-from gregoreo.define.in_force import Damaged, NoLog, Reading, check_in, read
+from gregoreo.define.in_force import Damaged, NoLog, Reading, check_in
 from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.bundle import MAX_BUNDLE_REPORTS, Accepted, Bundle, BundleRefusal
 from gregoreo.facts.domain.checks.definition import version_of
@@ -51,31 +51,34 @@ class Asked:
 
 def report(
     asked: Sequence[Asked],
+    read: Callable[[], Reading],
     data: Path,
     socket: Path,
     clock: Callable[[], float],
     sleep: Callable[[float], object],
+    fate: Fate,
 ) -> tuple[list[str], list[str]]:
     """Have `ingest` write all that is `asked` or nothing: definitions only or removals only,
-    each about another check.
+    each about another check. `read` reads the audit in `data`, again at each call.
 
     The lines to print: one for each, and one for each of their checks that is quarantined.
-    Stopped when nothing came of it; Damaged and OSError are `read`'s.
+    Stopped when nothing came of it; Damaged and OSError are `read`'s, and `fate` has then
+    what became of the bundle.
     """
-    allowance = Allowance(clock, sleep)
     checks = {one.check for one in asked}
     what = "removals" if asked[0].definition is None else "definitions"
 
     # The first reading, and what is wrong already without asking `ingest`.
     def _first_reading() -> Reading:
+        for_a_log = Allowance(clock, sleep)
         while True:
             try:
-                return read(data)
+                return read()
             except NoLog:  # an `ingest` that was started a moment ago is making it
-                if not allowance.pause():
+                if not for_a_log.pause():
                     raise Stopped(
                         EXIT_TEMPFAIL,
-                        f"data directory {data}: no log there after {allowance.SECONDS} s,"
+                        f"data directory {data}: no log there after {for_a_log.SECONDS} s,"
                         " nothing was sent; start `ingest` on it and run the command again",
                     ) from None
 
@@ -131,20 +134,23 @@ def report(
 
     # What is printed of each answer.
     def _done(answer: Answer, lsns: Sequence[int]) -> tuple[list[str], list[str]]:
-        def _removals() -> dict[str, CheckRemovedEntry]:
-            """The last removal of each check since the reading."""
-            try:
-                news = read(data).news(reading.up_to, checks)
-            except OSError, Damaged:
-                return {}  # the removal was accepted, whatever became of the audit since
-            return {entry.check: entry for entry in news if isinstance(entry, CheckRemovedEntry)}
-
-        # `ingest` answers 0 for a removal of what is gone: a try whose answer was lost
-        # removed it, or somebody else did. Then only the audit has the LSN.
-        removals = _removals() if 0 in lsns else {}
+        # A line says what the fact at its LSN did, and that fact may be somebody else's, who
+        # came to the same definition by another way since the reading. So it goes by the audit
+        # read after the answer. `ingest` has accepted the bundle whatever became of the audit
+        # since: without it a line names no more than the LSN.
+        try:
+            after = read()
+        except OSError, Damaged:
+            replaced: Mapping[int, str] = {}
+            removals: dict[str, CheckRemovedEntry] = {}
+        else:
+            replaced = after.replaced
+            # `ingest` answers 0 for a removal of what is gone: a try whose answer was lost
+            # removed it, or somebody else did. Then only the audit has the LSN.
+            news = after.news(reading.up_to, checks)
+            removals = {one.check: one for one in news if isinstance(one, CheckRemovedEntry)}
 
         def _line(one: Asked, identity: str, lsn: int) -> str:
-            held = reading.in_force.get(one.check)
             if one.definition is None:
                 if lsn != 0:
                     return f"removed {identity} at LSN {lsn}"
@@ -152,11 +158,12 @@ def report(
                     return f"removed {identity}"
                 entry = removals[one.check]
                 return f"removed {entry.check}@{entry.version} at LSN {entry.lsn}"
-            if held is None:
-                return f"defined {identity} at LSN {lsn}"
-            if held.event.definition == one.definition:
+            held = reading.in_force.get(one.check)
+            if held is not None and held.lsn == lsn:
                 return f"unchanged {identity} at LSN {lsn}"
-            return f"redefined {identity} at LSN {lsn}, in place of {held.event.identity}"
+            if lsn in replaced:
+                return f"redefined {identity} at LSN {lsn}, in place of {replaced[lsn]}"
+            return f"defined {identity} at LSN {lsn}"
 
         quarantined = [
             f"quarantined {problem.subject}: {problem.error.type}: {problem.error.message};"
@@ -183,16 +190,19 @@ def report(
         )
         return f"{one.given}: check {one.check!r} was changed meanwhile: {now}"
 
-    # The tries. Each reports a bundle of its own reading.
+    # The tries. Each reports a bundle of its own reading. The time for `ingest` begins here:
+    # an audit is read as long as it takes, a second or more for a long one, and that is no
+    # silence of `ingest`.
+    allowance = Allowance(clock, sleep)
     reasons: list[str] = []
     for _ in range(TRIES):
-        answer = exchange(_bundle(), identities, socket, allowance)
+        answer = exchange(_bundle(), identities, socket, allowance, fate)
         if isinstance(answer.said, Accepted):
             return _done(answer, answer.said.lsns)
         reasons = [_reason(refusal) for refusal in answer.said.refusals]
         codes = {refusal.code for refusal in answer.said.refusals}
         # A refusal is of the last try. One before it may have been written, and then changed.
-        written = f"an earlier try got no answer: {UNKNOWN}" if answer.repeated else NOTHING_WRITTEN
+        written = fate.told()
         if RefusalCode.ANOTHER_LOG in codes:
             advice = f"is {data} the data directory of the `ingest` at {socket}?"
             raise Stopped(EXIT_REFUSED, *reasons, advice, written)
@@ -200,7 +210,7 @@ def report(
             raise Stopped(EXIT_REFUSED, *reasons, written)
         # Somebody did something since the reading. `ingest` writes the audit before it
         # answers, so a new reading has it, and it is about these checks or it is not.
-        again = read(data)
+        again = read()
         last = {check_in(entry): entry for entry in again.news(reading.up_to, checks)}
         if last:
             # A person decides which holds. To go on from the new LSN would undo the change.

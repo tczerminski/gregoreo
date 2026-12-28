@@ -10,13 +10,20 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TextIO
 
-from gregoreo.define.exchange import EXIT_SOFTWARE, Stopped
-from gregoreo.define.in_force import Damaged, NoLog, read
+from gregoreo.define.exchange import (
+    EXIT_SOFTWARE,
+    EXIT_USAGE,
+    NOTHING_WRITTEN,
+    UNKNOWN,
+    Fate,
+    Stopped,
+)
+from gregoreo.define.in_force import Damaged, NoLog, following, read
 from gregoreo.define.report import EXIT_REFUSED, Asked, report
 from gregoreo.define.source import compile_check
 from gregoreo.facts.domain.checks.definition import name_in
 
-EXIT_USAGE = 2
+EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell has it for what Ctrl-C ended
 
 # The most bytes in the path of a Unix socket on Linux, where 108 hold it with its zero. A
 # longer one fails at each connect with a text that says no number.
@@ -59,26 +66,48 @@ def add_arguments(checks: ArgumentParser) -> None:
 def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float], object]) -> int:
     """Do what the arguments say; the exit code."""
 
-    def _say(stream: TextIO, lines: Iterable[str]) -> None:
-        """Print each line so that it stays one line of this command's.
+    def _python_spelling(character: str) -> str:
+        return ascii(character)[1:-1]
+
+    def _json_spelling(character: str) -> str:
+        return json.dumps(character)[1:-1]
+
+    def _say(
+        stream: TextIO | None,
+        lines: Iterable[str],
+        spelling: Callable[[str], str] = _python_spelling,
+    ) -> str | None:
+        """Print each line so that it stays one line of this command's; why that failed, if it
+        did.
 
         A name is any text. Printed as it is, one with a line break would forge a line, and
         one with an escape sequence colour or erase others. Quoting every name was the option:
         safe too, and then no name could be copied to the next command as it stands.
+        What the stream's encoding lacks is escaped as well.
 
-        A reader that has gone (`| head -1`) changes nothing: what was written is written, and
-        the exit code says so. Python flushes once more as it ends, so the stream is pointed
-        at nothing, as Python's documentation has it for SIGPIPE.
+        An output that fails changes nothing: what was written is written, and the exit code
+        says so. A script that read 1 for a check that is defined would define it again. A
+        reader that has gone (`| head -1`) is no failure. Python flushes once more as it ends,
+        so the stream is pointed at nothing, as Python's documentation has it for SIGPIPE.
         """
+        if stream is None:  # Python's word for a descriptor that was closed, `>&-`
+            return "it is closed"
+        encoding = stream.encoding or "utf-8"
+
+        def _shown(character: str) -> str:
+            fits = character.isprintable() and character.encode(encoding, "ignore")
+            return character if fits else spelling(character)
+
         try:
             for line in lines:
-                shown = (c if c.isprintable() else repr(c)[1:-1] for c in line)
-                print("".join(shown), file=stream)
+                print("".join(map(_shown, line)), file=stream)
             stream.flush()
-        except BrokenPipeError:
+        except OSError as error:
             nothing = os.open(os.devnull, os.O_WRONLY)
             os.dup2(nothing, stream.fileno())
             os.close(nothing)
+            return None if isinstance(error, BrokenPipeError) else error.strerror or str(error)
+        return None
 
     def _files(paths: Sequence[Path]) -> list[Asked]:
         """The definition in each file; Stopped with every file's fault, so that one round
@@ -114,7 +143,7 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
         try:
             in_force = read(data).in_force
         except NoLog:
-            in_force, none = {}, f"no check is in force: `ingest` has written no log in {data} yet"
+            in_force, none = {}, f"no audit log in {data} yet"
         else:
             none = f"no check is in force in {data}"
         held = [in_force[name] for name in sorted(in_force)]
@@ -127,11 +156,7 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
                 indent=2,
                 ensure_ascii=False,
             )
-            # What `_say` would show in a spelling that is no JSON, in one that is.
-            lines = [
-                "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in line)
-                for line in answer.split("\n")
-            ]
+            lines = answer.split("\n")
         else:
             lines = [f"{one.event.identity} at LSN {one.lsn}" for one in held]
         return lines, [] if held else [none]
@@ -149,27 +174,40 @@ def run(arguments: Namespace, clock: Callable[[], float], sleep: Callable[[float
             raise Stopped(EXIT_USAGE, f"socket {socket}: what is there is not a socket")
         given = arguments.given
         asked = _files([*map(Path, given)]) if arguments.verb == "define" else _names(given)
-        return report(asked, data, socket, clock, sleep)
+        with following(data) as reading:
+            return report(asked, reading, data, socket, clock, sleep, fate)
 
     if missing := [f"--{name}" for name in arguments.needs if getattr(arguments, name) is None]:
         arguments.usage_error(f"the following arguments are required: {', '.join(missing)}")
     data = Path(arguments.data)
+    fate = Fate()
     try:
         if arguments.verb == "list":
             out, err = _list(data)
         else:
             out, err = _report(data, Path(arguments.socket))
+        as_json = arguments.verb == "list" and arguments.json
+        failed = _say(sys.stdout, out, _json_spelling if as_json else _python_spelling)
+        if failed is not None:
+            err = [*err, f"the output failed: {failed}"]
+        _say(sys.stderr, err)
+        return 0
+    except KeyboardInterrupt:
+        # Once a bundle went out, also after its answer: `list` says it in any case, and a
+        # finer line would be one more that can be wrong.
+        _say(sys.stderr, [f"interrupted: {UNKNOWN if fate.sent else NOTHING_WRITTEN}"])
+        return EXIT_INTERRUPTED
     except Stopped as stopped:
         _say(sys.stderr, stopped.lines)
         return stopped.code
     except Damaged as damaged:
-        _say(sys.stderr, [f"data directory {data}: audit.log can't be followed: {damaged}"])
+        _say(
+            sys.stderr,
+            [f"data directory {data}: audit.log can't be followed: {damaged}", *fate.lines()],
+        )
         return EXIT_REFUSED
     except OSError as error:
-        _say(sys.stderr, [f"data directory {data}: {error.strerror or error}"])
+        _say(sys.stderr, [f"data directory {data}: {error.strerror or error}", *fate.lines()])
         # The path as it was given cannot work: 2, as for every command. Else the disk.
         unusable = isinstance(error, FileNotFoundError | NotADirectoryError | PermissionError)
         return EXIT_USAGE if unusable else EXIT_SOFTWARE
-    _say(sys.stdout, out)
-    _say(sys.stderr, err)
-    return 0

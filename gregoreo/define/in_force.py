@@ -2,12 +2,13 @@
 gregoreo/facts/docs/port.md, "Where a client reads LOG_ID, READ_UP_TO and REPLACES".
 """
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from gregoreo.facts.domain import Recorded
-from gregoreo.facts.domain.audit import CheckDefinedEntry, CheckRemovedEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckDefinedEntry, CheckRemovedEntry
 from gregoreo.facts.domain.checks import CheckDefined
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -27,12 +28,15 @@ class Reading:
     """One unbroken read of the audit, from its first entry.
 
     `up_to` is the LSN of its last entry, 0 for none, and `in_force` the definition in force
-    of each check, by name. `changes` are the definitions and the removals, in their order.
+    of each check, by name. `replaced` has the identity that each definition put an end to, by
+    the LSN of that definition; one that replaced nothing is not in it. `changes` are
+    the definitions and the removals, in their order.
     """
 
     log_id: bytes
     up_to: int
     in_force: Mapping[str, Recorded[CheckDefined]]
+    replaced: Mapping[int, str]
     changes: tuple[CheckDefinedEntry | CheckRemovedEntry, ...]
 
     def news(self, since: int, checks: Set[str]) -> Iterable[CheckDefinedEntry | CheckRemovedEntry]:
@@ -45,31 +49,23 @@ def check_in(entry: CheckDefinedEntry | CheckRemovedEntry) -> str:
     return entry.defined.check if isinstance(entry, CheckDefinedEntry) else entry.check
 
 
-def read(data: Path) -> Reading:
-    """Read the audit in `data`, read-only and without a lock, beside `ingest` or without one.
+@contextmanager
+def following(data: Path) -> Iterator[Callable[[], Reading]]:
+    """The audit in `data`, read-only and without a lock, beside `ingest` or without one. Each
+    call reads what was written since the last one, and gives the whole.
 
-    NoLog, Damaged, or another OSError when the directory or the audit cannot be read.
+    A call raises NoLog, Damaged, or another OSError when the audit cannot be read; the
+    directory's own OSError comes at once.
     """
-    with DiskMedium(data, base_of, read_only=True) as medium:
-        follower = AuditFollower(medium)
-        # Twice, as a start of `ingest` that cuts a torn tail can look like damage once
-        # (audit_follower.py). Every entry is decoded, and those of alerts are most of them.
-        # The option was to fold a part at a time. Cost of this: memory for the whole audit
-        # while the command runs, as with `gregoreo explain`.
-        entries = [*follower.poll(), *follower.poll()]
-        if follower.problem is not None:
-            raise Damaged(follower.problem)
-        if follower.doubt is not None:
-            raise OSError(follower.doubt)
-        if follower.log_id is None:
-            raise NoLog("there is no log")
-        log_id, up_to = follower.log_id, max(follower.lsn, 0)
-
     in_force: dict[str, Recorded[CheckDefined]] = {}
+    replaced: dict[int, str] = {}
     changes: list[CheckDefinedEntry | CheckRemovedEntry] = []
-    for entry in entries:
+
+    def _fold(entry: AuditEntry) -> None:
         match entry:
             case CheckDefinedEntry(lsn, defined, context):
+                if (held := in_force.get(defined.check)) is not None:
+                    replaced[lsn] = held.event.identity
                 in_force[defined.check] = Recorded(lsn, defined, context=context)
                 changes.append(entry)
             case CheckRemovedEntry(lsn, check):
@@ -82,4 +78,33 @@ def read(data: Path) -> Reading:
                     changes.append(entry)
             case _:
                 pass
-    return Reading(log_id, up_to, in_force, tuple(changes))
+
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        follower = AuditFollower(medium)
+
+        def _read() -> Reading:
+            # Twice, as a start of `ingest` that cuts a torn tail can look like damage once
+            # (audit_follower.py). Every entry is decoded, and those of alerts are most of them.
+            # The option was to fold a part at a time. Cost of this: memory for the whole audit
+            # while it is read, as with `gregoreo explain`.
+            for entry in [*follower.poll(), *follower.poll()]:
+                _fold(entry)
+            if follower.problem is not None:
+                raise Damaged(follower.problem)
+            if (error := follower.unreadable) is not None:
+                # Of the same kind: OSError makes a PermissionError of its number.
+                raise OSError(error.errno, f"audit.log: {error.strerror or error}")
+            if follower.doubt is not None:
+                raise OSError(follower.doubt)
+            if follower.log_id is None:
+                raise NoLog("there is no log")
+            up_to = max(follower.lsn, 0)
+            return Reading(follower.log_id, up_to, dict(in_force), dict(replaced), tuple(changes))
+
+        yield _read
+
+
+def read(data: Path) -> Reading:
+    """One reading of the audit in `data`; it raises what `following` and its call do."""
+    with following(data) as reading:
+        return reading()
