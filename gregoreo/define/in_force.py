@@ -91,11 +91,11 @@ def following(data: Path) -> Iterator[Callable[[], Reading]]:
                 _fold(entry)
             if follower.problem is not None:
                 raise Damaged(follower.problem)
-            if (error := follower.unreadable) is not None:
-                # Of the same kind: OSError makes a PermissionError of its number.
-                raise OSError(error.errno, f"audit.log: {error.strerror or error}")
             if follower.doubt is not None:
-                raise OSError(follower.doubt)
+                # The disk's error, or damage that the second look found changed. Of the same
+                # kind: OSError makes a PermissionError of its number.
+                error = follower.unreadable or OSError(follower.doubt)
+                raise OSError(error.errno, f"audit.log: {error.strerror or error}")
             if follower.log_id is None:
                 raise NoLog("there is no log")
             up_to = max(follower.lsn, 0)
