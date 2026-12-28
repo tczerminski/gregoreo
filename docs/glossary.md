@@ -1675,6 +1675,12 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `PAGE_ROWS` rows; the page is in the URL (`series_page`,
 `episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Pair (of a check and a series; `MAX_NEW_PAIRS`).** A check and a live series that its matcher takes.
+What a check costs as it begins, in steps and in memory, is counted in pairs. The definitions that a *bundle*
+writes may bring at most 1,000,000. Not a label pair, which is a name and its value.
+→ `ingest/application/bundles.py`,
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
+
 **Palette (`svg_parts`; `--background`, `--panel`, `--grid`, `--muted`,
 `--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
 `--problem-ground`, `--problem-border`, `--quarantined-ground`,
@@ -2059,11 +2065,13 @@ compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-ea
 
 **Room (`DefinedChecks.room`, `NO_ROOM`).** What the limits of a shard leave for more: at most
 100,000 checks (`MAX_CHECKS`), and 33,554,432 bytes of all their definitions (`MAX_DEFINITIONS_BYTES`).
-Asked of the state that a *bundle* would leave, and never on replay. Not whether the bundle fits one
+Asked of the state that a *bundle* would leave, and never on replay. `NO_ROOM` also refuses a bundle that
+brings too many *pairs*, which is a limit of the bundle and not of the shard. Not whether the bundle fits one
 record of the log (`Log.fits`).
 → `ingest/domain/defined_checks.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
-[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md),
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Root fact.** A *fact* whose *signature* is empty: it names no cause. A
 sample is one. Which kinds are roots is not a closed list; each kind

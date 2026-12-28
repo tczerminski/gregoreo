@@ -164,6 +164,11 @@ again. The text says which of the two it was.
   bundle. Then the others are counted in their order, and the first past the limit is named. Counted
   strictly in order, a definition before the removal that makes its room would be refused, and the
   order of the reports would decide. What makes room is so never the one at fault.
+- **The pairs of a check and a series that the bundle brings are limited too**, to 1,000,000 (18), since
+  2026-12-28. That limit is of the bundle and not of the state it leaves: a removal makes no room
+  for it (ADR
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md), "At most
+  1,000,000 pairs a bundle"). It is asked after the two of the state.
 - **The room is asked last** (18, then 12), when nothing else is wrong. Otherwise a client would
   divide a bundle that has to be mended.
 
@@ -223,7 +228,8 @@ The version of the protocol stays 1, as new kinds do not change it (ADR 0079).
 - A bundle has to fit a record: 257 first definitions of 250 bytes. A client never divides a larger
   one in silence.
 - A refusal with 18 is not cured by a removal alone. The removal moves the newest end, so the same
-  first definition then gets 19, and is reported anew after a new reading.
+  first definition then gets 19, and is reported anew after a new reading. If it is for the pairs, a
+  removal does not help: fewer checks to a bundle may, or a narrower matcher.
 - A client changes an entity only if its report names the fact in force, or it had read past the newest
   end. It need not have read of that fact: a client that lost an answer is told the LSN of the same
   content that another put into force since, and may go on from there.

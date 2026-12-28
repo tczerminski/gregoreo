@@ -19,7 +19,8 @@ docker compose --profile dev run --rm dev uv run python -m bench checks-cost   #
 
 The bundles were measured later that day, when a running store began to take them. The bytes and
 counts of the other rows came out the same again. On 2026-12-28 each snapshot became 4 bytes shorter, as
-it no longer counts the checks that ended. The bytes are of that day, the seconds as before.
+it no longer counts the checks that ended. The bytes are of that day, the seconds as before. That day
+too a bundle got its bound of 1,000,000 pairs, and the row D-all was measured anew.
 
 What the text says of shards that are in no row was measured on the same code by scripts of their
 own, which are not kept.
@@ -103,16 +104,23 @@ One bundle, reported to a running store whose series have a sample each.
 | D1 | 100,000 | 100,000 | 100,000 | 0 | 0.44 |
 | D257, 257 checks that take one series each | 10,000 | 257 | 257 | 0 | 0.03 |
 | D257 | 100,000 | 257 | 257 | 0 | 0.03 |
-| D-all, 257 checks that take every series each | 10,000 | 2,570,000 | 2,570,000 | 0 | 7.9 |
+| D-all, 100 checks that take every series each | 10,000 | 1,000,000 | 1,000,000 | 0 | 3.7 |
+| one check that takes every series | 1,000,000 | 1,000,000 | 1,000,000 | 0 | 7.3 |
+| before the bound: 257 checks that take every series each | 10,000 | 2,570,000 | 2,570,000 | 0 | 7.9 |
 
 A bundle costs its pairs, and not the series there are: D257 is the same among ten times as many. The
-rows of 10,000 series are the command's. Those of 100,000 are of the same function, `bundle` in
-`bench/checks_cost.py`, called with that number, as `--series 100000` would run D-all with it too:
-25.7 million pairs. That was not run. A pair took some 270 bytes of this process (its peak grew by 663 MiB in
-D-all, an internal number as the seconds are), so it would need about 7 GB.
+rows of 10,000 series are the command's. Those with more are of the same function, `bundle` in
+`bench/checks_cost.py`, called with that number.
+
+D-all stands at the bound: a bundle may bring 1,000,000 pairs, and with a 101st check it is refused, in
+0.24 s and before anything is written (ADR
+[0089](../adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md), "At
+most 1,000,000 pairs a bundle"). Four runs took 3.7 to 4.5 s, and the peak of the process grew by 259 MiB,
+from 50 to 310, some 270 bytes a pair. The 257 checks of the row before the bound took 663 MiB. Memory is
+an internal number, as the seconds are.
 
 A pair costs after the bundle too: 35 bytes in every later snapshot, also when no sample of the
-series was seen. After D-all each segment begins with a snapshot of 90.3 MB.
+series was seen. After D-all each segment begins with a snapshot of 35,350,360 bytes.
 
 What a bundle of definitions of 250 bytes each writes to the log, on a shard without a series:
 
@@ -137,7 +145,7 @@ reads nothing (ADR
 |---|---|---|---|
 | Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.34 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
 | Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
-| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 to 14.1 s where each takes all of 10,000, in runs on the same machine, the slower ones with other work beside them | Yes where each takes few series. Where each takes all of 10,000 there is no margin: some runs passed and some did not, and with more series none would. Nothing refuses such a bundle (ADR 0089) |
+| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 to 14.1 s where each took all of 10,000, in runs on the same machine, the slower ones with other work beside them | Yes where each takes few series. Where each took all of 10,000 there was no margin, so a bundle has a bound since: 1,000,000 pairs, which took 3.4 to 7.3 s. The 257 checks pass with up to 3,891 series each, and are refused with more (ADR 0089) |
 
 The 33,554,432 bytes, half a segment, are the bound of the definitions that a client reports: a bundle
 that would leave more is refused. A start is not held to it.

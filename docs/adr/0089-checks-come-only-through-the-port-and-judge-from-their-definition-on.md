@@ -1,7 +1,8 @@
 # 89. Checks come only through the port, and judge from their definition on
 
 - Status: Accepted; amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): the command
-  that reports checks exists
+  that reports checks exists; amended 2026-12-28: a bundle brings at most 1,000,000 pairs of a check
+  and a series
 - Date: 2026-12-27
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (no config has a check,
   and one that comes announces nothing), [0027](0027-snapshot-at-the-start-of-each-segment.md) (no LSN of a closing in
@@ -207,8 +208,10 @@ restored.
 thread:
 
 1. **It is judged** (ADR 0088), against the log's end. The clock is read once, for the time of all its
-   facts. Last comes what only the log knows: whether one record holds the facts to be written (12, at
-   the place of the first report with no room). A refused bundle ends here. Nothing was changed, in
+   facts. Then
+   the pairs of a check and a series that it would bring are counted (18, "At most 1,000,000 pairs a
+   bundle" below). Last comes what only the log knows: whether one record holds the facts to be
+   written (12, at the place of the first report with no room). A refused bundle ends here. Nothing was changed, in
    memory or on the medium, and no check was built.
 2. **One record, one sync** (ADR 0087). A crash before the end of it leaves nothing of the bundle.
 3. **Each fact is applied**, in the client's order: the life it ends is over, with a closing at its own
@@ -247,18 +250,55 @@ the registry's index of label pairs. The series that no new check takes cost not
 |---|---:|---:|---:|
 | one check that takes every series | 100,000 series | 100,000 | 0.44 |
 | 257 checks that take one series each | 100,000 series | 257 | 0.03 |
-| 257 checks that take every series each | 10,000 series | 2,570,000 | 7.9 |
+| 100 checks that take every series each | 10,000 series | 1,000,000 | 3.7 |
+| 257 checks that take every series each, before the bound below | 10,000 series | 2,570,000 | 7.9 |
 
 A pair costs after that too: 35 bytes in every later snapshot, also when no sample of the series was
-seen, and some 270 bytes of memory (internal, as the seconds are). With the last row's checks each
-segment begins with a snapshot of 90.3 MB.
+seen, and some 270 bytes of memory (internal, as the seconds are). After the 1,000,000 pairs each segment
+begins with a snapshot of 35.4 MB.
 
-**Not bounded:** the last row. The loop is held for as long as it takes. Other runs of that row took
-up to 14.1 s, so the ten seconds can be passed with that many series, and are with more; the client then
-gives up waiting. The bundle is in force all the
-same, and sent again it is answered at once. The options were a limit of pairs in a bundle, a refusal
-that would depend on the series there happen to be, or none (this). A shard that is sent such bundles
-would change that.
+### At most 1,000,000 pairs a bundle
+
+Decided 2026-12-28. A bundle whose definitions would bring more pairs of a check and a live series
+is refused with 18 before anything is written, at the place of the first report with which the sum passes the
+bound (`MAX_NEW_PAIRS` in `gregoreo/ingest/application/bundles.py`).
+
+Until then nothing bounded the last row above. Other runs of it took up to 14.1 s, and a client waits ten.
+Its memory grew by 663 MiB. On a host without that much to spare `ingest` is killed after the bundle is
+durable, and again at every start, as the replay comes before anything could remove the checks.
+
+| Option | For | Against |
+|---|---|---|
+| none, as it was | whether a bundle passes does not depend on the series there happen to be | one bundle can end a shard for good |
+| a bound of all the pairs a shard has | bounds the memory itself | a sample of a new series would have to be refused for the checks there are |
+| the client divides the bundle | nothing is refused | the client does not know the series, and "as a whole" is what it was promised |
+| a bound of the pairs that one bundle brings (chosen) | asked before the write, of the author, who can mend it | the costs below |
+
+A million pairs took 3.4 to 4.5 s and 259 MiB with 100 checks, and 7.3 s with one check of 1,000,000
+series (internal numbers).
+
+- **What counts** is what is to be built: each definition to be written, with the live series that its matcher takes
+  as the bundle is judged. What is so already brings none, so a repeat after a lost answer is
+  accepted however many series came since. A removal brings none and takes none off, and neither does the
+  definition that is replaced: the bound is of the work and not of what is left.
+- **It is counted by the matching that builds** (`Lives.taken`, through the registry's index), and stops at the
+  first definition past the bound. `Entities` knows no series, so it is asked beside it.
+- **A replay does not ask.** A log whose series grew since, or that was written before the bound, starts as ever.
+
+What the bound costs:
+
+- **A check that takes more than 1,000,000 series cannot be defined on that shard at all.** Dividing the
+  bundle does not help it, only a narrower matcher.
+- **The same bundle may pass today and be refused tomorrow**, as series come.
+- **The matching is done twice**, once to count and once to build.
+- **A refusal can cost more than it did.** The pairs are asked before the record's size (12). A matcher of
+  labels that many series have, and none all together, brings no pair and walks the series of its rarest label.
+  4,096 checks with two labels, on a shard where half of 100,000 series have one and half the other, held the loop for 27.5 s before they were
+  refused with 12. No bound counts these steps. Asked after the record, at most some 430 definitions would
+  be counted, but a client would be told to divide a bundle for its bytes, and then again for its pairs.
+
+**Still not bounded:** several bundles one after another, and series that come after the definitions.
+Samples are taken in between such bundles, but the memory adds up.
 
 ### `subscribe` is for plain projections
 

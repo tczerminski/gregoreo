@@ -79,8 +79,9 @@ ADR's Consequences).
 
 The store's `report_bundle` does the rest, in this order:
 
-1. `judge`, and whether one record has room for what is to be written (12). A refused bundle ends
-   here, with nothing changed;
+1. `judge`, then whether its definitions bring more than 1,000,000 pairs of a check and a series
+   (`MAX_NEW_PAIRS`, 18), and whether one record has room for what is to be written (12). A refused bundle
+   ends here, with nothing changed;
 2. one record of the log, synced;
 3. each fact in the order of the bundle: it goes through `Entities`, the life of the check it ends is
    over and its alerts are closed, and the check it defines begins to judge

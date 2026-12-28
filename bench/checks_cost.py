@@ -14,7 +14,8 @@ And one bundle, reported to a running store whose series have a sample each:
 - `D1`: it defines one check, which takes every series;
 - `D257`: 257 checks, which take one series each. As many as one record holds at 250 bytes a
   definition; these are shorter;
-- `D-all`: 257 checks, each of which takes every series.
+- `D-all`: 257 checks, each of which takes every series; of more than 3,891 series fewer checks,
+  as many as one bundle may bring the pairs of (`MAX_NEW_PAIRS`).
 
 And what a bundle of definitions of 250 bytes writes to the log, on a shard without a series:
 
@@ -56,6 +57,7 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
 from gregoreo.ingest import open_store, open_store_over
+from gregoreo.ingest.application.bundles import MAX_NEW_PAIRS
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
@@ -63,8 +65,7 @@ SEGMENT_SIZE = 64 << 20  # the config's default
 # The most checks there may be; the greatest definitions, 32 MiB of them; and as many bytes in
 # the most checks.
 SHARDS = ((100_000, 250), (2_048, 16_384), (100_000, 335))
-# How many series a bundle's shard has. Not 100,000, a large shard's: 257 checks that each take
-# all of them are 25.7 million pairs, at some 270 bytes a pair about 7 GB.
+# How many series a bundle's shard has. Not 100,000, a large shard's: D-all would be ten checks.
 SERIES = 10_000
 _BUNDLED = 257
 _CPU = {"__name__": "cpu"}
@@ -262,7 +263,8 @@ def run(shards: Sequence[tuple[int, int]], series: int) -> dict[str, dict[str, A
     one_each = [{**_CPU, "host": f"h{n * series // _BUNDLED}"} for n in range(_BUNDLED)]
     rows["D1"] = {"pairs": series, **bundle(series, [_CPU])}
     rows["D257"] = {"pairs": _BUNDLED, **bundle(series, one_each)}
-    rows["D-all"] = {"pairs": _BUNDLED * series, **bundle(series, [_CPU] * _BUNDLED)}
+    many = min(_BUNDLED, MAX_NEW_PAIRS // series)
+    rows["D-all"] = {"pairs": many * series, **bundle(series, [_CPU] * many)}
     for count in (1, 10, _BUNDLED):
         rows[f"W{count}"] = bundle_written(count)
     return rows

@@ -472,6 +472,7 @@ rule that decided them.
 
 [`gregoreo checks`](#defining-checks-gregoreo-checks) reports them, from a check's file.
 At most 100,000 checks can be defined at once, in at most 33,554,432 bytes together.
+One bundle's definitions may bring at most 1,000,000 pairs of a check and a series that it takes.
 
 A definition is JSON in one spelling, its *canonical* form, with every key there. It is shown
 indented here:
@@ -541,9 +542,10 @@ Known limits:
 - A sample at which about 640 checks open their alerts at once is refused, and so is each later one of
   the series until fewer of them open. The number is for names of 10 bytes, and falls with longer ones
   ([gotcha](../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
-- A new check is told of every live series that it takes, before the next sample is taken in. A bundle of
-  many checks that each take thousands of series may last longer than the ten seconds that the command
-  waits, and may be written all the same
+- A new check is told of every live series that it takes, before the next sample is taken in. A bundle that
+  would bring more than 1,000,000 pairs of a check and a series is refused, so a check that takes more series than
+  that cannot be defined. One near the bound may, on a slow machine, last longer than the ten seconds
+  that the command waits, and be written all the same
   ([gotcha](../gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
 - A release that raises the evaluation semantics runs no check defined before it: its first start
   quarantines them, and what they decided and nobody reported delivered is owed no more. So let `deliver`

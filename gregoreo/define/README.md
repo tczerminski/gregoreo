@@ -68,7 +68,9 @@ next sample of a series that is over the threshold, and a debounce counts from t
 
 **One command is all or nothing.** Several files, or several names, are one bundle: `ingest` writes
 every one or none. What does not fit one bundle is refused and never divided. A bundle takes 257
-definitions of 250 bytes.
+definitions of 250 bytes. And its definitions may bring at most 1,000,000 pairs of a check and a series
+that it takes, or the command ends with 65 and names the file that was one too many. Define fewer checks
+with one command then. One check that takes more series than that needs a narrower matcher.
 
 ### A check's file
 
@@ -166,8 +168,9 @@ it runs, as `explain` does.
   once, whichever of the two was.
 - **Somebody else changes the same check at the same time:** one of the two gets 65 and the
   definition that is in force. Nobody's change is undone in silence.
-- **A definition that takes `ingest` longer than 10 s** gives 75, though it may be written. The cost of
-  a definition: [checks-cost.md](../../docs/bench/checks-cost.md#a-bundle-that-defines-checks).
+- **A definition that takes `ingest` longer than 10 s** gives 75, though it may be written. The bound of
+  1,000,000 pairs keeps a bundle under that on the machine it was measured on, and a slower or busier one may
+  pass it. The cost of a definition: [checks-cost.md](../../docs/bench/checks-cost.md#a-bundle-that-defines-checks).
 - **No authentication.** Who may write to the socket may define checks: it has mode 0600, so that is the
   user `ingest` runs as.
 
