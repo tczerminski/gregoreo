@@ -442,15 +442,14 @@ A `u32` count, then for each alert, ascending by identity and then by group:
 An alert that is OK is there too, so that a `Delivered` of an older decision, read after the snapshot,
 does not open it again. Every alert is of a definition in force (the last section), and its LSN is not
 below that definition's, and below the snapshot's. Any other is refused by the writer, and by the
-reader whatever the CRC says. Nothing is there of a check that ended. Up to version 10 a second list followed, with the identity
-and the LSN of each check that ever did.
+reader whatever the CRC says. Nothing is there of a check that ended.
 
-One alert of the check `up` above, for the group `host="a"`, that fired at LSN 600, is 47 bytes with
-the count:
+One alert of `up@2f528d3d0024d892`, which is the check `up` above with `"independent_by":["host"]`. It is for
+the group `host="a"`, fired at LSN 600, and is 47 bytes with the count:
 
 ```text
 01 00 00 00                               COUNT 1
-13 00 75 70 40 65 31 62 ... 63 61         IDENTITY up@e1b2d5cd41b197ca
+13 00 75 70 40 32 66 35 ... 39 32         IDENTITY up@2f528d3d0024d892
 01 00 00 00                               GROUP, one label
 04 00 68 6f 73 74                         host
 01 00 61                                  a

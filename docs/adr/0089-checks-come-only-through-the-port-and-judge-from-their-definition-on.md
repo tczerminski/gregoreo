@@ -128,9 +128,9 @@ snapshot's own LSN on, is refused by the writer and by the reader.
 
 Audit format 7 and snapshot version 11 have no `check_defined` as a cause of an alert. It had the code 1. That
 code is refused as any unknown one and is never given to another cause, so no reader can take an old
-announcement for something else. Version 11 also has no closings beside the alerts. The option was to keep a cause that nothing makes: every reader
+announcement for something else. The option was to keep a cause that nothing makes: every reader
 would have to say what it means, and no test with a real log could reach it. A log of an older format
-is refused by its number (ADR 0042).
+is refused by its number (ADR 0042). Version 11 also has no closings beside the alerts.
 
 ### The options
 
