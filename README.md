@@ -160,8 +160,6 @@ The same in a browser, live, with a chart of the series that decided:
 uv run python -m gregoreo query --data data   # http://127.0.0.1:9091
 ```
 
-<!-- SCREENSHOT: the shard explorer's alert page for cpu_high, to be added -->
-
 ### Change the check while it runs
 
 Nothing is restarted for this. Set `"threshold"` to 0.8 in `checks/cpu_high.json` and define the check
@@ -175,7 +173,8 @@ uv run python -m gregoreo checks define checks/cpu_high.json --data data --socke
 redefined cpu_high@f315d0163eb974bd at LSN 662, in place of cpu_high@8b615c7d2c33f3ed
 ```
 
-The new definition closed the alert that the old one had opened. Ask again with
+The new definition closed the alert that the old one had opened. In `journal.jsonl` that is a line
+`check_removed`, as for a check that is removed: a version of it ended. Ask again with
 `explain cpu_high --data data`:
 
 ```

@@ -514,7 +514,7 @@ is 0 for the removal of a check that had nothing in force, so also for a removal
 client may use the LSN of a definition as the REPLACES of its next report about that check: if
 somebody changed the check since, that report is refused.
 
-A check that fails while it is brought up to date is quarantined, and its bundle stays accepted. The
+A check that raises as it is told of the series it takes is quarantined, and its bundle stays accepted. The
 client is told by PROBLEM_OPEN, before ACCEPTED like any news of the state. On its first bundle of a
 stream it is told every open problem, those of other checks too. Its own are those whose SUBJECT is the
 identity of a check that it defined: the name, `@`, and the first 16 hex digits of the SHA-256 of the

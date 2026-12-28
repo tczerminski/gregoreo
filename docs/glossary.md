@@ -296,24 +296,25 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Bundle (`BUNDLE`, `bundle.Bundle`, `append_bundle`).** Facts reported together: decisions about
-*entities*, which pass together or not at all. In the log one record of at most 64 KiB, with one
-time for all, so a crash leaves all of them or none; each fact has an LSN of its own in it, and no
-two are about one entity. Not a batch, which is of samples: each is judged alone, and a batch may be
-cut into several records. What a client reports is `bundle.Bundle`: the *log id*, how far the client had *read up to*, and
-the *reports*, each with what it *replaces*. It comes through the *ingest port*. A running store takes
-it whole or refuses it (`report_bundle`), and never divides it.
+**Bundle (`BUNDLE`, `bundle.Bundle`, `append_bundle`).** *Reports* of decisions about *entities* that a
+client sends together through the *ingest port*, and that pass together or not at all. With them it
+says the *log id*, how far it had *read up to*, and what each report *replaces* (`bundle.Bundle`). A
+running store takes a bundle whole or refuses it (`report_bundle`), and never divides it. In the log it
+is one record of at most 64 KiB, with the *facts* written for the reports and one time for all, so a
+crash leaves all of them or none. Each fact has an LSN of its own in it, and no two are about one
+entity. Not a batch, which is of samples: each is judged alone, and a batch may be cut into several
+records.
 → `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`, `ingest/application/bundles.py`,
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Bundle fact (`Bundle.Fact`, `Bundle.FactKind`).** A fact that a *bundle* holds: a check's
-definition (`CheckDefined`) or its removal (`CheckRemoved`). What a client sends for one is a
-*report* (`Bundle.Report`). `Bundle.FactKind` is the number of its kind in the record, and in the
+**Bundle fact (`Bundle.Fact`, `Bundle.FactKind`).** A *fact* that the log holds in the record of a
+*bundle*: a check's definition (`CheckDefined`) or its removal (`CheckRemoved`). `ingest` writes it for a
+*report* (`Bundle.Report`), which is what a client sends. `Bundle.FactKind` is the number of its kind in the record, and in the
 *frame* of the kind a report is to become. `BUNDLE_FACTS` has a row for each kind
 (`Bundle.FactTraits`): the kind of *entity* it is about, whether it ends that entity, and how large
-its content may be in a frame. It is a *reported fact*, and of those the only ones a bundle holds:
-samples and deliveries have records of their own. A client reports them through the *ingest port*.
+its content may be in a frame. It is a *reported fact*. Samples and deliveries are too, and have records
+of their own.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one

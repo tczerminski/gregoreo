@@ -44,7 +44,7 @@ An alert transition (shown pretty-printed; on disk it is one line):
 - `value`: a JSON number, or `"NaN"`, `"+Inf"`, `"-Inf"` as Prometheus
   spells them (`/status`'s own `number`).
 
-A check removal:
+The end of a check's version:
 
 ```json
 {
@@ -56,6 +56,12 @@ A check removal:
   "version": "<the check's version>"
 }
 ```
+
+It is written when a version of a check ends, and all its alerts with it. A client removed the check, or
+defined it anew, and that definition replaced this version. The line is the same for both, so the
+journal alone does not tell which it was. The audit does: if it has a
+[definition](../../facts/docs/formats.md#a-definition-in-the-audit-and-in-a-snapshot) of the same check at
+the line's `lsn`, the version was replaced. If not, the check was removed.
 
 The audit position is evidence: it says which write of the audit the line came from. No start
 goes on from it.

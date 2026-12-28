@@ -6874,8 +6874,8 @@ much of the language changes if the answer is different.
   - `silent` is a check that writes `AlertChanged` and never notifies:
     the severity of an intermediate check;
   - it is outside the check's identity: it is not in the definition
-    that is hashed, so changing it does not make a new check. It is
-    loaded from the config as a fact of the log;
+    that is hashed, so changing it does not make a new check. It is a
+    fact of its own in the log, reported through the ingest port;
   - it is never inferred from references: a check does not go quiet
     because another check reads it.
 
