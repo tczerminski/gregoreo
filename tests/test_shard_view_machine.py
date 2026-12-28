@@ -4,8 +4,7 @@ random history on a real disk store.
 The store (`ingest`'s, in this process) takes samples that fire and resolve
 alerts in groups, config changes that add, remove, re-add and re-version
 checks, drops, a check that raises on a NaN (a quarantine), a receiver that
-goes down and comes back (a delivery problem), scraping leader changes, and a
-check added with `subscribe` (a test tool, in no config). Beside it, `query`'s
+goes down and comes back (a delivery problem), and scraping leader changes. Beside it, `query`'s
 `LiveShard` follows audit.log read-only, a bounded chunk per tick, and its
 audit reads can fail once or twice (an OSError at the next read, or after a
 count of reads that succeed).
@@ -15,10 +14,9 @@ After every step:
 - **Model**: a fresh fold of audit.log (a `query` started now) says what the
   store's own state says: every check named, live, quarantined or removed as
   the config and the store's open problems make it; the open alerts are the
-  FIRING alerts of the checks the store runs; a subscribed check, whose
-  deliveries the audit holds and whose decisions it does not, is removed.
+  FIRING alerts of the checks the store runs.
 - **Owed**: the view counts what `Owed` makes of the same audit, and that is what the
-  store owes, a subscribed check's alerts apart; each episode with a decision owed is
+  store owes; each episode with a decision owed is
   among the check's episodes with a decision owed, and no other. The oldest one owed is the
   first of `Owed`'s, with the opening of the episode that holds its decision.
 - **Problems**: the shard answer's problem rows are the store's `/status`
@@ -51,7 +49,6 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition
 
-from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import ScrapingLeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.delivery import NotificationName
@@ -101,15 +98,10 @@ CONFIGS: dict[str, Callable[[], list[Check]]] = {
 # Drawn twice as often: the quarantine is the rare path (a NaN must meet
 # the one config that raises on it), and the one the frozen-alert rules hang on.
 CONFIG_DRAWS = [*sorted(CONFIGS), "nanny+hot"]
-PROBE = "probe"
 # How many preads `a_read_fails_after` lets succeed at most: a poll reads the
 # header and the anchor again (a header and a payload each), then two per
 # record, so 15 reaches past a few whole writes; 0 fails where it stood.
 PREADS_PASSED = 15
-
-
-def _probe() -> Check:
-    return Check(PROBE, TEMP, 0.9, independent_by=["host"])
 
 
 class FailingReads(FileOps):
@@ -136,20 +128,6 @@ class FailingReads(FileOps):
         return super().pread(fd, n, offset)
 
 
-class DeliveredNames:
-    """A plain projection: the check of every delivery the store recorded. The
-    store's own events, so the model needs no guess about which subscribed
-    alert went out (the receiver may be down). Kept across the store's
-    restarts (a set: the hot tail replayed again adds nothing)."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def apply(self, entry: Recorded) -> None:
-        if isinstance(entry.event, Delivered):
-            self.names.update(d.name.check for d in entry.event.deliveries)
-
-
 def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
@@ -165,14 +143,12 @@ class ShardMachine(RuleBasedStateMachine):
         self.data = self.root / "data"
         self.t = 0
         self.receiver = Switch(up=True)
-        self.delivered = DeliveredNames()
         self.config = config
         self.ever: set[str] = set()
         self.checks: list[Any] = []
-        self.subscribed = False
         # Episodes the model expects per (check name, group): an alert that
         # was not open after one step and is after the next opened one. A new
-        # version of an open alert's check keeps it open: no new episode.
+        # version of an open alert's check closes it.
         self.was_open: set[Any] = set()
         self.opened: Counter[Any] = Counter()
         self.closed: Counter[Any] = Counter()  # (name, group, closed_by)
@@ -199,12 +175,11 @@ class ShardMachine(RuleBasedStateMachine):
         self.ever |= {check.name for check in self.checks}
         self.store: TimeSeriesStore = open_disk_store(
             self.data,
-            [*self.checks, self.delivered],
+            self.checks,
             self.receiver,
             lambda: WALL + self.t,
             scrapers=ScrapersConfig(failover_timeout_ms=10),
         )
-        self.subscribed = False
         self._track("start")
 
     def _open_live(self) -> None:
@@ -306,7 +281,7 @@ class ShardMachine(RuleBasedStateMachine):
     @rule(host=st.sampled_from(HOSTS))
     def hot_changes_version_while_firing(self, host: str) -> None:
         # Another rare path made common: an alert open while its check gets a
-        # new definition, which continues the episode (one alert, two versions).
+        # new definition, which closes the episode; the next sample may open another.
         self._batch([({**TEMP, "host": host}, 0.95)])
         self.store.close()
         self.config = "hot" if self.config == "hot@0.5" else "hot@0.5"
@@ -325,13 +300,6 @@ class ShardMachine(RuleBasedStateMachine):
         self.t += 20
         labels = {"__name__": "up", "gregoreo_cluster": "eu", "__replica__": replica}
         self.store.append_batch([(labels, self.t, 1.0)])
-        self._follow()
-
-    @precondition(lambda self: not self.subscribed)
-    @rule()
-    def subscribe_probe(self) -> None:
-        self.store.subscribe(_probe())
-        self.subscribed = True
         self._follow()
 
     # The reader's steps.
@@ -410,9 +378,7 @@ class ShardMachine(RuleBasedStateMachine):
         quarantined = {
             _name(p.subject) for p in self.store.problems() if p.kind == "check_quarantined"
         }
-        # A subscribed check is named by its deliveries alone (the audit holds
-        # no decision of it); a configured name by its config.
-        named = self.ever | self.delivered.names
+        named = self.ever
         assert set(checks) == named, (sorted(checks), sorted(named))
         for name, summary in checks.items():
             if name in quarantined:
@@ -422,9 +388,6 @@ class ShardMachine(RuleBasedStateMachine):
             else:
                 expected = "removed"
             assert summary.section == expected, (name, summary)
-        if PROBE in checks:
-            event("subscribed check shown, removed")
-            assert view.episodes(PROBE) == []
         firing = self._firing()
         shown = {(episode.check, episode.group) for episode in view.open_alerts()}
         assert shown == firing, (sorted(shown, key=str), sorted(firing, key=str))
@@ -445,12 +408,10 @@ class ShardMachine(RuleBasedStateMachine):
             e.closed_by for name in checks for e in view.episodes(name) if e.closed_by is not None
         }
         event(f"episodes closed by: {sorted(closed)}")
-        continued = any(
-            len({f.version for f in e.facts if isinstance(f, TransitionEntry)}) > 1
-            for name in checks
-            for e in view.episodes(name)
-        )
-        event(f"an episode continued across a version change: {continued}")
+        for name in checks:
+            for e in view.episodes(name):
+                versions = {f.version for f in e.facts if isinstance(f, TransitionEntry)}
+                assert len(versions) == 1, "an episode is of one version"
         leaders = any(isinstance(e, ScrapingLeaderEntry) for e in view.timeline(None, 10**6))
         event(f"scraping leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
@@ -461,10 +422,7 @@ class ShardMachine(RuleBasedStateMachine):
             for entry in AuditFollower(medium).poll():
                 audited(owed, entry, lambda _: None)
         names = [name for name, _ in owed]
-        # The audit holds no decision of a subscribed check, but a config closes one.
-        of_the_store = [NotificationName.of(notification) for notification in self.store.owed]
-        known = [name for name in of_the_store if name.check != PROBE or name.group is None]
-        assert names == known
+        assert names == [NotificationName.of(notification) for notification in self.store.owed]
         assert view.owed() == len(names)
         for check in view.checks():
             assert owed_episodes(view, check) == {
@@ -484,8 +442,6 @@ class ShardMachine(RuleBasedStateMachine):
             assert oldest == (names[0], holding[0] if holding else None)
             event(f"the oldest owed has an episode: {bool(holding)}")
         event(f"owed: {min(len(names), 3)}")
-        if len(known) < len(of_the_store):
-            event("owed of a subscribed check, which the audit does not know")
         if any(name.group is None for name in names):
             event("a closing is owed")
 

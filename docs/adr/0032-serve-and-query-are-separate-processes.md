@@ -15,7 +15,8 @@
   `DeliveryFailing` is now `DeliveryFailed`;
   amended 2026-12-25: `ingest` sends nothing;
   amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` reports what went out;
-  amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): `query` takes no `--config`
+  amended 2026-12-25 by [0085](0085-a-checks-definition-is-a-fact.md): `query` takes no `--config`;
+  amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): a person reports too, with a tool
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -467,3 +468,12 @@ the oldest one does not go out (ADR [0038](0038-problems-are-facts.md)).
 The cost named above has ended: `deliver` reports each notification it sent through the ingest
 port (ADR [0083](0083-deliver-goes-on-from-what-is-owed.md)). An alert is owed until then, so
 snapshots carry only what did not go out yet, and `/status` stays 200 while `deliver` works.
+
+## Amended 2026-12-28: a person reports too
+
+The table of who reports what, of 2026-12-13, has only processes in it. Checks come through the
+ingest port as well (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)),
+and who decides about them is a person. Their client is a tool, `gregoreo checks` (ADR
+[0090](0090-checks-are-defined-with-a-command.md)): it reads the audit, reports a bundle, and ends. The facts
+in the WAL are `CheckDefined` and `CheckRemoved`. The rules of the table hold for it: `ingest` accepts or
+refuses with a reason, a bundle sent again is written once, and nobody but `ingest` writes the WAL.

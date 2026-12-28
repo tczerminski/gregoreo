@@ -15,7 +15,8 @@ share only what is in this package.
   language and its one check (`checks/`), the problem fold
   (`problems.py`), the machine that says which notifications are owed
   (`owed.py`), the one that says for how long the oldest of them has been the same
-  (`owed_watch.py`), the kinds of fact a bundle holds (`bundle.py`), the frames
+  (`owed_watch.py`), a bundle as a client's reports and as the facts
+  written, its two answers and the kinds of fact it holds (`bundle.py`), the other frames
   of the ingest port as values (`port.py`), the projections (`projection.py`, `open_alerts.py`),
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
@@ -24,7 +25,7 @@ share only what is in this package.
 - `infrastructure/`: the log's formats and their versions (the record
   file, the segment's EVENTS, its bundles of reported facts and the stored form of a
   definition in the audit and a snapshot (`bundle_codec.py`), the records of single
-  facts, the snapshot (version 10, with the definitions in force and the newest
+  facts, the snapshot (version 11, with the definitions in force and the newest
   end), the `.col`, the catalog, the audit), the medium they are written on
   (`medium.py`, `disk_medium.py`),
   the log's one reading (`open_log.py`, `OpenLog`, the files opened, and
@@ -33,7 +34,7 @@ share only what is in this package.
   `segments.py`, `catalog.py` and `log_checks.py`; and `layout_read.py`),
   and the audit's follower with its second look (`audit_follower.py`,
   `second_look.py`), the bytes of the ingest port's frames, both ways
-  (`port_codec.py`), and the socket its two clients, the gateway and `deliver`,
+  (`port_codec.py`), and the socket its three clients, the gateway, `deliver` and `gregoreo checks`,
   report on (`port_connection.py`). Which file holds which format:
   [formats.md](docs/formats.md).
 - `docs/`: the series phase machine drawn as marble diagrams

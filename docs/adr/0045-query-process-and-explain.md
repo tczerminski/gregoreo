@@ -34,7 +34,10 @@
   [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) and
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a check's life is told
   by its definitions and removals, its state "dead" is `removed`, and the causes are `sample`,
-  `defined check`, `dropped series` and `removed check`.
+  `defined check`, `dropped series` and `removed check`. Amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): an alert
+  has one definition, the one in force where it opened, and is shown with it by the LSN of its
+  fact; a definition has no `source`, as none comes from a config. The text below is amended in place.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -129,11 +132,10 @@ reads no clock, file or store:
   transition or removal that closes it (`closed_by`: `sample`, `drop`,
   `defined` or `removed`), addressed by (check, `group_key`, opening LSN). `group_key`
   is the first 16 hex digits of the sha256 of the group's labels, length
-  prefixed: URL-safe, fixed length, the same at every restart. A version
-  change inside an episode (the old identity's `CheckRemovedEntry`, then
-  the new one announcing FIRING with `Cause.CONFIG`, at the same LSN)
-  continues it: the alert never stopped firing, only its definition
-  changed.
+  prefixed: URL-safe, fixed length, the same at every restart. It has one
+  definition, the one in force where it opened, kept by the LSN of its
+  `CheckDefined`: a definition of another version closes it, and the next
+  sample may open another (ADR 0089).
 - **Deliveries, matched exactly** by (check, version, group, lsn), and
   repeats (delivery is at least once) folded into the first, whose
   `also_at` keeps where each repeat is.
@@ -308,63 +310,57 @@ shape.
   `dropped series`, `removed check`.
 - **`inputs`, a list**, on every decision: the samples that decided, each
   `labels`, `value`, `timestamp`. One today for a sample's decision, none
-  for a config's announcement or a drop's closing; an aggregate operator
+  for a closing by a drop, a definition or a removal; an aggregate operator
   or a debounce window will list several here, without a new key.
 - **Times carry their clock**: `"clock": "data"` (sample time) or
-  `"wall"` (a config, a delivery, a drop's closing). NaN is the string
+  `"wall"` (a definition, a delivery, a drop's closing). NaN is the string
   `"NaN"`; labels are objects; every key is always there.
-- **`definitions`, by identity.** Each identity the episode's decisions
-  name gets an entry: the definition the audit holds for exactly that
-  identity (`CheckDefined`, ADR 0085), of a removed check too, else
-  `"definition": null` with a note, "definition not recorded". A decision is
-  never paired with another version's definition. One of another semantics
-  number is given as it is stored, with a note that names the number.
+- **`definition`, one object.** The definition the alert opened under, with
+  the `lsn` of its fact (`CheckDefined`, ADR 0085), of a removed check too. It
+  is found by that LSN and not by its identity, so an alert is never shown
+  under a later definition that has the same version. Where the audit does
+  not hold it, `definition` is null. One of another semantics number is given as it is stored, with a note
+  that names the number. A check's answer has `definitions`, a list of such
+  objects with the `identity` of each; one of an identity that the audit
+  holds no definition of has a note, "definition not recorded", and nulls.
 - **`pending`** says `"recorded from the next release"`: no fact records a
   series over its threshold and waiting for its debounce, so nothing is
   shown and nothing is guessed from samples.
 
-An episode whose version a config changed while it was open, from a real
-store (`hot` over `temp` fired at 0.95 under threshold 0.9; a config moved
-it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the log:
+An episode that a definition closed, from a real store (`hot` over `temp`
+fired at 0.95 under threshold 0.9; a new definition moved it to 0.8):
 
 ```json
 {
-  "lsn": 1191,
+  "lsn": 868,
   "check": "hot",
-  "version": "a7bd412dd97dd2a3",
-  "identity": "hot@a7bd412dd97dd2a3",
-  "definitions": {
-    "hot@fd981b52d3db3b2d": {
-      "definition": null,
-      "source": null,
-      "note": "definition not recorded: the audit holds none for hot@fd981b52d3db3b2d"
-    },
-    "hot@a7bd412dd97dd2a3": {
-      "definition": {
-        "type": "threshold",
-        "semantics": 1,
-        "name": "hot",
-        "matcher": {
-          "__name__": "temp"
-        },
-        "threshold": 0.8,
-        "debounce": null,
-        "resolve_debounce": null,
-        "max_gap": null,
-        "independent_by": [
-          "host"
-        ]
+  "version": "fd981b52d3db3b2d",
+  "identity": "hot@fd981b52d3db3b2d",
+  "definition": {
+    "lsn": 198,
+    "definition": {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "hot",
+      "matcher": {
+        "__name__": "temp"
       },
-      "source": "config",
-      "note": null
-    }
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null,
+      "independent_by": [
+        "host"
+      ]
+    },
+    "note": null
   },
   "group": {
     "host": "a"
   },
   "group_key": "a636c0d9d02440df",
   "opened": {
-    "lsn": 428,
+    "lsn": 424,
     "at": 1765000000000,
     "clock": "data",
     "cause": "sample",
@@ -381,21 +377,12 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
     ]
   },
   "closed": {
-    "lsn": 1069,
-    "at": 1765000120000,
-    "clock": "data",
-    "cause": "sample",
-    "identity": "hot@a7bd412dd97dd2a3",
-    "inputs": [
-      {
-        "labels": {
-          "__name__": "temp",
-          "host": "a"
-        },
-        "value": 0.5,
-        "timestamp": 1765000120000
-      }
-    ],
+    "lsn": 682,
+    "at": 1765000060000,
+    "clock": "wall",
+    "cause": "defined check",
+    "identity": "hot@fd981b52d3db3b2d",
+    "inputs": [],
     "drop": null
   },
   "quarantined_since": null,
@@ -403,7 +390,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
   "facts": [
     {
       "kind": "transition",
-      "lsn": 428,
+      "lsn": 424,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
@@ -429,7 +416,7 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
     },
     {
       "kind": "check_defined",
-      "lsn": 686,
+      "lsn": 682,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
@@ -441,58 +428,22 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
       "change": {
         "from": "hot@fd981b52d3db3b2d",
         "to": "hot@a7bd412dd97dd2a3",
-        "difference": null,
-        "note": "definition before: not recorded (hot@fd981b52d3db3b2d)"
+        "difference": [
+          {
+            "key": "threshold",
+            "before": 0.9,
+            "after": 0.8,
+            "absent": null
+          }
+        ],
+        "note": null
       },
       "again": false
-    },
-    {
-      "kind": "transition",
-      "lsn": 686,
-      "at": 1765000000000,
-      "clock": "data",
-      "role": "cause",
-      "position": {
-        "offset": 583,
-        "index": 2
-      },
-      "identity": "hot@a7bd412dd97dd2a3",
-      "from": "ok",
-      "to": "firing",
-      "cause": "defined check",
-      "inputs": [],
-      "drop": null
-    },
-    {
-      "kind": "transition",
-      "lsn": 1069,
-      "at": 1765000120000,
-      "clock": "data",
-      "role": "cause",
-      "position": {
-        "offset": 1105,
-        "index": 1
-      },
-      "identity": "hot@a7bd412dd97dd2a3",
-      "from": "firing",
-      "to": "ok",
-      "cause": "sample",
-      "inputs": [
-        {
-          "labels": {
-            "__name__": "temp",
-            "host": "a"
-          },
-          "value": 0.5,
-          "timestamp": 1765000120000
-        }
-      ],
-      "drop": null
     }
   ],
   "deliveries": [
     {
-      "lsn": 550,
+      "lsn": 546,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
@@ -500,64 +451,30 @@ it to 0.8; 0.5 resolved it), with only the definition of the 0.8 version in the 
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 428,
+      "decision_lsn": 424,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-428"
+      "reference": "ref-424"
     },
     {
-      "lsn": 872,
+      "lsn": 868,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 911,
+        "offset": 851,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 686,
+      "decision_lsn": 682,
       "identity": "hot@fd981b52d3db3b2d",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-686"
-    },
-    {
-      "lsn": 872,
-      "at": 1765000060000,
-      "clock": "wall",
-      "position": {
-        "offset": 911,
-        "index": 0
-      },
-      "also_at": [],
-      "decision_lsn": 686,
-      "identity": "hot@a7bd412dd97dd2a3",
-      "state": "firing",
-      "recipient": "alice",
-      "channel": "slack",
-      "target": "#ops",
-      "reference": "ref-686"
-    },
-    {
-      "lsn": 1191,
-      "at": 1765000060000,
-      "clock": "wall",
-      "position": {
-        "offset": 1317,
-        "index": 0
-      },
-      "also_at": [],
-      "decision_lsn": 1069,
-      "identity": "hot@a7bd412dd97dd2a3",
-      "state": "ok",
-      "recipient": "alice",
-      "channel": "slack",
-      "target": "#ops",
-      "reference": "ref-1069"
+      "reference": "ref-682"
     }
   ],
   "pending": "recorded from the next release"
@@ -615,7 +532,7 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `marbles.py`, `marble_fold.py`, `strips.py`, `svg_parts.py`,
+`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `judged_samples.py`, `marbles.py`, `marble_fold.py`, `strips.py`, `svg_parts.py`,
 `svg.py`) from the same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can
@@ -765,8 +682,8 @@ tells the truth about the model.
   stay JSON, since no link a page writes makes them.
 - **A fact's id is its record's LSN and its place in it.** Every fact row
   is `f-<lsn>-<index>` (the audit's `position.index`), a decision's row on
-  an alert page `d-<lsn>`. One record may hold several facts (a
-  definition, and the alerts that go on under it), and by LSN alone
+  an alert page `d-<lsn>`. Several rows may share an LSN (a
+  definition, and the alert that it closed), and by LSN alone
   a page held two equal ids, a link reaching the first only. A problem
   banner links to its fact's real place, read from the audit (a quarantine
   is its own record but shares the audit write of the batch that raised
@@ -846,10 +763,7 @@ tells the truth about the model.
   image of its own whose title names its state or its fact. Then a marble
   diagram per edge drawn at the page's text size, full width, and under
   it two columns: the episode timeline, headed "timeline" (its facts in
-  audit order), and the definition of each version the episode ran under,
-  open, each with the LSN of a version change inside the episode; where a
-  definition came from (today always the config) is in its identity's
-  tooltip, not on a line of its own.
+  audit order), and the definition it opened under, open.
   The page is the evidence as of one LSN, which its header names, and is
   never patched live. An open episode goes on, though, so its page listens
   to the status page's stream (`/events`) from the position it was
@@ -913,8 +827,6 @@ The rules every page keeps:
   episode's series that went quiet before the chart's end says so: a
   muted `last sample HH:MM:SS data` where its line ends, and a hatched
   band from there to the plot's edge, never a line carried on.
-- **The version lane only when the version changed inside the window**: one
-  band naming the version the header already names is noise.
 - **A row's history strip is bucketed**, on one axis per page. Every row
   strip of a page shares [lo, hi) of LSNs (the status page's ends just past
   the checks' last fact, a check page's at its answer's LSN), cut into at
@@ -967,26 +879,27 @@ them) are the rows an alert's page draws around each edge (its opening,
 and its resolving when a sample closed it): the samples' values, the
 check as an operator in a check file's words, the window's count, the
 phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
-✗ a decision not sent). Each diagram is drawn by the version of the check
-that made its decision: an edit that leaves an alert on has one version
-open it and another close it. A version whose definition is not recorded,
-or is of other semantics, has no diagram, and the section says why. The
-notifications are the audit's decisions, never the fold's own, and of the up
-to two samples after the edge only those that its version decided are drawn:
-the diagram ends where a definition changed the check. That is after the last
-sample folded before the change, where the audit has its time (the change
-left, opened or ended an alert), or at the first sample where the fold and
-the audit disagree on a notification. A change that leaves neither is not
-seen. A group of several series can end a diagram with no change (the series
-drawn falls, another keeps the alert on), and so can a damaged log, which
-`verify` tells. Of two decisions at one data time only the alert's own is
-drawn. A diagram is withheld, with the reason, when the series drawn has no
+✗ a decision not sent). Both diagrams are drawn by the definition the alert
+opened under, as a definition of another version closes it. An alert whose
+definition is not recorded, or is of other semantics, has no diagram, and the section says why. The
+notifications are the audit's decisions, never the fold's own, each marked at the sample that made
+it: its series and its time, as a scrape gives one time to every series of a target.
+
+**A diagram shows what the check did**, so it folds only the samples that the check judged
+(`judged_samples.py`, the one place that says which): those of the series' life that opened the
+alert, written from the alert's definition on and before the first fact that ended its judging. That
+is another definition, the removal, or the fact that the check raised on (a quarantine's
+`failed_lsn`). It never ends before a decision that the alert has: a check may raise as a later start
+replays a sample that it judged live, and the decision proves that it did. Before and after are told by the log's order, for one segment read at each of the two
+ends, kept for the next page. Where the alert itself was closed by a definition or a removal, the
+diagram ends at its opening: that fact has no data time, so no column could show it. A diagram also ends at the first
+sample where the fold and the audit disagree on a notification: in a group of several series the
+one drawn falls and another keeps the alert on, or the log is damaged, which `verify` tells. Options
+were to end a diagram at such a disagreement alone (a change whose samples decide the same under both
+definitions was not seen, nor a check that was out) or this. A diagram is withheld, with the reason, when the series drawn has no
 sample at the decision's time (retention deleted it: the audit is kept, the
 samples are not) or when another series of the group decided: the nearest
-sample would be marked as a decision that it did not make. An opening that a
-config made has no diagram either, as no sample made it: the config's version
-had folded the samples there were from a start that no fact records, so any
-start drawn would be a guess. Known limit: the phase row is folded again from
+sample would be marked as a decision that it did not make. Known limit: the phase row is folded again from
 the samples and not read from the audit's phase entries (ADR 0049). Reading them
 is the repair: it needs no guessed start and no cut where the fold and the audit
 disagree. Options for the
@@ -995,14 +908,21 @@ lost) or the new version's fold from the change on (two rules in one
 diagram). The page folds the check's own `evaluate` over
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
-opening, the last one above it before a resolving), and a test holds the
+opening, the last one above it before a resolving), or else from the first
+sample that the check judged of the series, and a test holds the
 rows equal to the docs' engine over the series' every sample. The chart
 reaches back one debounce's span, which under a `Duration` debounce starts
-one sample into the wait; so the page reads one more window as long
-before it (`chart.lead_window`), and the chart's answer stays as it is. A
-fold that still starts inside the wait would put the edge where the
-machine had not decided it yet (PEND where the audit says FIRING): such a
-diagram is not drawn, and the section says why (the honesty guard). A
+one sample into the wait, and under `Samples(n)` five minutes, which slow scrapes
+or a long wait exceed. So the page reads on before it, in windows that
+double, until it has the beginning, and the chart's answer stays as it is.
+A wait costs about twice its own length to read, whatever was before it; one
+that lasts since the definition costs all its samples, once. A diagram is
+withheld for its beginning only where retention deleted that or the log could
+not be read, and the section says why (the honesty guard). Options were one
+more window alone (a series scraped each 11 minutes never had a diagram) or
+the whole history at once. To reach the edge's phase proves nothing: with a wait
+of 20 s and samples above the threshold at 540, 545, 555 and 585 s, a fold from 545 s fires at the
+right sample and shows counts one too low. A
 wait longer than the diagram's columns is cut after its first two, one
 marble counting what it skips; a gap between two samples past the
 check's `max_gap` breaks the input line there. A replay

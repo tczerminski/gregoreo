@@ -15,6 +15,7 @@ from typing import override
 
 import pytest
 
+from gregoreo.facts.domain import bundle
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     BadFrame,
@@ -35,6 +36,7 @@ from gregoreo.gateway.application.ingest_stream import (
     Known,
     Unknown,
 )
+from tests.answering_port import AnsweringPort, Said
 from tests.gateway_peers import (
     A2,
     FRAMEFUL,
@@ -57,8 +59,12 @@ from tests.gateway_peers import (
     says,
     sent,
 )
+from tests.port_client import socket_directory
 
 NONE_OWED = Owed.Summary(0, 0)
+# The answers to a BUNDLE, which the gateway never sends, for two reports settled up to 4.
+ACCEPTED = bundle.Accepted(4, (900, 929))
+REFUSED = bundle.Refused(4, (bundle.BundleRefusal(1, 15, 1_200, "old"),))
 
 
 def knowing(*later: Answer) -> Scripted:
@@ -288,7 +294,7 @@ def test_one_unsettled_request_is_enough_for_all_its_dropped_series() -> None:
 # --- the stream ends ---------------------------------------------------------------------
 
 BAD = BadFrame(EndCode.BAD_BODY, "a body that does not follow the page")
-# What can come in place of the acknowledgement of a frame of ids with facts 3 and 4.
+# What can come in place of the acknowledgement of a frame of ids with reports 3 and 4.
 ENDINGS = {
     "an end without a word": says(None),
     "an end after some news": says(Owed.Summary(1, 5), None),
@@ -299,11 +305,13 @@ ENDINGS = {
     "UP_TO one short": says(ack(3)),
     "UP_TO one over": says(ack(5)),
     "a series in answer to ids": says(ack(4, (7, 0))),
-    "a place of 0": says(ack(4, refused=(Refusal(0, 7, "late"),))),
     "a place past the frame": says(ack(4, refused=(Refusal(3, 7, "late"),))),
     "a place in the frame and one past it": says(
         ack(4, refused=(Refusal(1, 7, "late"), Refusal(3, 7, "late")))
     ),
+    # The two sides count different frames, so no acknowledgement after it can be trusted.
+    "ACCEPTED before the acknowledgement": says(ACCEPTED, ack(4)),
+    "REFUSED before the acknowledgement": says(REFUSED, ack(4)),
     # It fits, but `ingest` cannot have settled a frame it never had whole.
     "a failed send and an acknowledgement": says(ack(4), sent=False),
     # The peer was gone before it had the whole frame: what it said last is read.
@@ -323,7 +331,7 @@ def test_a_stream_that_ends_first_leaves_the_request_unsettled(ending: Answer) -
         says(delivery(3), Owed.Summary(1, 3), ack(2, (7, 0), (8, 0))),
         ending,
     )
-    # Nothing of the old stream is kept: neither the ids, nor the count of facts, nor
+    # Nothing of the old stream is kept: neither the ids, nor the count of reports, nor
     # the problem.
     second = Scripted(says(NONE_OWED, ack(2, (17, 0), (18, 0))), says(ack(4)), says(ack(4)))
     stream, connects = learnt(first, second)
@@ -388,12 +396,12 @@ def test_labels_that_did_not_go_out_whole_are_not_settled_and_give_no_ids() -> N
     assert sent(second) == [labelled(1, A)]
 
 
-def test_the_facts_of_every_frame_of_a_stream_are_counted() -> None:
+def test_the_reports_of_every_frame_of_a_stream_are_counted() -> None:
     # An acknowledgement that would fit a stream with this frame alone does not fit.
     first = knowing(says(ack(4)), says(ack(4)), says(ack(2)))
     stream, _ = learnt(first)
     assert stream.settle(at(2, A, B)) == Accepted()
-    stream.state()  # no facts, no numbers
+    stream.state()  # no reports, no numbers
     reason(stream.settle(at(3, A, B)))
     assert first.closed
 
@@ -536,8 +544,21 @@ def test_the_state_is_what_ingest_told_up_to_its_last_acknowledgement() -> None:
     assert stream.state() == Known((unknown,), Owed.Summary(4, 6), waited=0.0, overdue=False)
     assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
     assert stream.state() == Known((), NONE_OWED, waited=None, overdue=False)
-    # Each question is a frame of no facts, so each answer is current.
+    # Each question is a frame of no reports, so each answer is current.
     assert [frame in (Samples(()), LabelledSamples(())) for frame in sent(end)] == [True] * 5
+
+
+def test_a_kind_the_gateway_does_not_know_is_skipped() -> None:
+    # Unlike an answer to a BUNDLE, which it knows and never asked for. The bytes are read by
+    # the connection, so it is the real one here.
+    later = bytes.fromhex("03 00 00 00 8c 00 00 00 01 02 03 00 00 00 00 00")  # kind 140
+    answers = Said(NONE_OWED, later, ack(1, (7, 0))), Said(later, ack(2))
+    with socket_directory() as directory, AnsweringPort(directory / "port", *answers) as port:
+        stream = IngestStream(port.dial)
+        assert stream.settle(at(1, A)) == Accepted()
+        assert stream.settle(at(2, A)) == Accepted()
+        assert port.connections == 1
+        stream.close()
 
 
 def test_what_was_told_with_a_request_is_known_and_ids_outlive_a_question() -> None:
@@ -572,10 +593,12 @@ def test_the_state_says_whether_what_is_owed_is_overdue() -> None:
     [
         says(delivery(3), None),
         says(StreamEnded(1, "the version is unknown")),
-        says(StreamEnded(2, "unknown kind")),  # a frame of no facts is nobody's request
+        says(StreamEnded(2, "unknown kind")),  # a frame of no reports is nobody's request
         says(TimeoutError("10 s")),
         says(BAD),
         says(NONE_OWED, ack(1)),
+        says(NONE_OWED, bundle.Accepted(0, ()), ack(0)),  # nobody sent a BUNDLE
+        says(NONE_OWED, REFUSED, ack(0)),
         says(ack(0)),  # no OWED, so the state is not whole
         says(delivery(3), ack(0)),
         says(None, sent=False),

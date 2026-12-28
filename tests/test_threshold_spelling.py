@@ -1,9 +1,9 @@
 """A threshold's spelling across restart, compaction and retention: a time-lapse.
 
 A check's identity is its name and a hash of its definition (ADR 0026), and a
-definition holds the threshold as a number, never as the text a file spells
+definition holds the threshold as a number, never as the text somebody spells
 it with: `70`, `70.0` and `7e1` are one check. If the spelling reached the
-identity, a restart with the file reformatted would be another definition: a
+identity, a client that reports it reformatted would report another definition: a
 `CheckDefined`, the check new, its open alert fired again. Here one check
 runs for four simulated days of minute samples, the series above the
 threshold for one hour a day; each day, in the middle of that hour, the
@@ -11,13 +11,9 @@ process restarts with the threshold spelled the next way. Retention (a TTL
 of a day) deletes the segment that held the `CheckDefined`, and every
 closed segment is compacted. No later start writes one, and each
 day's alert fires once and resolves once.
-
-Last, a threshold no float holds (2**53 + 1) is refused before anything is
-opened: the medium stays byte for byte as it was.
 """
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -25,9 +21,16 @@ from gregoreo.facts.domain import CheckDefined
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Notification
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import load_config
-from tests.medium_tools import files, segments
-from tests.stores import compact_inline, copied, log_of, memory_events, open_test_configured_store
+from gregoreo.ingest.application.config import Retention
+from tests.medium_tools import segments
+from tests.stores import (
+    Config,
+    compact_inline,
+    copied,
+    log_of,
+    memory_events,
+    open_test_configured_store,
+)
 from tests.test_retention import Clock
 
 pytestmark = pytest.mark.timelapse
@@ -50,32 +53,19 @@ class Sent:
         return ()
 
 
-def _configure(directory: Path, threshold: str) -> None:
-    """The shard's files: a TTL of a day, small segments, one check whose
-    threshold is written exactly as `threshold`."""
-    (directory / "checks").mkdir(parents=True, exist_ok=True)
-    (directory / "shard.json").write_text(json.dumps({"retention": "1d", "segment_size": 8192}))
-    check = json.dumps({"type": "threshold", "name": "cpu_high", "matcher": CPU, "threshold": 0})
-    (directory / "checks" / "cpu.json").write_text(
-        check.replace('"threshold": 0', f'"threshold": {threshold}')
-    )
-
-
 def _value(t: int) -> float:
     """Above 70 from 05:00 to 06:00 of each day, below it otherwise."""
     return 80.0 if 5 * HOUR <= (t - EPOCH) % DAY < 6 * HOUR else 50.0
 
 
-def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path: Path) -> None:
+def test_a_threshold_respelled_at_every_restart_is_one_check_over_days() -> None:
     medium, sent, clock = MemoryMedium(), Sent(), Clock(EPOCH)
     identities: list[str] = []
 
     def opened(threshold: str) -> TimeSeriesStore:
-        _configure(tmp_path, threshold)
-        config = load_config(tmp_path)
-        [check] = config.checks
-        assert isinstance(check, Check)
+        check = Check("cpu_high", CPU, json.loads(threshold))
         identities.append(check.identity)
+        config = Config(Retention(DAY), 8192, (check,))
         return open_test_configured_store(medium, config, sent, clock)
 
     def written_since(lsn: int) -> list[object]:
@@ -120,9 +110,3 @@ def test_a_threshold_respelled_at_every_restart_is_one_check_over_days(tmp_path:
     names = segments(medium)
     assert min(int(n.removeprefix("wal/")[:-4]) for n in names) > 0  # its start, either form
     assert any(n.endswith(".col") for n in names)
-
-    # A threshold no float holds is refused before anything is opened.
-    before = files(medium)
-    with pytest.raises(ValueError, match="is not exact as a float"):
-        opened(str(2**53 + 1))
-    assert files(medium) == before

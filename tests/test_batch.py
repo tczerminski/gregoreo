@@ -34,7 +34,6 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
@@ -46,6 +45,7 @@ from tests.stores import (
     log_bytes,
     memory_events,
     open_disk_store,
+    open_memory_store,
 )
 
 FIRING = Alert.State.FIRING

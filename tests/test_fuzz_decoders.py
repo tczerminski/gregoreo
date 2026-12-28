@@ -50,6 +50,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    bundle,
     port,
 )
 from gregoreo.facts.domain.audit import (
@@ -175,8 +176,9 @@ from gregoreo.query.adapters.cli.explain_cli import parse_group
 from gregoreo.query.adapters.http.query_http import Stream, respond
 from gregoreo.query.application.live_shard import LiveShard, event_id, parse_event_id
 from gregoreo.query.domain.episodes import group_key
-from tests import bundle_bytes, definitions_section, gateway_serving
+from tests import bundle_bytes, definitions_section, gateway_serving, port_bundles
 from tests import port_deliveries as reports
+from tests.check_facts import NEW, NEW_IDENTITY, UP, UP_07_IDENTITY, UP_IDENTITY
 from tests.delivered_bytes import delivery_bytes, payload_of, text
 from tests.drawn_definitions import FAULTS, SOUND, hostile_definitions, written
 from tests.explain_store import WALL, A, Receipts, hot
@@ -204,6 +206,7 @@ from tests.test_compacted import (
     stream_records,
 )
 from tests.test_port_codec import bits, framed, read
+from tests.test_port_reference import agreed
 from tests.test_query_http import serving
 
 _LSN = 4096
@@ -1535,20 +1538,6 @@ _ALERTS = _ALERT_STATES.flatmap(
             _U64,
             _U64.map(SeriesId),
             _LABELS,
-            st.just(None),
-            st.just(Cause.CHECK_DEFINED),
-        )
-        | st.builds(
-            AlertTransition,
-            _TEXT,
-            _TEXT,
-            _LABELS,
-            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
-            st.just(to),
-            _I64,
-            _U64,
-            _U64.map(SeriesId),
-            _LABELS,
             st.floats(allow_nan=False),
             st.just(Cause.SAMPLE),
         )
@@ -1780,14 +1769,34 @@ def _newest_ends(draw: st.DrawFn, below: int, definitions: Collection[Recorded])
 
 
 @st.composite
-def _snapshots(draw: st.DrawFn) -> Snapshot:
-    decided_keys = draw(
-        st.lists(st.tuples(_TEXT, _LABELS), max_size=4, unique_by=lambda k: (k[0], k[1].pairs)).map(
-            lambda keys: sorted(keys, key=lambda k: (k[0], k[1].pairs))
+def _alerts_of(
+    draw: st.DrawFn, definitions: Collection[Recorded[CheckDefined]], end: int
+) -> tuple[tuple[str, Labels, int, Alert.State], ...]:
+    """What was decided last of alerts of these definitions, each at its definition's LSN or
+    after it, and before the snapshot's, `end`."""
+    since = {definition.event.identity: definition.lsn for definition in definitions}
+    if not since:
+        return ()
+    keys = draw(
+        st.lists(
+            st.tuples(st.sampled_from(sorted(since)), _LABELS),
+            max_size=4,
+            unique_by=lambda key: (key[0], key[1].pairs),
         )
     )
-    decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
-    closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
+    event(f"a snapshot with {len(keys) if len(keys) < 2 else 'several'} alerts")
+
+    def _row(identity: str, group: Labels) -> tuple[str, Labels, int, Alert.State]:
+        lsn = draw(st.just(since[identity]) | st.integers(since[identity], end - 1))
+        if lsn == since[identity]:
+            event("a snapshot with an alert at its definition")
+        return identity, group, lsn, draw(_ALERT_STATES)
+
+    return tuple(_row(*key) for key in sorted(keys, key=lambda key: (key[0], key[1].pairs)))
+
+
+@st.composite
+def _snapshots(draw: st.DrawFn) -> Snapshot:
     lsn = draw(_I64)
     definitions = draw(_definitions_in_force(lsn))
     # A section is of a check in force. One in force may have none: a quarantined check.
@@ -1798,7 +1807,7 @@ def _snapshots(draw: st.DrawFn) -> Snapshot:
         lsn,
         {i: draw(st.binary(max_size=12)) for i in sorted(sections)},
         draw(_owed(lsn)),
-        OpenAlertsState(decided, tuple(sorted(closed))),
+        OpenAlertsState(draw(_alerts_of(definitions.values(), lsn))),
         last_timestamps,
         draw(st.none() | _SCRAPERS_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
@@ -1851,7 +1860,7 @@ _BOTH_FORMS = (
         4096,
         {},
         (),
-        OpenAlertsState((), ()),
+        OpenAlertsState(()),
         {SeriesId(3): 100},
         newest_samples={SeriesId(3): (_HELD_NAN, 40)},
         manifest=_BOTH_FORMS,
@@ -1861,6 +1870,110 @@ def test_a_valid_snapshot_round_trips(snapshot: Snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert _value_bits(snapshot_codec.decode(payloads)) == _value_bits(snapshot)
+
+
+@given(_snapshots(), st.data())
+def test_a_snapshot_with_an_alert_of_no_definition_in_force_is_refused(
+    snapshot: Snapshot, data: st.DataObject
+) -> None:
+    """A sound snapshot, and one row more: of a check that is not in force, of another version of
+    one that is, or decided before the definition of one."""
+    since = {one.event.identity: one.lsn for one in snapshot.definitions.values()}
+    late = [identity for identity, lsn in since.items() if lsn > -(2**63)]
+    how = data.draw(st.sampled_from(["another", "a version", "before"]), label="how")
+    if how == "before" and late:
+        identity = data.draw(st.sampled_from(late), label="of")
+        below = st.just(since[identity] - 1) | st.integers(-(2**63), since[identity] - 1)
+        lsn = data.draw(below, label="lsn")
+    else:
+        names = [one.event.check for one in snapshot.definitions.values()]
+        name = data.draw(st.sampled_from(names) if names and how == "a version" else _TEXT)
+        identity = f"{name}@{data.draw(st.sampled_from(['0' * 16, 'f' * 16]))}"
+        assume(identity not in since)
+        lsn = data.draw(_I64, label="lsn")
+    event(f"an alert of no definition in force: {how}, {len(since) and 'some'} in force")
+    row = identity, data.draw(_LABELS, label="group"), lsn, data.draw(_ALERT_STATES, label="state")
+    rows = {(one[0], one[1].pairs): one for one in (*snapshot.open_alerts.decided, row)}
+    alerts = OpenAlertsState(tuple(one for _, one in sorted(rows.items(), key=lambda one: one[0])))
+    with pytest.raises(ValueError, match=re.escape(identity)):
+        snapshot_codec.encode(dataclasses.replace(snapshot, open_alerts=alerts))
+
+
+# Two checks in force, defined at 500 and at 502, in a snapshot at 1000.
+_IN_FORCE = {UP_IDENTITY: 500, NEW_IDENTITY: 502}
+_IN_FORCE_SECTION = definitions_section.section(
+    *(
+        definitions_section.item(_IN_FORCE[identity], bundle_bytes.stored_of(definition, 0))
+        for identity, definition in ((NEW_IDENTITY, NEW), (UP_IDENTITY, UP))
+    )
+)
+
+
+@st.composite
+def _alerts_section(draw: st.DrawFn) -> tuple[list[tuple[str, str, int, int]], str]:
+    """The rows of a section, mostly sound, each an identity, the host of its group, an LSN and
+    the code of a state; and what is done to the bytes."""
+    near = st.sampled_from([499, 500, 501, 502, 503, 999, 1_000, 1_001]) | _I64
+    rows = draw(
+        st.lists(
+            st.tuples(
+                st.sampled_from(
+                    [UP_IDENTITY] * 3 + [NEW_IDENTITY] * 3 + [UP_07_IDENTITY, "", "up"]
+                ),
+                st.sampled_from("ab"),
+                st.just(600) | st.just(600) | near,
+                st.sampled_from([0, 2, 0, 2, 0, 2, 1, 3, 255]),
+            ),
+            max_size=4,
+        )
+    )
+    if draw(st.sampled_from([True, True, True, False])):
+        rows = sorted({row[:2]: row for row in rows}.values())
+    return rows, draw(st.sampled_from(["left"] * 5 + ["a row more said", "a row less said", "cut"]))
+
+
+@given(_alerts_section())
+def test_an_alerts_section_is_read_just_if_each_is_of_a_definition_in_force(
+    drawn: tuple[list[tuple[str, str, int, int]], str],
+) -> None:
+    rows, how = drawn
+    keys = [row[:2] for row in rows]
+    sound = {
+        "of no definition in force": all(row[0] in _IN_FORCE for row in rows),
+        "before its definition": all(row[2] >= _IN_FORCE.get(row[0], row[2]) for row in rows),
+        "after the snapshot": all(row[2] < 1_000 for row in rows),
+        "in no state": all(row[3] in (0, 2) for row in rows),
+        "out of order": all(a < b for a, b in itertools.pairwise(keys)),
+        f"with {how}": how == "left" or (how == "cut" and not rows),
+    }
+    data = b"".join(
+        struct.pack("<H", len(identity))
+        + identity.encode()
+        + struct.pack("<IH4sH1s", 1, 4, b"host", 1, host.encode())
+        + struct.pack("<qB", lsn, state)
+        for identity, host, lsn, state in rows
+    )
+    said = len(rows) + {"a row more said": 1, "a row less said": -1}.get(how, 0)
+    assume(said >= 0)
+    section = struct.pack("<I", said) + (data[:-1] if how == "cut" else data)
+    body = (
+        struct.pack("<q", 1_000) + bytes(4 * 2) + section + bytes(4 + 1 + 4 * 3) + _IN_FORCE_SECTION
+    )
+    payloads = definitions_section.sealed(body)
+    if not all(sound.values()):
+        faults = [fault for fault, held in sound.items() if not held]
+        event(f"an alerts section refused: {faults[0] if len(faults) == 1 else 'several'}")
+        with pytest.raises(WALCorrupted):
+            snapshot_codec.decode(payloads)
+        return
+    event(f"an alerts section of {len(rows) if len(rows) < 2 else 'several'}")
+    snapshot = snapshot_codec.decode(payloads)
+    states = {0: Alert.State.OK, 2: Alert.State.FIRING}
+    assert snapshot.open_alerts.decided == tuple(
+        (identity, Labels.of({"host": host}), lsn, states[state])
+        for identity, host, lsn, state in rows
+    )
+    assert snapshot_codec.encode(snapshot) == payloads
 
 
 def _decodes_exactly_or_is_corruption(payloads: Sequence[bytes]) -> None:
@@ -1966,14 +2079,14 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(
 
 
 def _empty_but(*owed: Notification) -> Snapshot:
-    return Snapshot(2**62, {}, owed, OpenAlertsState((), ()), {})
+    return Snapshot(2**62, {}, owed, OpenAlertsState(()), {})
 
 
 @st.composite
-def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
+def _owed_section(draw: st.DrawFn) -> tuple[int, bytes, bool]:
     """A snapshot's LSN, and the bytes of what it owes as a decoder may meet them: whole
     notifications near that LSN, in any order, one maybe twice, their count maybe wrong,
-    then maybe a byte flipped or the section cut."""
+    then maybe a byte flipped or the section cut. And whether they may be read at all."""
     lsn = draw(st.integers(1, 6))
     drawn = draw(st.lists(st.tuples(_ALERTS | _CHECK_CLOSINGS, st.integers(0, lsn)), max_size=3))
     owed = [dataclasses.replace(one, lsn=at) for one, at in drawn]
@@ -1994,23 +2107,33 @@ def _owed_section(draw: st.DrawFn) -> tuple[int, bytes]:
             del data[draw(st.integers(0, len(data) - 1)) :]
         case 2 | 3 | 4 if owed and isinstance(owed[-1], CheckClosing):  # its LSN is its last field
             data[-8:] = struct.pack("<Q", draw(st.sampled_from([2**63, 2**64 - 1])))
+        case 2 | 3 if owed and isinstance(last := owed[-1], AlertTransition):
+            # Its cause as the code that a definition had: always refused.
+            whole = encoded[-1]
+            data[-len(whole) :] = b"\x00" + _with_cause_1(
+                whole[1:], [last.check, last.version, last.group]
+            )
+            return lsn, bytes(data), False
         case _:
             pass  # left whole
-    return lsn, bytes(data)
+    return lsn, bytes(data), True
 
 
 @given(_owed_section())
-def test_any_owed_section_decodes_exactly_or_is_corruption(section: tuple[int, bytes]) -> None:
-    lsn, owed = section
-    # No checks, times, decided or closed alerts before it; no scrapers' config,
-    # leaders, problems, manifest, newest end or definitions after it.
-    body = struct.pack("<q", lsn) + bytes(4 * 4) + owed + bytes(1 + 4 * 3 + 8 + 4)
+def test_any_owed_section_decodes_exactly_or_is_corruption(
+    section: tuple[int, bytes, bool],
+) -> None:
+    lsn, owed, readable = section
+    # No checks, times or alerts before it; no scrapers' config, leaders, problems,
+    # manifest, newest end or definitions after it.
+    body = struct.pack("<q", lsn) + bytes(4 * 3) + owed + bytes(1 + 4 * 3 + 8 + 4)
     raw = _HEAD.pack(definitions_section.VERSION, len(body), zlib.crc32(body)) + body
     try:
         snapshot = snapshot_codec.decode([raw])
     except WALCorrupted:
-        event("an owed section refused")
+        event(f"an owed section refused{'' if readable else ', cause 1'}")
         return
+    assert readable
     event(f"an owed section of {len(snapshot.owed)}")
     assert snapshot_codec.encode(snapshot) == [raw]
     orders = [NotificationName.of(one).order for one in snapshot.owed]
@@ -2252,7 +2375,7 @@ def test_any_segment_frames_exactly_or_is_corruption(records: list[tuple[int, by
 
 _AUDIT_KINDS = st.sampled_from(list(AuditKind)) | st.integers(0, 255)
 _NOTES = st.text(max_size=6)
-_AUDIT_ENTRIES = st.one_of(
+_TRANSITIONS = st.one_of(
     st.builds(
         TransitionEntry,
         _U64,
@@ -2265,23 +2388,6 @@ _AUDIT_ENTRIES = st.one_of(
         st.just(Cause.SAMPLE),
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
         st.none(),
-    ),
-    st.tuples(_U64, _TEXT, _TEXT, _LABELS, st.booleans(), _U64).map(
-        lambda t: TransitionEntry(
-            t[0],
-            t[1],
-            t[2],
-            t[3],
-            *(
-                (Alert.State.OK, Alert.State.FIRING)
-                if t[4]
-                else (Alert.State.FIRING, Alert.State.OK)
-            ),
-            t[5],
-            Cause.CHECK_DEFINED,
-            None,
-            None,
-        )
     ),
     st.builds(
         TransitionEntry,
@@ -2297,6 +2403,9 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
         | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
     ),
+)
+_AUDIT_ENTRIES = st.one_of(
+    _TRANSITIONS,
     st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT, _I64),
     st.builds(
         OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
@@ -2411,6 +2520,16 @@ def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(
     _audit_body_decodes_exactly_or_refuses(kind_of(entry), bytes(body[:cut]))
 
 
+def _with_cause_1(body: bytes, before: Sequence[str | Labels]) -> bytes:
+    """`body` with the cause of its decision as 1, the code that a definition had: the byte is
+    the third after the fields `before` it, the two states being between."""
+    at = 2 + sum(
+        len(_str_bytes(f) if isinstance(f, str) else _labels_bytes(dict(f.pairs))) for f in before
+    )
+    assert body[at] in (0, 2)
+    return body[:at] + b"\x01" + body[at + 1 :]
+
+
 @given(st.binary(max_size=24))
 def test_any_audit_record_decodes_exactly_or_is_corruption(payload: bytes) -> None:
     try:
@@ -2492,6 +2611,19 @@ def test_a_valid_write_with_phase_entries_round_trips(entries: list[AuditEntry])
     assert decode_write(b"".join(c for _, c in chunks)) == entries
 
 
+@given(_TRANSITIONS | _phase_entries())
+def test_a_decision_of_the_audit_with_a_definition_as_its_cause_is_corruption(
+    entry: TransitionEntry | PhaseEntry,
+) -> None:
+    before: list[str | Labels] = [entry.check, entry.version]
+    if isinstance(entry, TransitionEntry):
+        before.append(entry.group)
+    body = _with_cause_1(encode_body(entry), before)
+    event(f"{type(entry).__name__}, was {entry.cause.name}")
+    with pytest.raises(WALCorrupted, match=r"unknown (cause|code) 1\b"):
+        decode_body(kind_of(entry), body, _LSN)
+
+
 @given(_phase_entries(), st.data())
 def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(
     entry: PhaseEntry, data: st.DataObject
@@ -2509,6 +2641,7 @@ def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(
 _PHASE_DAMAGE = [
     "phase pair",
     "cause",
+    "cause 1",
     "has window 2",
     "window missing",
     "window where none",
@@ -2562,6 +2695,8 @@ def _phase_body(draw: st.DrawFn) -> tuple[bytes, str]:
             f["frm"], f["to"] = draw(st.integers(0, 4)), draw(st.integers(0, 4))
         case "cause":
             f["cause"] = draw(st.integers(0, 3))
+        case "cause 1":  # the code that a definition had
+            f["cause"] = 1
         case "has window 2":
             f["has_window"] = 2
         case "window missing":
@@ -3861,7 +3996,8 @@ def test_any_bytes_as_a_build_frame_decode_exactly_or_are_refused(data: bytes) -
 # --- the port's frames (gregoreo/facts/docs/port.md) ----------------------------------
 #
 # The vectors (tests/vectors/port/) hold the page's bytes; here the two directions
-# are held against each other, on frames and damage nobody thought of.
+# are held against each other and against the reference (tests/port_reference.py), on
+# frames and damage nobody thought of.
 
 # Text whose UTF-8 is of every length, and what a cut or a tidy-up would change.
 _PORT_TEXT = st.sampled_from(["", "__name__", "up", "a", "é", "€", "😀", "\0", "\u2028"]) | st.text(
@@ -3887,6 +4023,10 @@ _PORT_REFUSAL_TEXT = _PORT_TEXT | st.builds(
 )
 
 
+# Of the reports refused, which rise from 1: near each other, and up to the last there can be.
+_PORT_PLACES = st.integers(1, 5) | st.integers(1, 2**32 - 1)
+
+
 @st.composite
 def _port_blocks(draw: st.DrawFn) -> port.Block:
     samples = draw(st.lists(st.tuples(_PORT_VALUE, _PORT_U32), min_size=1, max_size=5))
@@ -3896,17 +4036,17 @@ def _port_blocks(draw: st.DrawFn) -> port.Block:
 
 @st.composite
 def _port_acknowledged(draw: st.DrawFn) -> port.Acknowledged:
-    refused = draw(
-        st.lists(
-            st.builds(
-                port.Refusal, _PORT_U32, st.sampled_from(port.RefusalCode), _PORT_REFUSAL_TEXT
-            ),
-            max_size=3,
-        )
-    )
+    codes = st.sampled_from(port.RefusalCode)
+    refused = [
+        port.Refusal(place, draw(codes), draw(_PORT_REFUSAL_TEXT))
+        for place in sorted(draw(st.sets(_PORT_PLACES, max_size=4)))
+    ]
     # Past the hundredth refusal no text is sent, so some lists go past it.
     if refused and draw(st.integers(0, 3)) == 0:
-        refused *= draw(st.integers(34, 102))
+        count = draw(st.integers(100, 306))
+        refused = [
+            dataclasses.replace(refused[at % len(refused)], place=1 + at) for at in range(count)
+        ]
     series = draw(st.lists(st.tuples(_PORT_U32, _PORT_U32), max_size=4))
     return port.Acknowledged(draw(_PORT_U64), tuple(series), tuple(refused))
 
@@ -3971,7 +4111,54 @@ def _port_delivery_failed(draw: st.DrawFn) -> port.Frame:
     return port.ReportedDeliveryFailed(tuple(draw(st.lists(one, max_size=3))))
 
 
+# Up to the greatest content of each kind of fact. The bound on their count, and each bound
+# passed by one, are in tests/test_port_bundle_frames.py.
+@st.composite
+def _port_bundles(draw: st.DrawFn) -> port.Frame:
+    contents = {
+        bundle.Bundle.FactKind.CHECK_DEFINED: _PORT_TEXT
+        | _port_long(16_384)
+        | st.sampled_from([UP.decode(), "{}"]),
+        bundle.Bundle.FactKind.CHECK_REMOVED: _PORT_TEXT | _port_long(255),
+    }
+    drawn = []
+    for kind in draw(st.lists(st.sampled_from(bundle.Bundle.FactKind), max_size=4)):
+        content = draw(contents[kind]).encode()
+        drawn.append(bundle.Bundle.Report(kind, draw(_PORT_U64), content))
+    log_id = draw(st.binary(min_size=16, max_size=16))
+    return bundle.Bundle(log_id, draw(_PORT_U64), tuple(drawn))
+
+
+@st.composite
+def _port_accepted(draw: st.DrawFn) -> port.Frame:
+    return bundle.Accepted(draw(_PORT_U64), tuple(draw(st.lists(_PORT_U64, max_size=4))))
+
+
+@st.composite
+def _port_refused(draw: st.DrawFn) -> port.Frame:
+    refusals = tuple(
+        bundle.BundleRefusal(
+            place,
+            draw(st.sampled_from(port.RefusalCode) | st.integers(0, 2**16 - 1)),
+            draw(_PORT_U64),
+            draw(_PORT_REFUSAL_TEXT),
+        )
+        for place in sorted(draw(st.sets(_PORT_PLACES, min_size=1, max_size=4)))
+    )
+    if draw(st.integers(0, 3)) == 0:
+        # Past the hundredth no text is sent, as in ACKNOWLEDGED.
+        text = draw(_PORT_REFUSAL_TEXT)
+        refusals = tuple(
+            bundle.BundleRefusal(place, 16, 0, text)
+            for place in range(1, draw(st.integers(100, 103)))
+        )
+    return bundle.Refused(draw(_PORT_U64), refusals)
+
+
 _PORT_FRAMES: st.SearchStrategy[port.Frame] = st.one_of(
+    _port_bundles(),
+    _port_accepted(),
+    _port_refused(),
     _port_delivered(),
     _port_delivery_failed(),
     st.builds(port.Samples, st.lists(_port_blocks(), max_size=3).map(tuple)),
@@ -4020,8 +4207,32 @@ def test_a_port_frame_decodes_to_what_was_encoded(frame: port.Frame) -> None:
             event("a text cut")
         cut = [dataclasses.replace(r, text=t) for r, t in zip(frame.refused, sent, strict=True)]
         frame = dataclasses.replace(frame, refused=tuple(cut))
+    elif isinstance(frame, bundle.Refused):
+        told = [
+            dataclasses.replace(
+                r, text=r.text.encode()[:256].decode(errors="ignore") if i < 100 else ""
+            )
+            for i, r in enumerate(frame.refusals)
+        ]
+        event(f"a bundle's refusals: {'over' if len(told) > 100 else 'up to'} 100")
+        frame = dataclasses.replace(frame, refusals=tuple(told))
     assert bits(decoded) == bits(frame)
     assert port_codec.encode(decoded) == data
+
+
+@settings(max_examples=examples(500))
+@given(_PORT_FRAMES)
+def test_the_codec_and_the_reference_write_the_same_bytes(frame: port.Frame) -> None:
+    # `agreed` holds the meaning the reference reads to the frame the codec reads, and the
+    # bytes each of them writes for it to these.
+    data = port_codec.encode(frame)
+    event(type(frame).__name__)
+    read = agreed(data, from_ingest=_from_ingest(data))
+    assert isinstance(read, tuple)
+    assert read[1] == len(data)
+
+
+_PORT_KINDS = [1, 2, 3, 4, 5, 128, 129, 130, 131, 132, 133, 134]
 
 
 @st.composite
@@ -4051,13 +4262,13 @@ def _damaged_port_frames(draw: st.DrawFn) -> bytes:
     elif how == "longer":
         body += draw(st.binary(min_size=1, max_size=24) | st.just(bytes(8)))
     elif how == "another kind":
-        kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]))
+        kind = draw(st.sampled_from(_PORT_KINDS))
     return framed(kind, bytes(body))
 
 
 @st.composite
 def _any_port_frames(draw: st.DrawFn) -> bytes:
-    kind = draw(st.sampled_from([1, 2, 3, 4, 128, 129, 130, 131, 132]) | st.integers(0, 255))
+    kind = draw(st.sampled_from(_PORT_KINDS) | st.integers(0, 255))
     return framed(kind, draw(st.binary(max_size=96)))
 
 
@@ -4102,7 +4313,7 @@ def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
         2: ["17 receipts", "a long field"],
         3: ["a long type", "a long message"],
     }[kind]
-    facts, sound = [], True
+    drawn, sound = [], True
     for _ in range(draw(st.integers(1, 3))):
         fault = draw(st.sampled_from(["none", "none", "none", *names, *after]))
         if fault != "none":
@@ -4115,16 +4326,16 @@ def _hostile_reports(draw: st.DrawFn) -> tuple[bytes, bool]:
                 fields = [""] * 4
                 fields[draw(st.integers(0, 3))] = draw(st.sampled_from(["x" * 1_025, "é" * 513]))
                 receipts = [*receipts, fields]
-            facts.append(reports.delivered(name, receipts))
+            drawn.append(reports.delivered(name, receipts))
         else:
-            facts.append(
+            drawn.append(
                 reports.failed(
                     name,
                     "x" * (129 if fault == "a long type" else 128),
                     "é" * (513 if fault == "a long message" else 512),
                 )
             )
-    return framed(kind, reports.body(*facts)), sound
+    return framed(kind, reports.body(*drawn)), sound
 
 
 @settings(max_examples=examples(300))
@@ -4137,6 +4348,91 @@ def test_a_report_with_a_fault_of_the_page_s_is_a_bad_body(drawn: tuple[bytes, b
     with pytest.raises(port.BadFrame) as refused:
         read(data)
     assert refused.value.code == 4
+
+
+@st.composite
+def _hostile_bundles(draw: st.DrawFn) -> tuple[bytes, int | None]:
+    """A BUNDLE put together from the page, and the code it ends the stream with, None for a
+    sound one. It has faults of the page's own, each in a place where random damage seldom
+    puts one, and numbers at the edges of a `u64`, which are no fault: the first fault met
+    gives the code."""
+    faults: dict[str, tuple[int, Callable[[], bytes]]] = {
+        "a kind nobody knows": (
+            2,
+            lambda: (
+                bytes([draw(st.just(0) | st.integers(3, 255))])
+                + port_bundles.removed()[1 : draw(st.sampled_from([1, 5, None]))]
+            ),
+        ),
+        "a definition too long": (
+            4,
+            lambda: port_bundles.defined("x" * draw(st.integers(16_385, 16_390))),
+        ),
+        "a name too long": (
+            4,
+            lambda: port_bundles.removed(draw(st.sampled_from(["x" * 256, "é" * 128]))),
+        ),
+        "not text": (
+            4,
+            lambda: draw(st.sampled_from([port_bundles.defined, port_bundles.removed]))(
+                draw(st.sampled_from([b"\xff", b"\xc3", b"\xed\xa0\x80"]))
+            ),
+        ),
+        "a length past the end": (
+            4,
+            lambda: struct.pack("<BQH", draw(st.sampled_from([1, 2])), 0, 0xFFFF) + b"abc",
+        ),
+    }
+    code: int | None = None
+    drawn = []
+    for _ in range(draw(st.integers(0, 3))):
+        fault = draw(st.sampled_from(["none", "none", *faults]))
+        if fault == "none":
+            of = draw(st.sampled_from([port_bundles.defined, port_bundles.removed]))
+            drawn.append(of(draw(_PORT_TEXT), replaces=draw(_PORT_U64)))
+            continue
+        event(f"a bundle with a fault: {fault}")
+        its, made = faults[fault]
+        drawn.append(made())
+        code = code or its
+    count = len(drawn)
+    how = draw(st.sampled_from(["true", "true", "true", "over", "under", "hostile"]))
+    if how == "over":
+        # The last report is asked for only when those before it are sound.
+        count, code = count + 1, code or 4
+    elif how == "under" and drawn and code is None:
+        count, code = count - 1, 4
+    elif how == "hostile":
+        count, code = draw(st.sampled_from([4_097, 2**29, 2**31, 2**32 - 1])), 4
+    event(f"a bundle's count: {how}")
+    body = port_bundles.bundled(
+        *drawn,
+        log_id=draw(st.binary(min_size=16, max_size=16)),
+        read_up_to=draw(_PORT_U64),
+        count=count,
+    )
+    return framed(5, body), code
+
+
+@settings(max_examples=examples(300))
+@given(_hostile_bundles())
+def test_a_bundle_ends_the_stream_with_the_code_of_its_first_fault(
+    drawn: tuple[bytes, int | None],
+) -> None:
+    data, code = drawn
+    event(f"a bundle ends with: {code}")
+    read = agreed(data, from_ingest=False)
+    if code is None:
+        assert isinstance(read, tuple)
+    else:
+        assert read == code
+
+
+@settings(max_examples=examples(500))
+@given(_damaged_port_frames() | _any_port_frames())
+def test_the_codec_and_the_reference_refuse_the_same_bytes(data: bytes) -> None:
+    read = agreed(data, from_ingest=_from_ingest(data))
+    event("read by both" if isinstance(read, tuple) else f"refused by both with code {read}")
 
 
 @given(st.binary(min_size=8, max_size=8), st.booleans())

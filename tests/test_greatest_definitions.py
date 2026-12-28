@@ -68,7 +68,7 @@ def test_definitions_of_the_greatest_size_last_over_rolls_compaction_and_retenti
         with _opened(medium) as store:
             assert (in_store(store), store.problems()) == (owed, problems)
         assert files(medium) == before, "a start with the checks in force wrote"
-        verify_log(copied(medium), None)
+        verify_log(copied(medium))
         kept = Kept.of(medium)
         assert kept.in_force == kept.in_force_by_audit
         assert {name: canonical(_greatest(name, held)) for name, held in config.items()} == {

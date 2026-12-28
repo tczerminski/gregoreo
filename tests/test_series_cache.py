@@ -30,7 +30,6 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import (
     ChartAnswer,
-    Selector,
     episode_chart,
     series_window,
 )
@@ -57,13 +56,13 @@ def data(tmp_path: Path) -> Path:
 
 def _oracle(
     data: Path,
-    selector: Selector | Mapping[str, str],
+    labels: Mapping[str, str],
     start: int,
     end: int,
     as_of: int | None = None,
 ) -> ChartAnswer:
     with open_series_log(data) as log:
-        return series_window(log, _selector(selector), start, end, as_of_lsn=as_of)
+        return series_window(log, Labels.of(labels), start, end, as_of_lsn=as_of)
 
 
 def _newest(cache: SeriesCache) -> int | None:
@@ -71,18 +70,14 @@ def _newest(cache: SeriesCache) -> int | None:
     return cache.newest
 
 
-def _selector(selector: Selector | Mapping[str, str]) -> Selector:
-    return selector if isinstance(selector, Selector) else Selector(Labels.of(selector))
-
-
 def cached(
     cache: SeriesCache,
-    selector: Selector | Mapping[str, str],
+    labels: Mapping[str, str],
     start: int,
     end: int,
     as_of: int | None = None,
 ) -> ChartAnswer:
-    return series_window(cache, _selector(selector), start, end, as_of_lsn=as_of)
+    return series_window(cache, Labels.of(labels), start, end, as_of_lsn=as_of)
 
 
 def same(cache: SeriesCache, data: Path, queries: Iterable[tuple[Any, ...]]) -> None:
@@ -155,18 +150,6 @@ def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data: Pat
     with open_series_cache(data) as cache:
         same(cache, data, [(A, 0, 100, first), (A, 0, 100)])
         assert cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
-
-
-def test_groups_select_as_a_check_does(data: Path) -> None:
-    clock = Clock()
-    with ingest(data, clock, retention=False) as store:
-        fill(store, clock, range(0, 300, 10))
-    one = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
-    many = Selector(Labels.of(CPU), Labels.of({}))
-    none = Selector(Labels.of(CPU), Labels.of({"host": "zz"}))
-    with open_series_cache(data) as cache:
-        same(cache, data, [(one, 0, 300), (many, 0, 300), (none, 0, 300)])
-        assert "has 2 series" in (cached(cache, many, 0, 300)["note"] or "")
 
 
 def test_an_episode_chart_reads_through_the_cache(data: Path) -> None:

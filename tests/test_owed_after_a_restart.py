@@ -24,7 +24,6 @@ from gregoreo.facts.domain import (
     Recorded,
 )
 from gregoreo.facts.domain.checks import AlertChanged, Check
-from gregoreo.facts.domain.checks.definition import CheckDefined
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.domain.owed import AuditedNotification, Owed, audited
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -36,12 +35,10 @@ from tests import restart_tools
 from tests.delivered_bytes import delivery_bytes, labels_bytes, payload_of, text
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.medium_tools import files
 from tests.restart_tools import down
 from tests.stores import (
     copied,
     disk_events,
-    holds,
     log_of,
     memory_events,
     open_test_store,
@@ -53,7 +50,6 @@ from tests.test_reported_deliveries import (
     Taking,
     cpu,
     facts,
-    firing,
     host,
     names,
     opened,
@@ -109,28 +105,12 @@ def test_a_delivery_of_a_check_no_config_lists_any_more_is_passed_over(
     with opened(medium := medium.crash(), []) as store:
         assert names(store) == [closing]
         store.report_delivered([sent(closing)])
-    # The check comes back, and its alerts are announced anew: neither `a` nor the
-    # closing, which are delivered, nor `b`, which the closing superseded.
+    # The check comes back, and owes nothing of its life before: neither `a` nor the closing,
+    # which are delivered, nor `b`, which the closing superseded. A sample opens anew.
     with opened(medium := medium.crash()) as store:
-        [*_, again] = [r for r in memory_events(copied(medium)) if holds(r, CheckDefined)]
-        assert names(store) == [firing("a", again.lsn), firing("b", again.lsn)]
-
-
-@pytest.mark.parametrize("receipts", [(ALICE,), ()], ids=["told", "nobody"])
-def test_a_delivery_of_a_check_added_while_running_is_passed_over(
-    medium: MemoryMedium, receipts: tuple[Receipt, ...]
-) -> None:
-    # No fact defines the check, so the log has none to end: nothing is owed of it at a start
-    # without it, and its delivery names an alert that nobody decided.
-    with opened(medium, []) as store:
-        store.subscribe(cpu())
-        [a, b] = owing(store, "a", "b")
-        assert names(store) == [a, b]
-        store.report_delivered([sent(a, *receipts)])
-    before = files(medium := medium.crash())
-    with opened(medium, []) as store:
         assert names(store) == []
-    assert files(medium) == before
+        [again] = owing(store, "a", at=2)
+        assert names(store) == [again]
 
 
 @pytest.mark.parametrize(("durable", "told"), [(0, False), (1, False), (2, True)])

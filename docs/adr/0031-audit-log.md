@@ -17,7 +17,10 @@
   format 4, with the time a check was removed;
   amended 2026-12-26: format 5, without the applied config;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): format 6, with what
-  a definition replaced
+  a definition replaced;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): format 7,
+  without the cause `check_defined`
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -88,14 +91,11 @@ How it is built:
   drop, a retention pass, recovery's catch-up): its entries, each
   `SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body`, as one stream, in a
   record `FLAG u8 | stream` with `FLAG 0`. `SOURCE_LSN` is the LSN of the
-  WAL record, or of the decision, the entry came from. Kinds:
-  `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
-  `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
-  `RETENTION_FORCED 5`, `DELIVERED 6`, `HA_LEADER_CHANGED 7`,
-  `HA_CONFIG_APPLIED 8`, `CHECK_QUARANTINED 9`, `DELIVERY_FAILING 10`,
-  `DELIVERY_RESTORED 11`. A config, a forced deletion, a delivery round, an
-  HA config and the three problem facts are stored as the WAL's own
-  payloads: one format, not two.
+  WAL record, or of the decision, the entry came from. The
+  kinds, their codes and their bodies are in
+  [formats.md](../../gregoreo/facts/docs/formats.md#its-entries). A forced deletion, a
+  delivery, a scrapers' config, a compacted segment and the three problem facts are stored as
+  the WAL's own payloads: one format, not two.
   Kind 7's body is the WAL's change payload, then the causing sample's
   LABELS and VALUE (a NaN is allowed, kept bit for bit).
 - **One write, one record, one sync: group commit (ADR 0013).** A batch
@@ -217,7 +217,7 @@ How it is built:
      against millions of samples. The rest doesn't overlap: samples and
      definitions are only in the WAL, decisions with their deciding
      sample only in the audit (the WAL derives them on replay). And the
-     duplicated facts share one format: kinds 2, 5, 6, 8 and 9 to 11 are
+     duplicated facts share one format: kinds 5, 6 and 8 to 12 are
      the WAL's own payloads.
    - **The copy is what the audit is for:** it outlives retention, which
      deletes the WAL's segments. Databases do the same: a short-lived log
@@ -439,3 +439,12 @@ The entry of a definition (kind 14) says which definition it replaced, by its LS
 [0087](0087-a-bundle-of-reported-facts-is-one-record.md)). A definition is an entry of its own, so
 the reference is enough, with no copy of what it cites. An audit of format 5 is refused by its
 number: it has lost what its definitions replaced, and nobody may read that as "replaced nothing".
+
+## Amended 2026-12-27: format 7, without the cause of an announcement
+
+A definition announces no alert (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), so the cause
+`check_defined` is gone from the entry of an alert's transition. Its code, 1, is refused as unknown and is
+never given to another cause. At the LSN of a definition stand its `CheckDefinedEntry` and at most one
+`CheckRemovedEntry`, of the version that it ended; an alert's transition there is refused. An audit of
+format 6 is refused by its number.

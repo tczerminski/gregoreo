@@ -15,7 +15,8 @@
   owed, not every entry;
   amended 2026-12-25 by [0032](0032-serve-and-query-are-separate-processes.md): `ingest` has no notifier;
   amended 2026-12-25 by [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver`
-  goes on from what is owed, not from its journal, and reports
+  goes on from what is owed, not from its journal, and reports;
+  amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): a second tool, `define/`
 - Date: 2026-12-18
 - Amends: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (`deliver`'s journal is an adapter's output it resumes from, not a
@@ -457,3 +458,9 @@ the list of what stays open.
 The layout is unchanged but for two files. The client's socket of the port,
 `port_connection.py`, is in `facts/infrastructure/`, as two processes use it. `deliver` has a second
 driven adapter, `deliver/adapters/port/`, behind its port `Reports`.
+
+## Amended 2026-12-28: a second tool, `define`
+
+`gregoreo/define/` holds `gregoreo checks`, the command that defines, removes and lists checks (ADR
+[0090](0090-checks-are-defined-with-a-command.md)). As `verify/` it is a leaf that only `__main__.py`
+imports. It imports less, `facts` and itself, as it is a client of the ingest port.

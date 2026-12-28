@@ -35,8 +35,6 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "gregoreo"
 OTHER_PLATFORMS = ["darwin", "win32", "freebsd14"]
 
-CHECK = '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}'
-
 
 # --- The composition root refuses another platform --------------------------
 
@@ -44,8 +42,7 @@ CHECK = '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(CHECK)
+    directory.mkdir()
     return directory
 
 
@@ -67,7 +64,8 @@ def _populated(data: Path) -> None:
 def _commands(config: Path, data: Path) -> dict[str, list[str]]:
     return {
         "ingest": ["ingest", "--config", str(config), "--data", str(data), "--socket", "s"],
-        "verify": ["verify", "--data", str(data), "--config", str(config)],
+        "verify": ["verify", "--data", str(data)],
+        "checks": ["checks", "list", "--data", str(data)],
         "explain": ["explain", "hot", "--data", str(data)],
         "query": ["query", "--data", str(data), "--port", "0"],
         "gateway": ["gateway", "--socket", str(data / "port"), "--port", "0"],
@@ -118,7 +116,7 @@ def _run(argv: list[str]) -> int | None:
 
 @pytest.mark.parametrize("platform", OTHER_PLATFORMS)
 @pytest.mark.parametrize("layout", [_empty, _populated], ids=["empty", "populated"])
-@pytest.mark.parametrize("command", ["ingest", "verify", "explain", "query", "gateway"])
+@pytest.mark.parametrize("command", ["ingest", "verify", "checks", "explain", "query", "gateway"])
 def test_every_command_refuses_another_platform_and_changes_nothing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,

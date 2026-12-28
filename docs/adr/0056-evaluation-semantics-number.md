@@ -2,7 +2,10 @@
 
 - Status: Accepted; amended 2026-12-26 by
   [0085](0085-a-checks-definition-is-a-fact.md) (a second reason to raise the number) and
-  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check)
+  [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md) (a bump redefines each check);
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  what a bump does to an open alert, and that a start defines no check anew
 - Date: 2026-12-16
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (what a check's version hashes),
@@ -83,23 +86,52 @@ Option 3.
   Amended 2026-12-26: it is also raised if `check_of` is to refuse a definition it accepted
   under the number, as the log may hold one (ADR 0085). A stricter rule that is asked at the way
   in alone, of new definitions, keeps it.
-- It is not a config key. A config file never states it, and the config
-  loader does not accept it: it describes the code, not the check.
+- It describes the code, not the check, so nobody chooses it: a client states the
+  number of the release it defines for, and any other is refused.
 
 ## Consequences
 
-- A bumped release starts with every threshold check as a new identity.
-  The `ConfigApplied` of that start removes each old identity (its alerts
-  closed by `CheckClosing`) and adds the new one: it warms up over the hot
-  tail and its firing alerts are announced again. Nothing is quarantined,
-  and nothing shows in the problems. Cost: every check's state before the
-  hot tail is lost, and receivers hear every firing alert again, once.
-  Amended 2026-12-26: there is no `ConfigApplied`; that start writes a
-  `CheckDefined` for each check, which ends the identity before and begins
-  the new one.
+- A bumped release runs no check until a client defines it anew, under a new
+  identity. Until then each is quarantined and shows in the problems (amended
+  2026-12-28, below; a start used to define each one itself). Receivers hear
+  every alert that is still firing again, once.
 - Forgetting the bump is what it was before: a `DecisionMismatch` for each
   check that meets a differing sample in its active segment.
 - Every identity's hash moved once with this change. Nothing is deployed,
   so no log holds the old ones (ADR 0042).
 - A second check type, if one ever came (ADR 0043 says none will), would
   carry its own number.
+
+## Amended 2026-12-27: an alert opens again at a sample
+
+A check defined anew closes its open alerts, and announces none (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)): each
+opens again at the next sample of its series, or after its debounce. The number itself stays 1 with that
+change, though a check is given other samples than before: no log written under the older rule
+exists, as nothing is deployed (ADR [0042](0042-local-recovery.md)). With logs deployed, such a change is a new number.
+
+## Amended 2026-12-28: a bump quarantines each check until a client defines it anew
+
+A start writes no definition any more (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)),
+so the start after a bump has the definitions of the number before, which it cannot run. Each check
+is quarantined at its definition (`InvalidDefinition`, naming the number), once, and `/status` is
+degraded. Its open alerts stay as they are until a client reports the definition under the new number,
+which closes them. The fleet is blind for that time, and says so. Nothing is decided by a rule that nobody
+defined. Whoever deploys such a release defines the checks right after its start.
+
+**What nobody was told yet is lost at that start.** A quarantined check is owed nothing, so `/status`
+counts 0 owed and no receiver hears:
+
+- of an alert that was still owed: it is open, and nobody knows;
+- of an `ok` that was still owed: receivers have the alert as firing, and to `ingest` it is open again.
+
+The closing of either comes when a client defines the check anew, and not before. So before such an
+upgrade, stop what sends samples and let `deliver` go on until `/status` counts 0 owed.
+
+How many open alerts `/status` counts for such a check depends on where the start reads from: from a
+snapshot, an alert that nobody was told of counts, and in a replay of the whole log it does not, as the
+check that decided it cannot be run. The page lists it as open either way, from the audit. Known and left:
+it is the count of a check that is out, once for such a release.
+
+**That start syncs the log once for each check,** as each quarantine is a record of its own: with 2,000
+checks 2,007 `fdatasync`, before anyone is served. Accepted: it happens once for a release that changes
+the semantics, and never at another start.

@@ -15,18 +15,19 @@ from enum import Enum
 class Cause(Enum):
     """What decided an alert transition: the record at its LSN (docs/adr/0030).
 
-    SAMPLE: a sample moved a series. CHECK_DEFINED: a definition announced where the
-    alert of a check it gave a first or another version stands. SERIES_DROPPED: the last
-    firing series of the alert was dropped.
+    SAMPLE: a sample moved a series. SERIES_DROPPED: the last firing series of the alert
+    was dropped. A definition is no cause: a check judges from its definition on
+    (docs/adr/0089).
     """
 
     SAMPLE = "sample"
-    CHECK_DEFINED = "check_defined"
     SERIES_DROPPED = "series_dropped"
 
 
 # Explicit codes, not the enum's order or values, as for an alert's state
 # (STATE_CODE, checks/base.py): a stored notification must keep its
-# meaning when a member is renamed or reordered.
-CAUSE_CODE = {Cause.SAMPLE: 0, Cause.CHECK_DEFINED: 1, Cause.SERIES_DROPPED: 2}
+# meaning when a member is renamed or reordered. 1 was a definition's
+# (docs/adr/0089): refused as any unknown code, and never given to another
+# cause, or old bytes would read as a decision nobody made.
+CAUSE_CODE = {Cause.SAMPLE: 0, Cause.SERIES_DROPPED: 2}
 CODE_CAUSE = {code: cause for cause, code in CAUSE_CODE.items()}

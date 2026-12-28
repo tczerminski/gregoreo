@@ -1,14 +1,14 @@
-"""A start brings checks, and one of them raises as it warms up.
+"""A bundle brings checks, and one of them raises as it begins.
 
 Its definition and its quarantine are in two records. Between them the check is in force, and
 nothing says that it is out. If the audit has the definition by then and the process ends, the
-next start may find the check well, and what it announces at the definition's LSN comes too
-late for an audit that has that LSN: `ingest` owes an alert that nobody is told of. So the
+next start may find the check well, and the page of the check never says that it was out. So the
 quarantines are written right after the record with the definitions they are about, before the
 next record, and the audit gets them all, with what the definitions decided, in one write.
 
-Each start here is cut at every write, and at every system call of a disk, and the next has
-the same checks, which no longer raise.
+Each start here goes on to a client that reports what the test wants in force and is not there
+(tests/stores.py). It is cut at every write, and at every system call of a disk, and the next
+has the same checks, which no longer raise.
 """
 
 from collections import Counter
@@ -20,16 +20,15 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import CheckDefined, CheckQuarantined, CheckRemoved, Sample
+from gregoreo.facts.domain import CheckDefined, CheckQuarantined, CheckRemoved, SeriesDefined
 from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckDefinedEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
-    TransitionEntry,
 )
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.segments import base_of
@@ -46,13 +45,13 @@ type Config = dict[str, float]  # name -> threshold
 
 
 class _Raises(Check):
-    """Raises at every sample over its threshold: at the one it would fire on."""
+    """Raises at the first series it is told of: as it begins, if there is one."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        if sample.value > self.threshold:
-            raise ValueError("no sample is good enough")
-        return super().evaluate(current, sample)
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SeriesDefined):
+            raise ValueError("no series is good enough")
+        super().apply(entry)
 
 
 def _checks(
@@ -74,7 +73,7 @@ def _open(medium: Medium, checks: list[Check], at: int = 7) -> TimeSeriesStore:
 
 @dataclass(frozen=True)
 class Start:
-    """A start to cut: the checks before it, those it brings, and those that raise in it. Every
+    """A start to cut: the checks before it, those its client brings, and those that raise in it. Every
     check fires for host a, which is at 1.0, and none for host b. `series`: what they match."""
 
     before: Config
@@ -93,7 +92,7 @@ class Start:
         _open(medium, self.checks(self.raising)).close()
 
     def checks(self, raising: Iterable[str] = ()) -> list[Check]:
-        """Those it brings, well but for the ones that raise."""
+        """Those its client brings, well but for the ones that raise."""
         return _checks(self.config, raising, self.series)
 
 
@@ -120,14 +119,18 @@ def _said(medium: MemoryMedium | DiskMedium) -> tuple[set[str], set[str]]:
 
 
 def _agree(medium: MemoryMedium | DiskMedium, start: Start, out: set[str], when: str) -> None:
-    """After a start whose checks do not raise: the audit has what `ingest` owes, and that is
-    the alert of each check that no fact says is out."""
+    """After a start whose checks do not raise: the audit has what `ingest` owes, no alert is
+    among it, and each check that no fact says is out opens its own at the next sample."""
     with _open(medium, start.checks(), at=8) as store:
         owed = in_store(store)
         read = copied(medium) if isinstance(medium, MemoryMedium) else medium
         assert in_audit(read) == handed_on(read) == owed, when
-        firing = {name.identity for name in owed if name.group is not None}
-    assert firing == {check.identity for check in start.checks()} - out, when
+        assert [name for name in owed if name.group is not None] == [], when
+    if isinstance(medium, MemoryMedium):
+        with _open(copied(medium), start.checks(), at=9) as store:
+            store.append({**start.series, "host": "a"}, 1_000, 1.0)
+            firing = {name.identity for name in in_store(store) if name.group is not None}
+        assert firing == {check.identity for check in start.checks()} - out, when
 
 
 def _between(start: Start, defined: set[str], out: set[str]) -> bool:
@@ -213,7 +216,7 @@ def test_a_power_cut_at_any_call_and_a_check_well_again_owe_what_the_audit_says(
 @starts
 def test_a_start_cut_and_begun_again_cut_too_leaves_the_two_equal(start: Start) -> None:
     """The check raises in both starts. The second finds the definition of the first in the log,
-    perhaps with no quarantine and in no audit: it is a definition like those the start writes,
+    perhaps with no quarantine and in no audit: it is a definition like those a bundle brings,
     so its quarantine is due before the next record, and in one write of the audit with it."""
 
     def _cut(medium: MemoryMedium, write: int) -> tuple[MemoryMedium, bool]:
@@ -270,8 +273,6 @@ def _told(data: Path, start: Start) -> tuple[_Said, list[_Said]]:
                 return "quarantined", fact.identity.partition("@")[0]
             case CheckRemovedEntry(lsn, check):
                 return "removed" if at[lsn] == ("removed", check) else "closed", check
-            case TransitionEntry(_, check):
-                return "announced", check
             case _:
                 raise AssertionError(entry)
 
@@ -311,10 +312,10 @@ def test_a_quarantine_is_written_after_the_record_of_its_definition_and_audited_
     assert writes == [
         [
             ("removed", "z"),
-            # The version before is closed all the same, and nothing is announced.
+            # The version before is closed all the same.
             *[("defined", "a"), ("closed", "a")],
-            *[("defined", "b"), ("announced", "b")],
-            *[("defined", "c"), ("announced", "c")],
+            ("defined", "b"),
+            ("defined", "c"),
             ("defined", "d"),
             *[("quarantined", "a"), ("quarantined", "d")],
         ]
@@ -336,25 +337,25 @@ def test_the_quarantines_of_a_record_come_before_the_next_record(tmp_path: Path)
         [
             ("removed", "z"),
             *[("defined", "a"), ("closed", "a")],
-            *[("defined", "b"), ("announced", "b")],
-            *[("defined", "c"), ("announced", "c")],
+            ("defined", "b"),
+            ("defined", "c"),
             ("quarantined", "a"),
         ],
         [("defined", "d"), ("quarantined", "d")],
     ]
 
 
-def test_a_check_in_force_that_raises_in_the_replay_is_quarantined_after_the_definitions(
+def test_a_check_in_force_that_raises_in_the_replay_is_quarantined_before_any_bundle(
     tmp_path: Path,
 ) -> None:
-    """Its definition is in the audit since another start, with what it announced there: there
-    is nothing to keep it together with. It comes first by its name, and still last."""
+    """Its definition is in the audit since another start: there is nothing to keep it
+    together with, and the start says it before it takes a client."""
     in_force = Start({"a": 0.5}, dict.fromkeys("abc", 0.5), frozenset("a"))
     facts, writes = _started(tmp_path, in_force)
-    assert facts == [("defined", "b"), ("defined", "c"), ("quarantined", "a")]
+    assert facts == [("quarantined", "a"), ("defined", "b"), ("defined", "c")]
     assert writes == [
-        [("defined", "b"), ("announced", "b"), ("defined", "c"), ("announced", "c")],
         [("quarantined", "a")],
+        [("defined", "b"), ("defined", "c")],
     ]
 
 
@@ -365,14 +366,14 @@ def test_one_in_force_and_one_that_comes_are_each_quarantined_in_their_place(
         tmp_path, Start({"a": 0.5}, dict.fromkeys("abc", 0.5), frozenset("ab"))
     )
     assert facts == [
+        ("quarantined", "a"),
         ("defined", "b"),
         ("defined", "c"),
         ("quarantined", "b"),
-        ("quarantined", "a"),
     ]
     assert writes == [
-        [("defined", "b"), ("defined", "c"), ("announced", "c"), ("quarantined", "b")],
         [("quarantined", "a")],
+        [("defined", "b"), ("defined", "c"), ("quarantined", "b")],
     ]
 
 
@@ -419,8 +420,8 @@ def test_the_definitions_that_a_cut_left_alone_are_audited_with_their_quarantine
     first = [
         ("removed", "z"),
         *[("defined", "a"), ("closed", "a")],
-        *[("defined", "b"), ("announced", "b")],
-        *[("defined", "c"), ("announced", "c")],
+        ("defined", "b"),
+        ("defined", "c"),
         ("quarantined", "a"),
     ]
     second = [("defined", "d"), ("quarantined", "d")]

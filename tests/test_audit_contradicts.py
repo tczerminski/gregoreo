@@ -40,7 +40,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
 from tests.answering_port import AnsweringPort, Said, ack
-from tests.audit_entries import DB, V2, WEB, defined, firing, phase, removed, resolved, running
+from tests.audit_entries import V2, WEB, defined, firing, phase, removed, resolved, running
 from tests.check_facts import AT, CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY, UP, UP_IDENTITY
 from tests.check_lives import MINUTE, Shard
 from tests.definitions_kept import Kept, cpu, up
@@ -85,7 +85,7 @@ def test_deliver_blames_the_audit_and_exits_65(
     err = capsys.readouterr().err
     assert err.startswith(f"data directory {data}: audit.log can't be followed: ")
     assert err.count("\n") == 1
-    assert_journaled(journal, config, fired, resolved)  # all before it was told
+    assert_journaled(journal, fired, resolved)  # all before it was told
 
 
 def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
@@ -99,7 +99,6 @@ def test_what_the_order_of_the_audit_allows_contradicts_nothing() -> None:
             removed(n),
             phase(n),
             firing(n),
-            firing(n, cause=Cause.CHECK_DEFINED),
         ]
     accepted = 0
     for some in itertools.product(entries, repeat=4):
@@ -129,11 +128,6 @@ def _at(lsn: int, identity: str) -> AuditEntry:
     return removed(lsn, name, version)
 
 
-def _announced(lsn: int, identity: str) -> AuditEntry:
-    name, _, version = identity.rpartition("@")
-    return firing(lsn, name, version, cause=Cause.CHECK_DEFINED)
-
-
 def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_closing(
     tmp_path: Path,
 ) -> None:
@@ -146,7 +140,6 @@ def test_a_removal_alone_at_its_lsn_is_a_fact_and_one_after_a_definition_is_its_
         defined(1, CPU_90),
         defined(2, CPU_80, replaces=1),
         _at(2, CPU_90_IDENTITY),
-        _announced(2, CPU_80_IDENTITY),
     ]
     assert _read(*closing) == closing
 
@@ -172,14 +165,9 @@ def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
     """The model: what each fact may decide at its LSN, in the audit's order. None is a sample,
     which the audit does not hold. The versions of `cpu_high` sort 80 before 90, and both before
     `up`; of one version, the hosts sort db before web."""
-    old, runs = (name.rpartition("@")[2] for name in (CPU_90_IDENTITY, CPU_80_IDENTITY))
+    old = CPU_90_IDENTITY.rpartition("@")[2]
     up = UP_IDENTITY.rpartition("@")[2]
     closings = [_at(1, identity) for identity in (CPU_80_IDENTITY, CPU_90_IDENTITY, UP_IDENTITY)]
-    of_80: list[AuditEntry] = [
-        firing(1, "cpu_high", runs, DB, Cause.CHECK_DEFINED),
-        _announced(1, CPU_80_IDENTITY),
-    ]
-    of_90, of_up = _announced(1, CPU_90_IDENTITY), _announced(1, UP_IDENTITY)
 
     def _drops(reason: DropReason) -> list[AuditEntry]:
         operator = resolved(1, "cpu_high", old, cause=Cause.SERIES_DROPPED)
@@ -193,12 +181,11 @@ def _caused() -> dict[AuditEntry | None, list[AuditEntry]]:
             phase(1, "up", up),
             firing(1, "up", up),
         ],
-        defined(1, CPU_80, replaces=0): [closings[1], *of_80],
-        defined(1, CPU_90, replaces=0): [closings[0], of_90],
-        # A name's first ended nothing. An alert may still go on under it: its state is kept
-        # by the check's name.
-        defined(1, CPU_80): of_80,
-        defined(1, UP): [of_up],
+        defined(1, CPU_80, replaces=0): [closings[1]],
+        defined(1, CPU_90, replaces=0): [closings[0]],
+        # A name's first ended nothing, and no definition opens an alert.
+        defined(1, CPU_80): [],
+        defined(1, UP): [],
         OperatorDropEntry(1, 10, "gone", (WEB,)): _drops(DropReason.OPERATOR),
         OperatorDropEntry(1, 10, "", (WEB,)): [],
         TTLDropEntry(1, 10, 1, SeriesId(4), SeriesId(4)): _drops(DropReason.TTL),
@@ -226,7 +213,7 @@ def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
 
     entries = list({entry: None for of in caused.values() for entry in of} | dict.fromkeys(caused))
     given = [entry for entry in entries if entry is not None]
-    assert len(given) == 22
+    assert len(given) == 18
     taken: set[tuple[AuditEntry, ...]] = set()
     for count in (1, 2, 3):
         for some in itertools.product(given, repeat=count):
@@ -252,18 +239,9 @@ def test_the_order_of_the_audit_is_the_one_of_a_small_model() -> None:
         pytest.param(
             [defined(1, CPU_80), _at(1, CPU_90_IDENTITY)], id="a name's first closes a version"
         ),
-        pytest.param(
-            [defined(1, CPU_80), _announced(1, CPU_90_IDENTITY)], id="announces another version"
-        ),
-        pytest.param(
-            [defined(1, CPU_80), _announced(1, UP_IDENTITY)], id="announces another check"
-        ),
         pytest.param([defined(1, CPU_80), firing(1)], id="a definition decides no sample"),
         pytest.param([_at(1, CPU_90_IDENTITY), _at(1, UP_IDENTITY)], id="two removals"),
         pytest.param([_at(1, CPU_90_IDENTITY), _at(1, CPU_90_IDENTITY)], id="a removal twice"),
-        pytest.param(
-            [_at(1, CPU_90_IDENTITY), _announced(1, CPU_90_IDENTITY)], id="a removal announces"
-        ),
         pytest.param([_at(1, CPU_90_IDENTITY), phase(1, "cpu_high")], id="a removal decides none"),
         pytest.param([_at(1, CPU_90_IDENTITY), defined(1, CPU_80)], id="a closing before its fact"),
         pytest.param([defined(1, CPU_90), defined(1, CPU_80)], id="two definitions"),
@@ -352,12 +330,12 @@ def test_a_start_takes_an_audit_that_lost_the_end_of_a_version_it_replaced(
     assert [entry for entry in audit if entry.lsn == second.lsn] == (
         [begun] if delivered else [begun, ended]
     )
-    verify_log(m, None)
+    verify_log(m)
     with open_test_store(m, [new], None, lambda: AT + 4) as store:
         assert in_store(store) == ([] if delivered else [closing])
         again = store.append({"__name__": "up"}, 3, 0.7)
         assert again is not None
-    verify_log(m, None)
+    verify_log(m)
     # It added what the sample decided, and changed nothing before it.
     after = Kept.of(m).audit
     assert after[: len(audit)] == audit

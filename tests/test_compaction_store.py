@@ -60,10 +60,9 @@ from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import SegmentInfo, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
@@ -72,6 +71,7 @@ from tests.delivering import Receiver, delivering
 from tests.faults import for_each_failure
 from tests.forked import Forked
 from tests.stores import (
+    Config,
     KeepingLog,
     compact_inline,
     copied,
@@ -81,10 +81,12 @@ from tests.stores import (
     memory_events,
     open_full_read_store,
     open_keeping_store,
+    open_store,
     open_test_configured_store,
     open_test_store,
     read_segment,
     spy,
+    store_over,
     whole_records,
     with_log,
     writer_of,
@@ -111,7 +113,7 @@ def store_on(
 ) -> TimeSeriesStore:
     shard_log = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(shard_log, projections, clock=clock or Clock(0), retention=retention),
+        store_over(shard_log, projections, clock=clock or Clock(0), retention=retention),
         shard_log,
         m,
     )
@@ -806,8 +808,7 @@ def _hot(debounces: tuple[Debounce, Debounce] = HOT_DEBOUNCES) -> Check:
 
 
 def _flap() -> Check:
-    # The check added mid-run: it warms up from the hot tail, with every
-    # older segment compacted.
+    # The check added mid-run, with every older segment compacted.
     return Check("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
 
 
@@ -979,7 +980,7 @@ class TimeLapse:
 
     def verify(self) -> None:
         """`gregoreo verify`'s read of the subject's medium accepts it, whole."""
-        report = verify_log(self.media[0], self._config())
+        report = verify_log(self.media[0])
         segments = log_of(self.stores[0]).segments()
         assert (report.segments, report.start) == (len(segments), segments[0].start)
 
@@ -1067,7 +1068,7 @@ class TimeLapse:
         self.reopens += 1
 
     def add_check(self) -> None:
-        """A restart with one check more: it warms up from the hot tail."""
+        """A restart with one check more."""
         self._settle()
         self.close()
         self.checks.append(_flap)
@@ -1518,7 +1519,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
         Hour(
             _hosts(hour, series),
             drop=drops.get(hour),
-            # A check that warms up from the hot tail, all before it `.col`.
+            # A check that comes when all before the hot tail is `.col`.
             add_check=hour == 34,
             reopen=hour in reopen_at,
         )

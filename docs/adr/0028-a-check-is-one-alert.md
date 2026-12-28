@@ -3,7 +3,10 @@
 - Status: Accepted; amended 2026-12-13 by [0043](0043-one-check-type.md)
   (one check type; debounce a count or a duration, per series);
   amended 2026-12-26 by [0026](0026-config-from-the-repo-identity-and-config-applied.md):
-  a check that was only subscribed is not closed at the next start, as no fact defines it
+  a check that was only subscribed is not closed at the next start, as no fact defines it;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  no alert opens at a definition; amended 2026-12-28: an alert is open only under a definition in force
 - Date: 2026-12-10
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (announcements and closings per alert; runtime-subscribed checks are
@@ -60,7 +63,8 @@ tests/test_alerts.py.
   (`None` for a `CheckClosing`) instead of a series; the `DELIVERED`
   record writes KIND|LSN|STATE|AT and, for an alert, the group's labels
   (u32 count, u16 strings, one labels format shared with the snapshot).
-  OpenAlerts is keyed (identity, group). The snapshot's open alerts and
+  OpenAlerts is keyed (identity, group), and since 2026-12-28 holds alerts of
+  the definitions in force alone (ADR 0027). The snapshot's open alerts and
   pending decisions follow; a pending decision's missing value is a flag
   and a zero, one encoding, and a NaN value is refused.
 - **`Delivered` goes to projections that are not Observers.** A delivery
@@ -129,3 +133,9 @@ tests/test_alerts.py.
 diagram 3 gives for a duration: three samples of one series above the
 threshold, not three samples of the alert's series together. The alert
 level is unchanged.
+
+## Amended 2026-12-27: no alert opens at a definition
+
+A new version of a check announces nothing (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). Changing `independent_by` closes the old
+alert at the definition, and each new group opens at a sample of its own. There is no check that was
+only subscribed any more: `subscribe` refuses one.

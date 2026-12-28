@@ -1,15 +1,15 @@
-"""Each marble diagram of an alert is drawn by the check that made its decision.
+"""Each marble diagram of an alert is drawn by the definition that the alert opened under.
 
-An alert goes on when its check is defined otherwise, so the version that opened it need not be
-the one that closed it. The opening's diagram tells the first one's rule and the resolving's
-the second one's, as the audit and `explain` do. Drawn by the other rule, a diagram tells a
-threshold that nobody used, or closes at another sample, or is withheld for a wait that the
-samples do hold.
+A definition closes the alerts it finds, so one judges an alert from its opening to its end, and
+the next alert has the next one's rule: its diagrams tell that threshold, as the audit and
+`explain` do. Drawn by the other rule, a diagram tells a threshold that nobody used, or closes at
+another sample, or is withheld for a wait that the samples do hold.
 
 A diagram shows up to two samples after its decision. It shows them by its own rule, so it ends
 where the check changed: past that, it would tell a notification that the audit does not have.
 """
 
+import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -24,14 +24,13 @@ from tests.alert_diagrams import (
     KEY,
     Column,
     alerts_of,
-    assert_no_sample_opened_it,
     columns_in,
     drawn_in,
     withheld_in,
 )
-from tests.board_tools import Node, tree
+from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, shard_config, warm
-from tests.readers import answer_of, caught_up, open_explorer, page_of, query_of
+from tests.readers import caught_up, open_explorer, query_of
 from tests.stores import open_disk_store
 
 type Run = tuple[Callable[[], Check], Sequence[float]]
@@ -55,129 +54,104 @@ def _run(
                 store.append(A, now, value)
 
 
-def _written(data: Path, *runs: Run, step: int = 1_000) -> tuple[str, str]:
-    """A start of the store per run, its samples `step` ms apart. The identity that opened the
-    one alert and the one that closed it, as the audit has them."""
-    _run(data, *(([check], values) for check, values in runs), step=step)
-    with query_of(data) as live:
-        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
-    assert episode["closed"]["cause"] == "sample"
-    return episode["opened"]["identity"], episode["closed"]["identity"]
-
-
-def _section(data: Path) -> Node:
-    """The diagrams on the alert's page."""
-    with query_of(data) as live:
-        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
-        page = page_of(live, f"/alerts/hot/{KEY}/{episode['opened']['lsn']}")
-    return tree(page).by_id("marbles")
-
-
-# The runs, then the rule and the columns of the resolving's diagram. Each opens at its second
-# sample, in the first run, and closes at the sample that notifies.
-CLOSED: dict[str, tuple[Run, Run, str, list[Column]]] = {
+# The runs, then of the first alert the rule and the opening's columns, and of the second one the
+# rule, and the columns of the opening and of the resolving. The first opens at the second sample and the definition closes it. The
+# second opens at the first sample that is above the new threshold, and a sample closes it.
+type Alerts = tuple[Run, Run, tuple[str, str], tuple[str, str, str]]
+OPENS = "0.1 OK . | 0.95 FIRE ●"
+TWO: dict[str, Alerts] = {
     "raised, closed below both": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.9), [0.96, 0.1]),
-        "threshold 0.9",
-        [("0.96", ".", "FIRE", "."), ("0.1", ".", "OK", "○")],
+        ("threshold 0.8", OPENS),
+        ("threshold 0.9", "0.96 FIRE ● | 0.1 OK ○", "0.96 FIRE ● | 0.1 OK ○"),
     ),
     "raised, closed between the two": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.9), [0.96, 0.85]),
-        "threshold 0.9",
-        [("0.96", ".", "FIRE", "."), ("0.85", ".", "OK", "○")],
+        ("threshold 0.8", OPENS),
+        ("threshold 0.9", "0.96 FIRE ● | 0.85 OK ○", "0.96 FIRE ● | 0.85 OK ○"),
     ),
-    "raised, closed between the two by the first sample": (
+    "raised, and one between the two first": (
         (partial(_hot, 0.8), [0.1, 0.95]),
-        (partial(_hot, 0.9), [0.85]),
-        "threshold 0.9",
-        [("0.95", ".", "FIRE", "●"), ("0.85", ".", "OK", "○")],
+        (partial(_hot, 0.9), [0.85, 0.96, 0.85]),
+        ("threshold 0.8", OPENS),
+        ("threshold 0.9", "0.85 OK . | 0.96 FIRE ● | 0.85 OK ○", "0.96 FIRE ● | 0.85 OK ○"),
     ),
     "lowered, on between the two, closed below both": (
         (partial(_hot, 0.9), [0.1, 0.95]),
         (partial(_hot, 0.8), [0.85, 0.7]),
-        "threshold 0.8",
-        [("0.85", ".", "FIRE", "."), ("0.7", ".", "OK", "○")],
+        ("threshold 0.9", OPENS),
+        ("threshold 0.8", "0.85 FIRE ● | 0.7 OK ○", "0.85 FIRE ● | 0.7 OK ○"),
     ),
     "a wait to resolve added": (
         (partial(_hot, 0.8), [0.1, 0.95]),
         (partial(_hot, 0.8, Samples(2)), [0.96, 0.1, 0.2]),
-        "threshold 0.8, resolve_debounce 2",
-        [("0.96", ".", "FIRE", "."), ("0.1", "1", "RESOLV", "."), ("0.2", ".", "OK", "○")],
-    ),
-    # The version a config brings folds the samples there were by its own rule.
-    "a wait to resolve that began before the edit": (
-        (partial(_hot, 0.8), [0.1, 0.95, 0.85]),
-        (partial(_hot, 0.9, Samples(2)), [0.86]),
-        "threshold 0.9, resolve_debounce 2",
-        [("0.95", ".", "FIRE", "●"), ("0.85", "1", "RESOLV", "."), ("0.86", ".", "OK", "○")],
+        ("threshold 0.8", OPENS),
+        (
+            "threshold 0.8, resolve_debounce 2",
+            "0.96 FIRE ● | 0.1 RESOLV . | 0.2 OK ○",
+            "0.96 FIRE ● | 0.1 RESOLV . | 0.2 OK ○",
+        ),
     ),
     "a wait to resolve taken away": (
         (partial(_hot, 0.8, Samples(2)), [0.1, 0.95]),
         (partial(_hot, 0.8), [0.96, 0.1]),
-        "threshold 0.8",
-        [("0.96", ".", "FIRE", "."), ("0.1", ".", "OK", "○")],
+        ("threshold 0.8, resolve_debounce 2", OPENS),
+        ("threshold 0.8", "0.96 FIRE ● | 0.1 OK ○", "0.96 FIRE ● | 0.1 OK ○"),
     ),
 }
 
 
-@pytest.mark.parametrize("story", CLOSED)
-def test_the_resolving_is_drawn_by_the_rule_that_closed_the_alert(
+@pytest.mark.parametrize("story", TWO)
+def test_the_diagrams_of_an_alert_are_drawn_by_the_rule_that_opened_it(
     tmp_path: Path, story: str
 ) -> None:
-    first, second, rule, columns = CLOSED[story]
-    assert _written(tmp_path / "data", first, second) == (
-        first[0]().identity,
-        second[0]().identity,
-    )
-    section = _section(tmp_path / "data")
-    assert drawn_in(section, "resolve") == (rule, columns)
-    assert withheld_in(section) == []
-    for svg in section.having("data-edge", "resolve"):
-        [title] = [t for t in svg.tagged("title") if t.attrs.get("id", "").endswith("-title")]
-        assert title.children == [f"resolving, sample by sample: {rule.replace(', ', ' · ')}"]
+    before, after, (old, opening), (new, opens, resolving) = TWO[story]
+    _run(tmp_path / "data", *(([check], values) for check, values in (before, after)))
+    (first, one), (second, two) = alerts_of(tmp_path / "data")
+    assert (one["identity"], one["closed"]["cause"]) == (before[0]().identity, "defined check")
+    assert (two["identity"], two["closed"]["cause"]) == (after[0]().identity, "sample")
 
-
-@pytest.mark.parametrize(
-    ("story", "rule"),
-    [
-        ("raised, closed below both", "threshold 0.8"),
-        ("raised, closed between the two", "threshold 0.8"),
-        ("lowered, on between the two, closed below both", "threshold 0.9"),
-        ("a wait to resolve added", "threshold 0.8"),
-        ("a wait to resolve taken away", "threshold 0.8, resolve_debounce 2"),
-    ],
-)
-def test_the_opening_is_drawn_by_the_rule_that_opened_the_alert(
-    tmp_path: Path, story: str, rule: str
-) -> None:
-    _written(tmp_path / "data", *CLOSED[story][:2])
-    drawn = drawn_in(_section(tmp_path / "data"), "open")
+    drawn = drawn_in(first, "open")
     assert drawn is not None
-    assert drawn[0] == rule
-    assert drawn[1][:2] == [("0.1", ".", "OK", "."), ("0.95", ".", "FIRE", "●")]
+    assert (drawn[0], columns_in(first, "open")) == (old, opening)
+    # No sample closed it.
+    assert drawn_in(first, "resolve") is None
+
+    for edge, title in (("open", "opening"), ("resolve", "resolving")):
+        drawn = drawn_in(second, edge)
+        assert drawn is not None
+        assert drawn[0] == new
+        for svg in second.having("data-edge", edge):
+            [said] = [t for t in svg.tagged("title") if t.attrs.get("id", "").endswith("-title")]
+            assert said.children == [f"{title}, sample by sample: {new.replace(', ', ' · ')}"]
+    assert columns_in(second, "open") == opens
+    assert columns_in(second, "resolve") == resolving
+    assert withheld_in(first) == withheld_in(second) == []
 
 
 def test_a_gap_is_shown_where_the_rule_of_the_diagram_has_one(tmp_path: Path) -> None:
     """The line of samples is broken at a gap longer than the check's `max_gap`."""
-    _written(
+    _run(
         tmp_path / "data",
-        (partial(_hot, 0.8), [0.1, 0.95]),
-        (partial(_hot, 0.8, max_gap=4_000), [0.96, 0.1]),
+        ([partial(_hot, 0.8)], [0.1, 0.95]),
+        ([partial(_hot, 0.8, max_gap=4_000)], [0.96, 0.1]),
         step=5_000,
     )
-    section = _section(tmp_path / "data")
-    for edge, rule, lines in (
-        ("open", "threshold 0.8", 1),
-        ("resolve", "threshold 0.8, max_gap 4000ms", 2),
+    (first, _), (second, _) = alerts_of(tmp_path / "data")
+    for section, edge, rule, lines in (
+        (first, "open", "threshold 0.8", 1),
+        (second, "resolve", "threshold 0.8, max_gap 4000ms", 2),
     ):
-        for svg in section.having("data-edge", edge):
+        svgs = section.having("data-edge", edge)
+        assert len(svgs) == 2
+        for svg in svgs:
             assert svg.attrs["data-check"] == rule
             assert len(svg.having("class", "stream")) == lines
 
 
-def test_a_closing_rule_of_other_semantics_is_not_drawn(
+def test_a_rule_of_other_semantics_is_not_drawn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = tmp_path / "data"
@@ -189,41 +163,46 @@ def test_a_closing_rule_of_other_semantics_is_not_drawn(
         with open_disk_store(data, [_hot(0.9)], Receipts(), lambda: WALL) as store:
             for at, value in enumerate((0.96, 0.1), 3):
                 store.append(A, at * 1_000, value)
-    section = _section(data)
-    assert drawn_in(section, "resolve") is None
-    [why] = withheld_in(section)
+    (first, _), (second, _) = alerts_of(data)
+    assert drawn_in(second, "open") is drawn_in(second, "resolve") is None
+    [why] = withheld_in(second)
     assert "the definition is of semantics 2, shown as stored and not interpreted" in why
-    opening = drawn_in(section, "open")
+    opening = drawn_in(first, "open")
     assert opening is not None
     assert opening[0] == "threshold 0.8"
 
 
-@pytest.mark.parametrize("missing", ["resolve", "open", "both"])
-def test_a_rule_that_is_not_recorded_is_not_replaced_by_the_other(
+@pytest.mark.parametrize("missing", ["first", "second", "both"])
+def test_a_rule_that_is_not_recorded_is_not_replaced_by_another_one(
     tmp_path: Path, missing: str
 ) -> None:
-    """One of the two definitions is not found. The other decision's diagram is drawn all the
-    same, and the reason is given once."""
+    """The definition of an alert is not found, and the one of the next alert or of the one
+    before may be. The reason is given once, for both diagrams."""
     data = tmp_path / "data"
-    opened, closed = _written(data, *CLOSED["raised, closed below both"][:2])
-    lost = {"resolve": {closed}, "open": {opened}, "both": {opened, closed}}[missing]
-    known = [_hot(at) for at in (0.8, 0.9) if _hot(at).identity not in lost]
+    _run(data, ([LOW], [0.1, 0.95]), ([HIGH], [0.96, 0.1]))
+    known = {"first": [HIGH()], "second": [LOW()], "both": []}[missing]
     with open_explorer(data, shard_config(*known)) as explorer:
         explorer.refresh()
-        [episode] = explorer.view.episodes("hot")
-        found = evidence(explorer.view, "hot", KEY, episode.opening.lsn, explorer.definition)
-    assert found is not None
-    with query_of(data) as live:
-        points = caught_up(live).chart(found)["points"]
-    section = tree(diagrams(found, points, {}, ()))
-    [why] = withheld_in(section)
-    assert "no threshold definition recorded" in why
-    for edge, identity, rule in (
-        ("open", opened, "threshold 0.8"),
-        ("resolve", closed, "threshold 0.9"),
-    ):
-        drawn = drawn_in(section, edge)
-        assert (None if drawn is None else drawn[0]) == (None if identity in lost else rule)
+        answers = [
+            evidence(explorer.view, "hot", KEY, episode.opening.lsn, explorer.definition)
+            for episode in explorer.view.episodes("hot")
+        ]
+    for found in answers:
+        assert found is not None
+        with query_of(data) as live:
+            points = caught_up(live).chart(found)["points"]
+        section = tree(diagrams(found, points, {}, (), whole=False, lsns=range(sys.maxsize)))
+        rules = {check.identity: f"threshold {at}" for at, check in ((0.8, LOW()), (0.9, HIGH()))}
+        if found["identity"] in {check.identity for check in known}:
+            drawn = drawn_in(section, "open")
+            assert drawn is not None
+            assert drawn[0] == rules[found["identity"]]
+            assert withheld_in(section) == []
+        else:
+            assert drawn_in(section, "open") is drawn_in(section, "resolve") is None
+            [why] = withheld_in(section)
+            assert "no threshold definition recorded" in why
+            assert "sample" not in why
 
 
 # --- past a change of the check -------------------------------------------------------
@@ -235,7 +214,7 @@ HIGH_WAITS = partial(_hot, 0.9, Samples(3))
 
 # What ran, and the opening's diagram of the first alert.
 OPENED: dict[str, tuple[Runs, str]] = {
-    "lowered, the alert goes on": (
+    "lowered": (
         [([HIGH], [0.1, 0.95]), ([LOW], [0.85, 0.7])],
         "0.1 OK . | 0.95 FIRE ●",
     ),
@@ -243,26 +222,23 @@ OPENED: dict[str, tuple[Runs, str]] = {
         [([LOW], [0.1, 0.95]), ([WAITS], [0.1, 0.2])],
         "0.1 OK . | 0.95 FIRE ●",
     ),
+    # The change has wall time, and the opening is the last decision in data time before it.
     "a sample, then the change": (
         [([HIGH], [0.1, 0.95, 0.96]), ([LOW], [0.85, 0.7])],
-        "0.1 OK . | 0.95 FIRE ● | 0.96 FIRE .",
-    ),
-    "two samples, then the change": (
-        [([HIGH], [0.1, 0.95, 0.96, 0.97]), ([LOW], [0.85, 0.7])],
-        "0.1 OK . | 0.95 FIRE ● | 0.96 FIRE . | 0.97 FIRE .",
+        "0.1 OK . | 0.95 FIRE ●",
     ),
     "changed and changed back": (
         [([HIGH], [0.1, 0.95]), ([LOW], [0.85]), ([HIGH], [0.95, 0.1])],
         "0.1 OK . | 0.95 FIRE ●",
     ),
-    # The audit has the removal and no notification.
-    "raised, the change closes the alert": (
+    # The audit has no notification at 0.5.
+    "raised, and a sample below both": (
         [([LOW], [0.1, 0.85]), ([HIGH], [0.5, 0.1])],
         "0.1 OK . | 0.85 FIRE ●",
     ),
-    # No false notification in these two, and still a state that the alert was not in: over,
-    # and shown as firing; firing under 0.8, and shown as about to resolve.
-    "raised, the change closes the alert, on above the old threshold": (
+    # No false notification in these two, and still a state that the alert was not in: over, and
+    # shown as firing or as about to resolve.
+    "raised, on above the old threshold": (
         [([LOW], [0.1, 0.85]), ([HIGH], [0.86, 0.87])],
         "0.1 OK . | 0.85 FIRE ●",
     ),
@@ -315,20 +291,19 @@ RESOLVED: dict[str, tuple[Runs, str]] = {
         [([HIGH], [0.1, 0.95, 0.1]), ([LOW], [0.85, 0.86])],
         "0.95 FIRE ● | 0.1 OK ○",
     ),
-    # The change opens a new alert by itself, before the next sample.
+    # The next alert opens at the first sample after the change.
     "lowered below the last sample": (
         [([HIGH], [0.1, 0.95, 0.85]), ([LOW], [0.84, 0.1])],
         "0.95 FIRE ● | 0.85 OK ○",
     ),
+    # The definition closes the next alert, and 0.85 is above the old threshold alone.
+    "raised under the next alert": (
+        [([LOW], [0.1, 0.95, 0.1, 0.96]), ([HIGH], [0.85, 0.86])],
+        "0.95 FIRE ● | 0.1 OK ○ | 0.96 FIRE ●",
+    ),
     "a start with the same check": (
         [([LOW], [0.1, 0.95, 0.1]), ([LOW], [0.2, 0.3, 0.4])],
         "0.95 FIRE ● | 0.1 OK ○ | 0.2 OK . | 0.3 OK .",
-    ),
-    # Before its edge the closing rule is right about samples older than itself: the version a
-    # config brings folds them, and no notification is told there but the opening's own.
-    "a wait begun before the change": (
-        [([LOW], [0.1, 0.95, 0.85]), ([partial(_hot, 0.9, Samples(2))], [0.86])],
-        "0.95 FIRE ● | 0.85 RESOLV . | 0.86 OK ○",
     ),
 }
 
@@ -341,84 +316,32 @@ def test_the_resolvings_diagram_ends_where_the_check_changed(tmp_path: Path, sto
     assert columns_in(section, "resolve") == columns
 
 
-type Waits = tuple[Debounce | None, Debounce | None]
-"""The debounce and the resolve_debounce of a check."""
-
-# The waits, the samples under 0.9, and after the change to 0.8 the ones up to the closing; then
-# the resolving's diagram. By 0.8 the samples there were have fired, and some then wait to
-# resolve. Under 0.9 none did, so it is the change that opens the alert.
-OPENED_BY_A_CHANGE: dict[str, tuple[Waits, list[float], list[float], str]] = {
-    "firing": (
-        (None, None),
-        [0.1, 0.85, 0.86],
-        [0.87, 0.1],
-        "0.87 FIRE . | 0.1 OK ○",
-    ),
-    "resolving": (
-        (None, Samples(2)),
-        [0.1, 0.85, 0.1],
-        [0.2],
-        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
-    ),
-    "resolving for two samples of three": (
-        (None, Samples(3)),
-        [0.1, 0.85, 0.1, 0.1],
-        [0.2],
-        "0.85 FIRE . | 0.1 RESOLV . | 0.1 RESOLV ● | 0.2 OK ○",
-    ),
-    "resolving for a second time": (
-        (None, Samples(2)),
-        [0.1, 0.85, 0.1, 0.85, 0.1],
-        [0.2],
-        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
-    ),
-    "resolving for a second time, after a wait to fire": (
-        (Samples(2), Samples(2)),
-        [0.1, 0.85, 0.86, 0.1, 0.85, 0.1],
-        [0.2],
-        "0.85 FIRE . | 0.1 RESOLV ● | 0.2 OK ○",
-    ),
-}
-
-
-def _opened_by_a_change(data: Path, waits: Waits, before: list[float], after: list[float]) -> Node:
-    """The diagrams of the alert that the change from 0.9 to 0.8 opened."""
-
-    def _new(threshold: float) -> Check:
-        return Check("hot", TEMP, threshold, *waits, independent_by=["host"])
-
-    _run(data, ([partial(_new, 0.9)], before), ([partial(_new, 0.8)], after))
-    [(section, answer)] = alerts_of(data)
-    opened = answer["opened"]
-    assert (opened["cause"], opened["at"], opened["inputs"]) == (
-        "defined check",
-        len(before) * 1_000,
-        [],
-    )
-    return section
-
-
-@pytest.mark.parametrize("story", OPENED_BY_A_CHANGE)
-def test_the_opening_of_an_alert_that_a_change_opened_is_not_drawn(
-    tmp_path: Path, story: str
+def test_a_diagram_ends_at_the_alerts_own_closing_when_no_other_decision_is_given(
+    tmp_path: Path,
 ) -> None:
-    """The diagram tells which samples made the check fire, and none did."""
-    waits, before, _, _ = OPENED_BY_A_CHANGE[story]
-    section = _opened_by_a_change(tmp_path / "data", waits, before, [])
-    assert_no_sample_opened_it(section)
-    assert len(withheld_in(section)) == 1
-    assert drawn_in(section, "resolve") is None
+    data = tmp_path / "data"
+    _run(data, ([LOW], [0.1, 0.85]), ([HIGH], [0.86, 0.87]))
+    [(_, found)] = alerts_of(data)
+    points = [(1_000, 0.1), (2_000, 0.85), (3_000, 0.86), (4_000, 0.87)]
+    with query_of(data) as live:
+        answer = caught_up(live).alert("hot", KEY, found["opened"]["lsn"])
+    assert answer is not None
+    section = tree(diagrams(answer, points, {}, (), whole=False, lsns=range(sys.maxsize)))
+    assert columns_in(section, "open") == "0.1 OK . | 0.85 FIRE ●"
 
 
-@pytest.mark.parametrize("story", OPENED_BY_A_CHANGE)
-def test_the_closing_of_an_alert_that_a_change_opened_is_drawn(tmp_path: Path, story: str) -> None:
-    """A sample closed it. The diagram starts at the last one above the line, where the version
-    that closed the alert was firing whatever came before."""
-    waits, before, after, resolving = OPENED_BY_A_CHANGE[story]
-    section = _opened_by_a_change(tmp_path / "data", waits, before, after)
-    assert_no_sample_opened_it(section)
+def test_a_diagram_that_does_not_reach_its_decision_is_not_drawn(tmp_path: Path) -> None:
+    """The audit has the opening, so these samples are not those that the check judged."""
+    data = tmp_path / "data"
+    _run(data, ([LOW], [0.1, 0.85]))
+    [(_, found)] = alerts_of(data)
+    with query_of(data) as live:
+        answer = caught_up(live).alert("hot", KEY, found["opened"]["lsn"])
+    assert answer is not None
+    points = [(1_000, 0.1), (2_000, 0.7)]
+    section = tree(diagrams(answer, points, {}, (), whole=False, lsns=range(sys.maxsize)))
+    assert drawn_in(section, "open") is None
     assert len(withheld_in(section)) == 1
-    assert columns_in(section, "resolve") == resolving
 
 
 @pytest.mark.parametrize(
@@ -472,16 +395,21 @@ def test_a_gap_inside_a_wait_starts_the_count_again(
 def test_an_alerts_own_decision_is_drawn_where_another_alert_has_one_at_the_same_time(
     tmp_path: Path,
 ) -> None:
-    """0.85 closed an alert under 0.9, and is the last sample when 0.8 opens the next one."""
-    _run(tmp_path / "data", *RESOLVED["lowered below the last sample"][0])
-    (first, one), (second, two) = alerts_of(tmp_path / "data")
-    assert one["closed"]["at"] == two["opened"]["at"] == 3_000
-    assert_no_sample_opened_it(second)
-    svgs = first.having("data-edge", "resolve")
-    assert len(svgs) == 2
-    for svg in svgs:
-        [column] = svg.having("data-t", "3000")
-        assert column.attrs["data-lsn"] == str(one["closed"]["lsn"])
+    """Core 0 opens an alert, a definition closes it, and core 1's sample of the same time opens
+    the next one of the host."""
+    data = tmp_path / "data"
+    for check, samples in ((HIGH(), [(1, 0, 0.1), (2, 0, 0.95)]), (LOW(), [(2, 1, 0.85)])):
+        with open_disk_store(data, [check], Receipts(), lambda: WALL) as store:
+            for at, core, value in samples:
+                store.append({**A, "core": str(core)}, at * 1_000, value)
+    alerts = alerts_of(data)
+    assert [answer["opened"]["at"] for _, answer in alerts] == [2_000, 2_000]
+    for section, answer in alerts:
+        svgs = section.having("data-edge", "open")
+        assert len(svgs) == 2
+        for svg in svgs:
+            [column] = svg.having("data-t", "2000")
+            assert column.attrs["data-lsn"] == str(answer["opened"]["lsn"])
 
 
 def test_another_groups_decision_at_the_same_time_is_not_drawn(tmp_path: Path) -> None:
@@ -501,16 +429,11 @@ def test_another_groups_decision_at_the_same_time_is_not_drawn(tmp_path: Path) -
     assert columns_in(section, "resolve") == "0.96 FIRE . | 0.1 OK ○ | 0.2 OK ."
 
 
-# An alert that no sample opened: lowered to 0.8, the check is already above it.
-OPENED_BY_THE_CHANGE: Runs = [([HIGH], [0.1, 0.85, 0.86]), ([LOW], [0.87, 0.1])]
-
-
 @pytest.mark.parametrize(
     "runs",
     [
         *(pytest.param(runs, id=f"open: {story}") for story, (runs, _) in OPENED.items()),
         *(pytest.param(runs, id=f"resolve: {story}") for story, (runs, _) in RESOLVED.items()),
-        pytest.param(OPENED_BY_THE_CHANGE, id="opened by the change"),
     ],
 )
 def test_every_notification_in_a_diagram_is_a_decision_of_the_audit(

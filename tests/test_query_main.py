@@ -4,7 +4,6 @@ real process beside a real `ingest`.
 """
 
 import errno
-import json
 import os
 import signal
 import socket
@@ -21,6 +20,7 @@ import pytest
 from gregoreo.__main__ import main
 from tests.background import in_background
 from tests.explain_store import hot
+from tests.given_checks import give
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, series
 from tests.readers import define
 from tests.test_live_shard import fired, wait_until
@@ -40,8 +40,7 @@ CHECK = {
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     return directory
 
 
@@ -80,7 +79,8 @@ def test_query_serves_until_a_signal_and_returns_0(
     wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
     status, answer = get_json(url, "/api/checks/hot")
     assert status == 200
-    assert answer["definitions"][f"hot@{hot().version}"]["source"] == "config"
+    [entry] = answer["definitions"]
+    assert entry["identity"] == f"hot@{hot().version}"
     signals.handlers[number](number, None)
     thread.join(10)
     assert result == [0]
@@ -190,6 +190,7 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path, gateway: G
     write to the gateway fires the check, and `query` shows the alert open."""
     data = tmp_path / "data"
     data.mkdir()
+    give(config, data, CHECK)
     ingest = IngestProcess(config, data, gateway.path)
     query = subprocess.Popen(
         [sys.executable, "-m", "gregoreo", "query", "--data", str(data), "--port", "0"],

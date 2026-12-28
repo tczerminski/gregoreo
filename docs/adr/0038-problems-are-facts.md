@@ -17,7 +17,7 @@
   amended 2026-12-26 by [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md):
   what closes a quarantine, and when a start writes a missing one;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): that one comes after
-  the record with the check's definition
+  the record with the check's definition; amended 2026-12-28: a start writes every missing one first
 - Date: 2026-12-11
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
@@ -535,3 +535,14 @@ There is no `ConfigApplied` (ADR
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "A quarantine comes right
   after the definition it is about"). Since 2026-12-27 a record holds many definitions, and their
   quarantines follow the record (ADR [0087](0087-a-bundle-of-reported-facts-is-one-record.md)).
+
+## Amended 2026-12-28: a start writes every missing quarantine first
+
+A start writes no definition and no removal any more (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), so its first
+write is every missing `CheckQuarantined`, before the audit's catch-up. No cut then leaves a
+definition audited with nobody told that its check is out. They were written in two stages, those of
+checks whose definition the audit lacked before the catch-up and the others after it, as one that
+fitted no record would have kept the audit from what other checks had decided. The labels of a series
+are bounded now, so each fits (ADR
+[0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)).

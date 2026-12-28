@@ -28,7 +28,6 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.segments import base_of
-from gregoreo.ingest.application.config import Config
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
@@ -42,7 +41,7 @@ from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
 from tests.readers import DefinedOnly, open_explorer, open_live_shard
 from tests.serving import WAIT
-from tests.stores import open_disk_store
+from tests.stores import Config, open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE
 
 KEY_A = group_key(Labels.of({"host": "a"}))
@@ -237,23 +236,6 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
             assert chart["points"] == [(1_000, 0.95)]
         assert sorted(os.listdir(data)) == tree
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
-
-
-def test_a_subscribed_check_reads_as_removed_and_answers(tmp_path: Path) -> None:
-    """A check added with `subscribe` (a test tool) has no definition: its delivery
-    is on the check, of which no version runs, so it is removed. It must not break an
-    answer."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.subscribe(hot())
-        store.append(A, 1_000, 0.95)
-    with live_of(data) as live:
-        live.tick()
-        assert live.shard()["checks"] == {"live": [], "quarantined": [], "removed": ["hot"]}
-        removed = live.check("hot")
-        assert removed is not None
-        assert removed["section"] == "removed"
-        assert removed["episodes"] == []
 
 
 def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path: Path) -> None:

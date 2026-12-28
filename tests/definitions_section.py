@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 from tests import bundle_bytes
 
-VERSION = 10
+VERSION = 11
 PAYLOAD_SIZE = 65_536
 LSN = 4096
 """The snapshot's, unless a test says another."""
@@ -50,9 +50,8 @@ def section(*items: bytes, count: int | None = None, newest_end: int = 0) -> byt
 def body(definitions: bytes, lsn: int = LSN) -> bytes:
     """A snapshot's body that holds its LSN and `definitions`, the section's bytes; every
     section between is empty."""
-    # Checks, times, decided, closed and owed; no scrapers' config; leaders, problems and
-    # the manifest.
-    return struct.pack("<q", lsn) + bytes(4 * 5 + 1 + 4 * 3) + definitions
+    # Checks, times, alerts and owed; no scrapers' config; leaders, problems and the manifest.
+    return struct.pack("<q", lsn) + bytes(4 * 4 + 1 + 4 * 3) + definitions
 
 
 def sealed(whole: bytes, version: int = VERSION) -> list[bytes]:

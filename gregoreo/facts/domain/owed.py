@@ -6,7 +6,7 @@ out, `deliver` hands them on.
 
 A process feeds an `Owed` with the facts it sees, in the log's order: `ingest` with the
 WAL's, `query` and `deliver` with the audit's, through `audited`. Of a sound log `ingest`
-and `query` owe the same but in three cases, which docs/gotchas.md names. So does
+and `query` owe the same but in one case, which docs/gotchas.md names. So does
 `deliver` at its start. While it runs it also takes out what `ingest` acknowledged, before the
 audit shows it, and what `ingest` refused.
 
@@ -128,7 +128,7 @@ class Owed[N]:
         version, earlier closings included: it closes every alert of the check at the
         receiver, so nothing decided before it is worth sending. "Before" is as the facts
         arrive, so also one of the closing's own LSN. No store decides both at one LSN: a
-        fact either ends a version of a check or announces it.
+        fact that ends a version of a check decides nothing else of that version.
 
         ValueError for a name already owed, or for an LSN below the newest one decided.
         """

@@ -1,5 +1,9 @@
-"""A start writes what its config changes, a fact a check: the removals by name, then the
-definitions by name, in one record as long as they fit (docs/adr/0086, docs/adr/0087). A definition is held for as long as it is in force.
+"""What a bundle changes is a fact a check, in the order of its reports, and a definition is held
+for as long as it is in force (docs/adr/0086, docs/adr/0087).
+
+A "start with checks" here is a start and then the tests' own client, which reports what differs
+from them: the removals by name, then the definitions by name, in one record as long as they fit
+(`leave_in_force`, tests/stores.py). No start writes a fact about a check.
 
 The definitions and their identities are written by hand (tests/check_facts.py). What the
 log and the audit hold is read back from their bytes by tests/definitions_kept.py.
@@ -13,7 +17,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, Labels, Recorded
+from gregoreo.facts.domain import CheckQuarantined, Recorded, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.audit import (
     Audited,
     CheckDefinedEntry,
@@ -23,8 +27,6 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks import check as check_module
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
-from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
@@ -261,14 +263,16 @@ def test_a_start_without_checks_writes_no_definition() -> None:
 
 
 class _Raises(Check):
-    """Raises at every sample."""
+    """Raises at the first series it is told of: as it begins, if there is one."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        raise ValueError("no sample is good enough")
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SeriesDefined):
+            raise ValueError("no series is good enough")
+        super().apply(entry)
 
 
-def test_a_check_quarantined_while_it_warms_up_is_defined_first() -> None:
+def test_a_check_quarantined_as_it_begins_is_defined_first() -> None:
     # A quarantine is a problem's lifecycle, not the name's: the check is in force. And no
     # fact speaks of a check before the one that defines it, in the log and in the audit.
     medium = MemoryMedium()
@@ -287,40 +291,17 @@ def test_a_check_quarantined_while_it_warms_up_is_defined_first() -> None:
     ]
 
 
-class _Told:
-    """A deciding projection that is no `Check`: it has an identity and decides nothing."""
+class _Told(Check):
+    """Notes the kind of each fact it is told of."""
 
-    name, version, identity = "told", "1", "told@1"
+    def __init__(self, name: str) -> None:
+        super().__init__(name, {"__name__": "up"}, 0.5)
+        self.told: list[type] = []
 
-    def __init__(self) -> None:
-        self.events: list[Any] = []
-
-    def wants(self, labels: Labels) -> bool:
-        return labels.pairs == ()  # no series is without labels
-
+    @override
     def apply(self, entry: Recorded[Any]) -> None:
-        self.events.append(entry.event)
-
-    def drain(self) -> list[Any]:
-        return []
-
-    def decided(self) -> list[Any]:
-        return []
-
-    def scratchpad(self) -> Any:
-        raise AssertionError("it wants no series, so it decides nothing")
-
-    def alerts(self) -> list[Any]:
-        return []
-
-
-def test_a_deciding_projection_that_is_no_check_gets_no_definition() -> None:
-    medium = MemoryMedium()
-    with _start(medium, _Told(), up()) as store:
-        in_force = store.snapshot(1 << 40).definitions
-    kept = Kept.of(medium)
-    assert _events(kept.facts) == [CheckDefined.of(UP, AT)]
-    assert list(in_force) == ["up"]
+        self.told.append(type(entry.event))
+        super().apply(entry)
 
 
 class _Plain:
@@ -353,50 +334,14 @@ def test_a_projection_is_told_of_definitions_and_removals_live_as_on_replay() ->
 def test_a_running_check_is_not_told_of_definitions_and_removals() -> None:
     """A check decides by samples. Were it told, one that keeps what it is told would change
     by who else is defined."""
-    medium, told = MemoryMedium(), _Told()
-    _started(medium, up(), told)
-    again = _Told()
-    _started(medium, cpu(90.0), again, at=AT + 1)
-    assert (told.events, again.events) == ([], [])
-
-
-# --- a check that is refused ------------------------------------------------------------------
-
-
-class _NineNames(Check):
-    """A check no definition can say: `check_of` takes eight names of `independent_by`."""
-
-    @override
-    def definition(self) -> Any:
-        return {**super().definition(), "independent_by": [f"n{n}" for n in range(9)]}
-
-
-@pytest.mark.parametrize("with_another", [False, True])
-def test_a_check_ingest_would_not_accept_refuses_the_start_and_writes_nothing(
-    *, with_another: bool
-) -> None:
-    # A log a crash left: a torn tail, which any start that goes on cuts. And another check
-    # to define, whose identity comes first: a refusal met only at its turn is too late.
-    medium = MemoryMedium()
-    with _start(medium, up()) as store:
+    medium, told = MemoryMedium(), _Told("told")
+    with _start(medium, up(), told) as store:
         store.append(SERIES, AT, 1.0)
-    medium = medium.crash()
-    medium.tear(segments(medium)[-1])
-    before = files(medium)
-    others = [cpu(90.0)] if with_another else []
-    with pytest.raises(ValueError, match="independent_by"):
-        _start(medium, *others, _NineNames("up", {"__name__": "up"}, 0.5), at=AT + 1)
-    assert files(medium) == before
-    # The refusal was the check's alone: the log is as good as it was.
-    with _start(medium, up(), at=AT + 2) as store:
-        assert list(store.snapshot(1 << 40).definitions) == ["up"]
-
-
-def test_a_check_ingest_would_not_accept_makes_no_log() -> None:
-    medium = MemoryMedium()
-    with pytest.raises(ValueError, match="independent_by"):
-        _start(medium, _NineNames("up", {"__name__": "up"}, 0.5))
-    assert files(medium) == {}
+    again = _Told("told")
+    with _start(medium, cpu(90.0), again, at=AT + 1) as store:
+        store.append(SERIES, AT + 1, 1.0)
+    assert told.told == [SeriesDefined, SampleAppended]
+    assert again.told == [SeriesDefined, SampleAppended, SampleAppended]
 
 
 # --- a log of another release ------------------------------------------------------------------
@@ -431,8 +376,8 @@ def _rolled(
     raise AssertionError("400 samples were not enough")
 
 
-def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_the_config() -> None:
-    # An older release defined its `up` by rules nobody here knows. The config's `up` is
+def test_a_definition_of_another_semantics_does_not_stand_for_the_check_of_that_name() -> None:
+    # An older release defined its `up` by rules nobody here knows. `up` here is
     # another check, though they share the name.
     medium = MemoryMedium()
     _write(medium, CheckDefined.of(OTHER_SEMANTICS, AT))
@@ -455,7 +400,7 @@ def test_a_definition_of_semantics_nobody_implements_is_removed_like_any() -> No
     assert kept.in_force == {}
 
 
-def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_check_of_the_config(
+def test_a_snapshot_with_a_definition_of_another_semantics_gives_way_to_the_check_of_that_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The same check, by a release whose rules have number 2, and its log has rolled: the
@@ -503,7 +448,7 @@ def test_a_snapshot_holds_the_definitions_in_force_with_their_first_lsn() -> Non
 
 
 def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
-    """A crash after a definition and before anything else, then the same config: nothing is
+    """A crash after a definition and before anything else, then the same checks: nothing is
     left to write, wherever the log rolls and whatever retention deletes."""
     medium, clock = MemoryMedium(), Clock(AT)
     options: dict[str, Any] = {"segment_size": 512, "retention": Retention(5_000)}
@@ -516,11 +461,11 @@ def test_a_definition_alone_is_in_force_over_rolls_and_retention() -> None:
         assert store.snapshot(1 << 40).definitions == {"cpu_high": lone}
     for name in segments(medium):
         assert snapshot_of(medium, name).definitions == {"cpu_high": lone}, name
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 def test_a_definition_alone_whose_check_is_not_asked_for_is_removed() -> None:
-    # Its config was never seen through: a crash, and the next start has no such check. The
+    # A crash came after it, and the next client wants no such check. The
     # definition was in force from its record on, so its end is a fact like any other.
     medium, clock = MemoryMedium(), Clock(AT)
     _write(medium, CheckDefined.of(CPU_90, AT))
@@ -625,7 +570,7 @@ def test_a_check_removed_and_defined_again_after_its_definition_went_with_retent
     assert defined.lsn < kept.first.lsn
     assert snapshot_of(medium, segments(medium)[-1]).definitions == {"up": again}
     assert kept.audited == [(defined.lsn, defined.event), *kept.said]
-    assert verify_log(medium, None).beyond_retention != ()
+    assert verify_log(medium).beyond_retention != ()
 
 
 # --- what it costs ----------------------------------------------------------------------------
@@ -708,7 +653,7 @@ def test_each_of_300_checks_is_defined_over_two_rolls_and_a_restart() -> None:
     assert snapshot_of(medium, segments(medium)[-1]).definitions == live
     kept = Kept.of(medium)
     assert kept.in_force == kept.in_force_by_audit == live
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 @pytest.mark.parametrize(

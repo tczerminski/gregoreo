@@ -92,9 +92,12 @@ def _told(
     answer = answer_of(live, f"/api/{path}")
     assert answer["live_identity"] == (identity_of(_definition(name, rule)) if runs else None)
     said = {
-        identity: json.dumps(entry["definition"], sort_keys=True, separators=(",", ":")).encode()
-        for identity, entry in answer["definitions"].items()
+        entry["identity"]: json.dumps(
+            entry["definition"], sort_keys=True, separators=(",", ":")
+        ).encode()
+        for entry in answer["definitions"]
     }
+    assert len(said) == len(answer["definitions"])
     assert said == {i: one for i, one in defined.items() if json.loads(one)["name"] == name}
     rules = re.findall(r'<p class="sub">([^<]* on temp[^<]*)</p>', page_of(live, f"/{path}"))
     assert rules == [f"&gt; {rule:g} on temp, per host"]
@@ -130,7 +133,7 @@ def _walk(data: Path, starts: Sequence[Start]) -> set[str]:
             held = state_of(medium)
             assert state_of(medium, full_read=True) == held
             assert {e.event.identity: e.event.definition for e in held.values()} == wanted
-            verify_log(medium, None)
+            verify_log(medium)
             heads = sorted(base_of(name) for name in medium.names() if name.startswith("wal/"))
         if len(heads) > 1:
             met.add("the log rolls")

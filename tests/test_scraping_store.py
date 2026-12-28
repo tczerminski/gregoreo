@@ -50,6 +50,7 @@ from tests.stores import (
     log_of,
     open_disk_store,
     open_test_store,
+    store_over,
     whole_records,
     with_log,
 )
@@ -83,7 +84,7 @@ def _open(
     try:
         return with_log(
             delivering(
-                TimeSeriesStore(shard_log, list(checks), clock=clock, scrapers=scrapers),
+                store_over(shard_log, list(checks), clock=clock, scrapers=scrapers),
                 receiver,
                 clock,
             ),

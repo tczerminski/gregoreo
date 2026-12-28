@@ -325,7 +325,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     # what is measured, and a check's events would add to the segments.
     first = min(s.timestamps[0] for s in corpus.series)
     last = max(s.timestamps[-1] for s in corpus.series)
-    config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
+    config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size)
     headers = received_headers()
     with (
         DiskMedium(data, base_of) as medium,

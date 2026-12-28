@@ -3,7 +3,7 @@
 The model is a dict, name -> (version, LSN of its definition), and beside it the LSN each
 definition in force replaced. A definition is a fact unless
 its identity is in force, cites the one the name had, if any, and closes it. A removal is
-one only of the identity in force, cites that LSN, and closes it. Three names in four versions each, so that
+one only of a name in force, cites that LSN, and closes it. Three names in four versions each, so that
 names are redefined back and defined again after a removal. A decision may come to nothing,
 as when its write fails, and the aggregate may be replaced by one restored from its snapshot.
 
@@ -15,7 +15,7 @@ its cause).
 
 import hashlib
 from collections import Counter
-from typing import ClassVar
+from typing import ClassVar, override
 
 import pytest
 from hypothesis import event, settings
@@ -27,18 +27,21 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.events import Recorded
-from gregoreo.ingest.domain.defined_checks import DefinedChecks, NotDefined
+from gregoreo.ingest.domain import entities
+from gregoreo.ingest.domain.defined_checks import DefinedChecks
 from gregoreo.ingest.domain.entities import IllegalFact
 from tests.check_facts import AT
 from tests.drawn_definitions import up_with
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
+from tests.reported_kinds import Shard, Verdict, define, holds_bytes, remove
 
 UNDEFINED, DEFINED = DefinedChecks.State.UNDEFINED, DefinedChecks.State.DEFINED
 NAMES = ("cpu_high", "up", "up@e1b2d5cd41b197ca")  # a name may look like an identity
-THRESHOLDS = (b"0.5", b"1.5", b"2.5", b"3.5")
+THRESHOLDS = (b"0.5", b"1.5", b"22.5", b"333.5")  # of three sizes
 DEFINITIONS = {
     name: [up_with(name=b'"%s"' % name.encode(), threshold=t) for t in THRESHOLDS] for name in NAMES
 }
@@ -100,6 +103,11 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         DefinedChecksMachine.reached[what] += 1
         event(what)
 
+    def _judged(self, report: Bundle.Report) -> Verdict:
+        """Of a client that had read the whole log, which ends at the next LSN."""
+        end = self.lsn + 1
+        return Shard(checks=self.checks).judge(report, read_up_to=end, end=end, at=self.at)
+
     def _written(self, entry: Fact, closing: str | None) -> None:
         self.lsn = entry.lsn
         before = self.checks.in_force(entry.event.check)
@@ -127,13 +135,15 @@ class DefinedChecksMachine(RuleBasedStateMachine):
     def define(self, name: str, number: int, gap: int, *, written: bool) -> None:
         definition, version = DEFINITIONS[name][number], VERSIONS[name][number]
         self.at += 1
-        fact = self.checks.define(definition, self.at)
         before = self.model.get(name)
+        cited = () if before is None else (before[1],)
+        verdict = self._judged(define(definition, *cited))
         if before is not None and before[0] == version:
             self._reach("a definition in force")
-            assert fact is None
+            assert verdict == entities.Judged((), {1: before[1]})
             return
-        assert fact == CheckDefined(name, version, definition, self.at)
+        fact = CheckDefined(name, version, definition, self.at)
+        assert verdict == entities.Judged(((1, fact, cited),), {})
         if not written:
             self._reach("a definition not written")
             return
@@ -145,7 +155,6 @@ class DefinedChecksMachine(RuleBasedStateMachine):
             )
         self._reach(f"{'UNDEFINED' if before is None else 'DEFINED'} -CheckDefined-> DEFINED")
         closing = None if before is None else f"{name}@{before[0]}"
-        cited = () if before is None else (before[1],)
         self._reach(f"a definition that cites {'the one it replaces' if cited else 'nothing'}")
         entry = Recorded(self.lsn + gap, fact, context=cited)
         if before is not None:
@@ -162,20 +171,19 @@ class DefinedChecksMachine(RuleBasedStateMachine):
         name = data.draw(st.sampled_from(sorted(self.model)))
         version, lsn = self.model[name]
         self.at += 1
-        fact, cited = self.checks.remove(name, version, self.at)
-        assert fact == CheckRemoved(name, version, self.at)
-        assert cited == lsn
+        fact = CheckRemoved(name, version, self.at)
+        assert self._judged(remove(name, lsn)) == entities.Judged(((1, fact, (lsn,)),), {})
         if not written:
             self._reach("a removal not written")
             return
         if self._lives(name, version) > 1:
             self._reach("a removal of a definition defined more than once")
         self._reach("DEFINED -CheckRemoved-> UNDEFINED")
-        without = self._without(cited)
-        self._written(Recorded(self.lsn + gap, fact, context=(cited,)), f"{name}@{version}")
+        without, entry = self._without(lsn), Recorded(self.lsn + gap, fact, context=(lsn,))
+        with pytest.raises(IllegalFact):
+            without.apply(entry)
+        self._written(entry, f"{name}@{version}")
         del self.model[name], self.replaced[name]
-        with pytest.raises(NotDefined):
-            without.remove(name, version, self.at)
 
     @rule(name=_NAMES, number=_NUMBERS)
     def remove_what_is_not_in_force(self, name: str, number: int) -> None:
@@ -188,8 +196,6 @@ class DefinedChecksMachine(RuleBasedStateMachine):
             self._reach("refused: a removal of a version that was in force")
         else:
             self._reach("refused: a removal of a version never in force")
-        with pytest.raises(NotDefined):
-            self.checks.remove(name, version, self.at)
         # It cites what is in force, if anything is, so that only the identity is wrong.
         cited = self.model[name][1] if name in self.model else self.lsn
         removal = CheckRemoved(name, version, self.at)
@@ -260,8 +266,21 @@ class DefinedChecksMachine(RuleBasedStateMachine):
     def restore(self) -> None:
         self._reach("restored with checks defined" if self.model else "restored with none")
         fresh = DefinedChecks()
+        fresh.apply(Recorded(1, CheckDefined.of(up_with(name=b'"of before"'), AT)))
         fresh.restore(self.checks.snapshot())
+        self._counts_its_bytes()
         self.checks = fresh
+
+    @override
+    def teardown(self) -> None:
+        self._counts_its_bytes()
+
+    def _counts_its_bytes(self) -> None:
+        """They are those of a fresh sum. A wrong count stays wrong until a restore, and one
+        from a restore until the next, so it is asked before each and at the end, not at every
+        step."""
+        size = {VERSIONS[n][i]: len(d) for n in NAMES for i, d in enumerate(DEFINITIONS[n])}
+        assert holds_bytes(self.checks, sum(size[version] for version, _ in self.model.values()))
 
     @invariant()
     def equals_the_model(self) -> None:

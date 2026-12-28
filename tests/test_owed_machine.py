@@ -1,8 +1,8 @@
 """`Owed` equals a model that forgets nothing, at every step of a random history.
 
 The history is one a store could decide. A sample moves the alerts of some groups, in
-several checks, all at the sample's LSN; a config closes the checks it leaves out and
-announces the new ones, all at its LSN. A check that failed is quarantined and moves nothing
+several checks, all at the sample's LSN; a changed config closes the versions it leaves out,
+all at its LSN. A check that failed is quarantined and moves nothing
 until a config takes it out. Between them notifications are delivered, the oldest, the newest
 or any, and the machine is asked for what it must refuse.
 
@@ -60,8 +60,7 @@ _IDENTITY = st.sampled_from(IDENTITIES)
 _PLACES = st.lists(
     st.tuples(_IDENTITY, st.sampled_from(GROUPS)), min_size=1, max_size=5, unique=True
 )
-# A changed check, one version of it in the place of the other, beside any other config:
-# the one step that closes and announces at one LSN.
+# A changed check, one version of it in the place of the other, beside any other config.
 _APPLIED = st.sampled_from([{IDENTITIES[0]}, {IDENTITIES[1]}]) | st.sets(_IDENTITY)
 # Where a check failed, from an LSN that is owed: there, beside it, or past every decision.
 _OFF = st.sampled_from([0, 0, 0, -1, 1, 1, 100])
@@ -79,7 +78,6 @@ REFUSALS = {
 }
 RARE = {
     "several decided at one LSN",
-    "a closing beside an announcement",
     "a closing supersedes a closing",
     "a closing supersedes nothing",
     "a closing leaves another version owed",
@@ -174,21 +172,13 @@ class OwedMachine(RuleBasedStateMachine):
         self._decide([self._transition(place, self.lsn, Cause.SAMPLE) for place in moved])
         self.firing ^= set(moved)
 
-    @rule(applied=_APPLIED, firing=_PLACES, announced_first=st.booleans())
-    def a_config_is_applied(
-        self, applied: set[Identity], firing: list[Place], *, announced_first: bool
-    ) -> None:
-        """An identity is closed or announced, never both; a new one announces what fires.
-        A store tells the closings first; here either may come first, as `Owed` keeps the
-        order it is given."""
+    @rule(applied=_APPLIED)
+    def a_config_is_applied(self, applied: set[Identity]) -> None:
+        """What it leaves out is closed. What is new has decided nothing yet."""
         self.lsn += 1
         gone = sorted(self.applied - applied)
         self.firing = {place for place in self.firing if place[0] in applied}
-        new = [place for place in firing if place[0] in applied - self.applied]
         closings: list[Notification] = [CheckClosing(*identity, self.lsn) for identity in gone]
-        announced: list[Notification] = [
-            self._transition(place, self.lsn, Cause.CHECK_DEFINED) for place in new
-        ]
         standing = self._in(Owed.State.OWED)
         for check, version in gone:
             of_check = [name for name in standing if name.check == check]
@@ -202,10 +192,7 @@ class OwedMachine(RuleBasedStateMachine):
             if (check, version) in self.stopped:
                 self._reach("a closing after a quarantine")
                 del self.stopped[check, version]
-        if closings and announced:
-            self._reach("a closing beside an announcement")
-        self._decide(announced + closings if announced_first else closings + announced)
-        self.firing |= set(new)
+        self._decide(closings)
         self.applied = applied
 
     @precondition(lambda self: len(self.subject) > 0)

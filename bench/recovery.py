@@ -36,8 +36,8 @@ What it leaves out, and why:
   bench drives the store alone. A start before local recovery expands
   every `.col` it reads, so compacted segments would cost it more, not
   less: the numbers here are its lower bound.
-- No checks: a check warms up from the hot tail, which is the same on
-  both sides, and its snapshot section is decoded once per start.
+- No checks: a check goes on from its section in a snapshot of the hot
+  tail, which is the same on both sides and is decoded once per start.
 - Every run after the first finds the files in the page cache: what is
   timed is the CPU work of reading and replaying, not the disk.
 """
@@ -144,7 +144,7 @@ def summary(runs: Sequence[dict[str, Any]], measures: Sequence[str]) -> dict[str
 def _config(segment_size: int) -> Config:
     # The same config at build and at every start: another one would make the
     # start write what changed, and those writes would be timed too.
-    return Config(Retention(TTL_MS), segment_size, ())
+    return Config(Retention(TTL_MS), segment_size)
 
 
 def build(data: Path, closed: int, series: int, segment_size: int) -> int:

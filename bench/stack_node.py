@@ -6,9 +6,9 @@ runs the checks, and the `gateway` that bench/stack.py starts beside it, which
 takes the HTTP and decodes it. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
-Why not `python -m gregoreo ingest` itself: the checks come from the workload and
-not from a config directory, and a projection records when each alert fired. The
-`gateway` has neither, so it is the real one.
+Why not `python -m gregoreo ingest` itself: a projection records when
+each alert fired, and the workload's checks are defined before the port listens
+(bench/defining.py). The `gateway` has neither, so it is the real one.
 
 `--scraping-cluster` keeps one replica's samples per scraping cluster, with the
 default scrapers' config (`ScrapersConfig()`: cluster label `gregoreo_cluster`,
@@ -28,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from bench.alerts import Alerts
+from bench.defining import define
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce, Duration
@@ -117,11 +118,11 @@ def main() -> None:
         config = Config(
             Retention(args.ttl_ms),
             args.segment_size,
-            tuple(scaled(r, args.scrape * 1000) for r in rules),
             ScrapersConfig() if args.scraping_cluster else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_store(medium, config, projections=[Alerts(note)])
+            define(store, [scaled(r, args.scrape * 1000) for r in rules])
             # serve closes the store when it returns, the port and the compactor's child.
             serve(
                 store,

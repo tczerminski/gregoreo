@@ -1,9 +1,12 @@
 """The marble diagrams of an alert, as its page draws them."""
 
-import re
+import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from gregoreo.query.application.chart import Point
+from gregoreo.query.application.judged_samples import JudgedSamples
 from gregoreo.query.domain.episodes import group_key
 from tests.board_tools import Node, tree
 from tests.explain_store import GROUP_A
@@ -13,6 +16,12 @@ KEY = group_key(GROUP_A)
 
 type Column = tuple[str, str, str, str]
 """A sample's value, count, phase and notification."""
+
+
+def every(points: Iterable[Point]) -> JudgedSamples:
+    """These samples, for a test of what else is on the page: the check judged all of them, and
+    maybe some before them."""
+    return JudgedSamples(list(points), whole=False, lsns=range(sys.maxsize))
 
 
 def drawn_in(section: Node, edge: str) -> tuple[str, list[Column]] | None:
@@ -60,13 +69,3 @@ def columns_in(section: Node, edge: str) -> str:
     drawn = drawn_in(section, edge)
     assert drawn is not None
     return " | ".join(f"{value} {phase} {notify}" for value, _, phase, notify in drawn[1])
-
-
-def assert_no_sample_opened_it(section: Node) -> None:
-    """No diagram of the opening: a definition of the check opened the alert, and the page says
-    so."""
-    assert drawn_in(section, "open") is None
-    [why] = [said for said in withheld_in(section) if "resolving" not in said]
-    assert "a definition opened it" in why
-    assert "no sample did" in why
-    assert not re.search("series|retained|retention|start after|wait", why)

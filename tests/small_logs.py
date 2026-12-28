@@ -5,7 +5,6 @@ what it never refuses (tests/test_sound_logs.py)."""
 from collections.abc import Callable
 from typing import NamedTuple
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     DropReason,
     SampleAppended,
@@ -26,7 +25,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools
 from tests.log_tools import recovered
-from tests.stores import compact_inline, copied, whole_records, with_log
+from tests.stores import compact_inline, copied, open_store_over, whole_records, with_log
 
 LOG, OTHER = bytes(range(16)), bytes([7]) * 16
 SIZE = 128
@@ -52,7 +51,7 @@ def store_on(
     """No checks: with nothing decided, the audit names few LSNs, so its own
     refusal (an audit leading the log) hides no other."""
     log = LogWriter(medium, SIZE, new_log_id=lambda: log_id)
-    store = ingest.open_store_over(log, (), clock, retention=Retention(ttl_ms=ttl), scrapers=None)
+    store = open_store_over(log, (), clock, retention=Retention(ttl_ms=ttl), scrapers=None)
     return with_log(store, log, medium)
 
 
@@ -247,7 +246,7 @@ def _query(m: Medium) -> None:
 READERS: dict[str, Callable[[Medium], object]] = {
     "start": _start,
     "query": _query,
-    "verify": lambda m: verify_log(m, None),
+    "verify": lambda m: verify_log(m),
 }
 
 

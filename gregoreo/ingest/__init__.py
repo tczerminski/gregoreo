@@ -1,7 +1,8 @@
 from collections.abc import Callable, Iterable
+from functools import partial
 
 from gregoreo.facts.domain import Projection
-from gregoreo.facts.domain.checks import MalformedState
+from gregoreo.facts.domain.checks import Check, MalformedState, check_of
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -24,18 +25,11 @@ def open_store(
     segments of `config.segment_size`, the series catalog, a snapshot at each
     segment's start and the audit log (docs/adr/0025, 0027, 0031).
     `config.retention` is the TTL and disk limit (docs/adr/0029), `config.scrapers`
-    the scrapers' config (docs/adr/0034), and `config.checks` the projections
-    the store runs, before `projections`.
+    the scrapers' config (docs/adr/0034). `projections` are plain ones.
 
-    Checks other than those in force are removed and defined by facts the store
-    writes as it opens (docs/adr/0086), and a new
-    `segment_size` takes effect at the next roll (a segment is closed by
-    the size the running log has, never resized).
-
-    A `Config`'s checks are stateful (each check keeps its series' states,
-    `Check._states`, and its alerts): a store replays the log into
-    them. Each store needs a fresh `Config` from `load_config`; one shared
-    by two stores, or reused across a restart, mixes their states.
+    The checks it runs are those that the log defines: a start changes none
+    (docs/adr/0089). A new `segment_size` takes effect at the next roll (a
+    segment is closed by the size the running log has, never resized).
 
     The store does not own `medium`: closing the store closes the log's
     files, and whoever opened the medium closes it (a `DiskMedium` releases
@@ -47,10 +41,11 @@ def open_store(
     """
     return open_store_over(
         LogWriter(medium, config.segment_size),
-        [*config.checks, *projections],
+        projections,
         clock,
         retention=config.retention,
         scrapers=config.scrapers,
+        check_of=check_of,
     )
 
 
@@ -62,6 +57,7 @@ def open_memory_store(
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
     scrapers: ScrapersConfig | None = None,
+    check_of: Callable[[bytes], Check] = check_of,
 ) -> TimeSeriesStore:
     """`open_store` over a memory medium, with each setting its own argument.
 
@@ -69,10 +65,10 @@ def open_memory_store(
     `open_store` (`open_store_over`), so the two roots can't drift
     apart, but no `Config`, because the tests that use it need what a
     config can't say: no retention at all (`retention` None keeps
-    everything and refuses no sample for its age). `projections` are
-    stateful as a `Config`'s checks are (see `open_store`): give each store
-    its own. Closing the store writes nothing, so leaving a `with` block
-    after a simulated crash only closes handles.
+    everything and refuses no sample for its age), a check that is a double
+    (`check_of`). `projections` are stateful: give each store its own. Closing the
+    store writes nothing, so leaving a `with` block after a simulated crash only
+    closes handles.
     `scrapers`: the shard's scrapers' config (docs/adr/0034); with None, the
     default, every sample passes as it is.
 
@@ -87,6 +83,7 @@ def open_memory_store(
         clock,
         retention=retention,
         scrapers=scrapers,
+        check_of=check_of,
     )
 
 
@@ -97,6 +94,7 @@ def open_store_over(
     *,
     retention: Retention | None,
     scrapers: ScrapersConfig | None,
+    check_of: Callable[[bytes], Check],
 ) -> TimeSeriesStore:
     """The builder behind both roots: a store over a log already made.
 
@@ -117,9 +115,15 @@ def open_store_over(
     can drift from this one unseen), or this (docs/adr/0070).
     """
     try:
-        if clock is None:
-            return TimeSeriesStore(log, projections, retention=retention, scrapers=scrapers)
-        return TimeSeriesStore(log, projections, clock, retention=retention, scrapers=scrapers)
+        store = partial(
+            TimeSeriesStore,
+            log,
+            projections,
+            retention=retention,
+            scrapers=scrapers,
+            check_of=check_of,
+        )
+        return store() if clock is None else store(clock=clock)
     except MalformedState as error:
         log.close()
         # A check's section in the snapshot is not what a check writes, or

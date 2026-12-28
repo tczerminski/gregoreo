@@ -2,7 +2,10 @@
 
 - Status: Accepted (the read side, the explorer's lanes, is planned); amended 2026-12-26 by
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a returning check is
-  compared past the last fact that ended it
+  compared past the last fact that ended it;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  which decisions a replay compares
 - Date: 2026-12-15
 - Refines: [0001](0001-wal-is-the-source-of-truth.md) (a decision is now a
   record, not only a replay's result), [0031](0031-audit-log.md) (the audit
@@ -300,5 +303,20 @@ Amended 2026-12-26: there is no `ConfigApplied` (ADR
 last fact in the retained log that ended the identity: its `CheckRemoved`, or a `CheckDefined` of
 another version of its name. Both are dispatched, so a sample's comparison ends at them as at any
 other entry. On the way back from a quarantine the first restart writes the removal, which closes the
-alerts, and the second a definition, which announces those that fire. A definition's announcements
-are still no entries.
+alerts, and the second a definition. (Until 2026-12-27 a definition also announced the alerts that
+fired. None does now, ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md).)
+
+## Amended 2026-12-27: a life is compared from its beginning
+
+A check that comes back begins a new life with nothing seen (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)), live and on replay alike.
+So its decisions are compared from its definition on, and no rule has to leave out those of a warm-up. A
+version that ended in the hot tail runs on replay too, and is compared to its end. A mismatch there
+writes no fact, as it is no problem of today.
+
+The way back from a quarantine is the same: remove the check and add it again. It begins anew, and its
+alert opens at the next sample over the threshold.
+
+"Decided while implementing" says of a unit too big for one record that the series' next sample, deciding
+nothing, fits. That is not so: the decisions of a refused sample are undone, so the next sample over the
+threshold decides them again and is refused again. ADR 0089 has the numbers.

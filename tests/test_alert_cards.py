@@ -1,20 +1,19 @@
 """What an alert page's cards and its definitions say, in the cases the
 board does not reach: a delivery's evidence landing on the strip, an episode
-closed on the wall clock or by a removal, a version changed twice inside one
-episode.
+closed on the wall clock or by a removal.
 
 Each expected value is worked out from the evidence (the facts and their
 LSNs), never read from the page under test.
 """
 
-import re
 from pathlib import Path
 
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.page_parts import alert_href
+from tests.alert_diagrams import every
 from tests.board_tools import Node, one, tree
-from tests.explain_store import WALL, A, B, Receipts, hot, shard_config
+from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_fragments import CHART
@@ -88,7 +87,7 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert found["closed"]["clock"] == "wall", found["closed"]
-    page = tree(episode_page(found, CHART, unsent=(), places={}))
+    page = tree(episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={}))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
     assert closing.attrs.get("data-clock") == "wall", closing.attrs
@@ -108,40 +107,7 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert (found["closed"]["clock"], found["closed"]["at"]) == ("wall", WALL), found["closed"]
-    _status_says_no_duration(tree(episode_page(found, CHART, unsent=(), places={})), "a removal")
-
-
-def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) -> None:
-    """hot at 0.9 opens the episode, hot at 0.8 takes over (still firing), hot
-    at 0.85 resolves it. Each version names the changes it was in: the
-    first "until" the first change, the middle "from" the first and "until"
-    the second, in that order, the last "from" the second."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        opened = store.append(A, 1_000, 0.95)
-        assert opened is not None
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
-        store.append(A, 2_000, 0.95)
-    with open_disk_store(data, [hot(0.85)], Receipts(), lambda: WALL) as store:
-        store.append(A, 3_000, 0.5)
-    with explored(data, shard_config(hot(), hot(0.8), hot(0.85))) as explorer:
-        [episode] = explorer.view.episodes("hot")
-        found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-        assert found is not None
-    changes = [
-        f for f in found["facts"] if f["kind"] == "check_defined" and f["change"] is not None
-    ]
-    assert len(changes) == 2, [f["kind"] for f in found["facts"]]
-    first, second = (c["lsn"] for c in changes)
-    identities = [hot().version, hot(0.8).version, hot(0.85).version]
-    page = tree(episode_page(found, CHART, unsent=(), places={}))
-    said = {}
-    for item in page.by_id("definitions").having("data-identity"):
-        version = item.attrs["data-identity"].split("@")[1]
-        line = item.children[0]
-        said[version] = re.findall(r"(?:from|until) LSN \d+", line.text())
-    assert said == {
-        identities[0]: [f"until LSN {first}"],
-        identities[1]: [f"from LSN {first}", f"until LSN {second}"],
-        identities[2]: [f"from LSN {second}"],
-    }, said
+    _status_says_no_duration(
+        tree(episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={})),
+        "a removal",
+    )

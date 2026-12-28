@@ -140,21 +140,24 @@ def resolving_on_its_way(at: Path) -> Path:
 
 
 def one_of_two_of_one_lsn_failed(at: Path) -> Path:
-    """A config that brings `hot` announces a's alert and b's, both at its own LSN. The
-    pager takes a's and is down for b's."""
+    """A drop of both series closes b's alert and a's, both at its own LSN. The pager takes a's
+    closing and is down for b's."""
 
-    class OneThenDown(Switch):
+    class DownAfter(Switch):
+        left = 3
+
         @override
         def notify(self, notification: Notification) -> tuple[Receipt, ...]:
             receipts = super().notify(notification)
-            self.up = False
+            self.left -= 1
+            self.up = self.left > 0
             return receipts
 
     data = at / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot()], DownAfter(up=True), lambda: WALL) as store:
         store.append(B, 1_000, 0.95)
-    open_disk_store(data, [hot()], OneThenDown(up=True), lambda: WALL).close()
+        store.append(A, 2_000, 0.95)
+        store.drop_series({"__name__": "temp"}, "both are gone")
     return data
 
 
@@ -197,30 +200,21 @@ def superseded_by_a_quarantine_then_closed(at: Path) -> Path:
 
 
 def change_version(data: Path, receiver: Receiver | Receipts) -> Path:
-    """A start with another version of `hot`, in which the alert goes on."""
-    open_disk_store(data, [hot(0.8)], receiver, lambda: WALL).close()
-    return data
+    """A start with another version of `hot`: it closes the alert."""
+    with open_disk_store(data, [hot(0.8)], receiver, lambda: WALL):
+        return data
 
 
-def continued_and_failed(at: Path) -> Path:
+def owed_and_its_closing_by_a_definition_failed(at: Path) -> Path:
     return change_version(on_its_way(at), Switch())
 
 
-def continued_and_delivered(at: Path) -> Path:
+def closing_by_a_definition_delivered(at: Path) -> Path:
     return change_version(delivered(at), Receipts())
 
 
-def delivered_then_its_change_failed(at: Path) -> Path:
+def delivered_then_its_closing_by_a_definition_failed(at: Path) -> Path:
     return change_version(delivered(at), Switch())
-
-
-def continued_and_its_closing_owed(at: Path) -> Path:
-    """The new version's alert was reported delivered, the old one's closing was not."""
-    data = delivered(at)
-    with open_disk_store(data, [hot(0.8)], Switch(), lambda: WALL) as store:
-        announced = name_of(decisions(data)[-1])
-        assert store.report_delivered([ReportedDelivery(announced, WALL, (TOLD,))]) == []
-    return data
 
 
 def resolving_delivered_alone(at: Path) -> Path:

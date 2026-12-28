@@ -282,7 +282,7 @@ class RetainedSegments:
 
     def hot_tail_start(self) -> int:
         """The start of the newest closed segment, or of the active one if none is
-        closed: the hot tail, what checks warm up from (docs/adr/0040, "The hot
+        closed: the hot tail, what a start replays (docs/adr/0040, "The hot
         tail": by position)."""
         starts = list(self._files)
         return starts[-2] if len(starts) > 1 else starts[-1]

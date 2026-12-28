@@ -68,16 +68,11 @@ class Life:
         until(lambda: write(self.url, batch) == 204, "a 204")
 
     def config(self, *checks: Mapping[str, Any]) -> None:
-        """`ingest` started, or started again, with `checks`."""
+        """`ingest` started, or started again, and then `checks` in force, and no others."""
         if "ingest" in self.shard.processes:
             self.shard.stop("ingest")
-        directory = self.shard.config / "checks"
-        for path in directory.iterdir():
-            path.unlink()
-        for check in checks:
-            (directory / f"{check['name']}.json").write_text(json.dumps(check))
         self.shard.start("ingest")
-        self.shard.processes["ingest"].listening()
+        self.shard.define(*checks)
 
     def owed(self, count: int) -> list[NotificationName]:
         """What the audit says is owed; `ingest` must say the same, and by hand it is `count`."""
@@ -114,7 +109,7 @@ class Life:
 def life(tmp_path: Path) -> Iterator[Life]:
     with socket_directory() as directory:
         shard = ShardProcesses(
-            tmp_path, directory, ["gateway"], segment_size=8192, max_disk_bytes=LIMIT
+            tmp_path, directory, ["gateway"], (), segment_size=8192, max_disk_bytes=LIMIT
         )
         try:
             yield Life(shard)
@@ -152,10 +147,11 @@ def test_what_ingest_owes_is_what_a_reader_folds_and_what_goes_out(life: Life) -
     life.config(HOT, WET)
     assert life.owed(45) == resolved
 
-    # `hot` has another threshold: a closing for all it had told, then its alerts anew.
+    # `hot` has another threshold: a closing for all it had told, then at the next samples the
+    # alerts of the new version.
     life.config(HOTTER, WET)
-    changed = life.owed(20 + 1 + 15)
-    assert _of(changed, HOT) == {"closing": 1, "alert": 15}
+    changed = life.owed(20 + 1)
+    assert _of(changed, HOT) == {"closing": 1}
     life.temp |= dict.fromkeys(HOSTS[:3], 0.85)  # over the new threshold only
     life.send()
     life.owed(20 + 1 + 18)
@@ -200,9 +196,8 @@ def test_what_ingest_owes_is_what_a_reader_folds_and_what_goes_out(life: Life) -
     # The log has forgotten some of these too, so no more than once here.
     assert set(delivered(shard.data).values()) <= {1}
 
-    where = ("--data", str(shard.data), "--config", str(shard.config))
     verified = subprocess.run(
-        [*GREGOREO, "verify", *where],
+        [*GREGOREO, "verify", "--data", str(shard.data)],
         cwd=ROOT,
         capture_output=True,
         text=True,

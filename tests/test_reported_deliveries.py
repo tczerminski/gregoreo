@@ -109,11 +109,14 @@ def not_owed(*places: int) -> list[tuple[int, int]]:
 
 # --- an alert so wide that its name leaves a record no room for a large receipt ------------
 
-_WIDE = {f"l{i:03}": "v" * 255 for i in range(240)}
+_WIDE = {f"l{i:03}": "v" * 255 for i in range(230)}
+# The check groups by these too, and the series has none of them: the group has each with an
+# empty value, so it is wider than the labels of any series may be.
+_LACKING = [f"m{i:03}".ljust(255, "n") for i in range(10)]
 # What a DELIVERED record of 64 KiB has left for the receipts of a wide alert, from the
 # layout (gregoreo/facts/docs/formats.md, "The DELIVERED record"): COUNT, the head, the check,
-# its version, the group's 240 labels and `host`, RECEIPT_COUNT.
-_WIDE_NAME = (2 + 3) + (2 + 16) + (4 + 240 * (2 + 4 + 2 + 255) + 2 + 4 + 2 + 1)
+# its version, the group's 230 labels, the 10 that the series lacks and `host`, RECEIPT_COUNT.
+_WIDE_NAME = (2 + 3) + (2 + 16) + (4 + 230 * (2 + 4 + 2 + 255) + 10 * (2 + 255 + 2) + 2 + 4 + 2 + 1)
 WIDE_ROOM = 65_536 - 4 - 19 - _WIDE_NAME - 2
 # And what a DELIVERY_FAILED record has left for the texts of the error: AT, LSN and KIND
 # come first, then the name, and each text stands behind its length.
@@ -121,22 +124,19 @@ WIDE_ERROR = 65_536 - (8 + 8 + 1) - _WIDE_NAME - 2 * 2
 
 
 def grouped() -> Check:
-    return WideCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, "host"])
+    return WideCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=[*_WIDE, *_LACKING, "host"])
 
 
-def to_announce(
-    medium: MemoryMedium, *, wide: Iterable[str], narrow: Iterable[str]
-) -> MemoryMedium:
-    """A log whose next start with `grouped()` owes an alert for each host, all of one LSN.
+def owed_wide(medium: MemoryMedium, *, wide: Iterable[str], narrow: Iterable[str]) -> MemoryMedium:
+    """A log whose next start with `grouped()` owes an alert for each host, the narrow first.
 
-    Such an alert is in no sample's record. One that its own sample decides is in a record
-    with the series, and labels as wide as these would not fit there twice."""
-    with opened(medium, []) as store:
-        result = store.append_batch(
-            [({**host(name), **_WIDE}, 1, 1.0) for name in wide]
-            + [(host(name), 1, 1.0) for name in narrow]
-        )
-        assert result.rejected == ()
+    A record holds the labels of a wide one once and not twice, so its series is defined by
+    one sample and fires at another."""
+    series = [host(name) for name in narrow] + [{**host(name), **_WIDE} for name in wide]
+    with opened(medium, [grouped()]) as store:
+        for at, value in ((1, 0.1), (2, 1.0)):
+            for labels in series:
+                assert store.append_batch([(labels, at, value)]).rejected == ()
     return medium.crash()
 
 
@@ -273,7 +273,7 @@ def test_a_delivery_cut_in_two_records_is_delivered_once(medium: MemoryMedium) -
 
 
 def test_a_delivery_no_record_can_hold_is_refused_alone(medium: MemoryMedium) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a", "b"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a", "b"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         before = len(facts(medium))
@@ -288,7 +288,7 @@ def test_a_delivery_no_record_can_hold_is_refused_alone(medium: MemoryMedium) ->
 
 
 def test_a_receipt_takes_the_room_a_name_leaves_to_the_last_byte(medium: MemoryMedium) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=[])
+    medium = owed_wide(medium, wide=["w"], narrow=[])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)["w"]
         before = files(medium)
@@ -355,7 +355,7 @@ def test_the_first_failure_of_an_owed_notification_opens_the_problem_and_no_late
 
 
 def test_a_failure_takes_the_room_a_name_leaves_to_the_last_byte(medium: MemoryMedium) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         recovered_from_outage(store, name["a"])
@@ -441,27 +441,6 @@ def test_the_problem_closes_although_what_failed_is_owed_no_more(medium: MemoryM
     assert [type(fact) for fact in facts(medium)] == [DeliveryFailed, Delivered, DeliveryRestored]
     with opened(medium.crash(), [mem()], Taking(1)) as store:
         assert store.problems() == ()
-
-
-def test_a_start_that_owes_nothing_closes_the_problem_and_one_that_owes_does_not(
-    medium: MemoryMedium,
-) -> None:
-    # A check added while running is in no config: its alert is owed until a restart.
-    with opened(medium, []) as store:
-        store.subscribe(mem())
-        store.append({"__name__": "mem"}, 1, 1.0)
-        assert [p.kind for p in store.problems()] == ["delivery_failed"]
-    with opened(copied(medium), [cpu()]) as store:
-        assert (store.owed, store.problems()) == ((), ())
-        # In the audit too, at once: until the next write no other would bring it there.
-        told = [
-            e for e in store.audit() if isinstance(e, DeliveryFailedEntry | DeliveryRestoredEntry)
-        ]
-        assert [type(entry) for entry in told] == [DeliveryFailedEntry, DeliveryRestoredEntry]
-    with opened(medium := medium.crash(), [mem()]) as store:  # announced: owed again
-        assert len(store.owed) == 1
-        assert [p.kind for p in store.problems()] == ["delivery_failed"]
-    assert [type(fact) for fact in facts(medium)] == [DeliveryFailed]
 
 
 # --- the audit, and the order -----------------------------------------------------------------

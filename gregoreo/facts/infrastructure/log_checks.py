@@ -27,7 +27,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks.definition import DEFINED
 from gregoreo.facts.domain.scraping import ScrapingLeaders
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -276,7 +276,7 @@ class CitedDefinitions:
     def __init__(self, start: int) -> None:
         self._start = start
         self._defined: dict[int, tuple[str, str]] = {}
-        self.unread: list[Recorded[BundleFact]] = []
+        self.unread: list[Recorded[Bundle.Fact]] = []
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
         """Take the next event in; WALCorrupted for a fact that cites anything else."""

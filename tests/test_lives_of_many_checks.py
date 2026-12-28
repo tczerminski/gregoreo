@@ -214,7 +214,7 @@ class Life:
             else:
                 [cited] = fact.context
                 assert defined[cited].defined.identity == fact.event.identity
-        verify_log(copied(self.medium), None)
+        verify_log(copied(self.medium))
         if any(one.lsn < min(kept.heads) for one in in_force.values()):
             self.reached["a definition in force that the log has no more"] += 1
         with self._opened(copied(self.medium), wanted) as again:

@@ -29,7 +29,6 @@ from gregoreo.facts.domain.audit import (
     SegmentCompactedEntry,
     TTLDropEntry,
 )
-from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.domain.series import SeriesId
 from gregoreo.query.adapters.http.query_http import Reply, respond
@@ -270,11 +269,11 @@ EVERY_KIND: tuple[AuditEntry, ...] = (
     quarantined(15, identity=f"mem@{version_of('mem')}"),
     running(16, threshold=0.8, replaces=1),
     removed(16, version=V1),
-    firing(16, version=V2, cause=Cause.CHECK_DEFINED),
-    OperatorDropEntry(17, 170, "gone", (WEB,)),
-    ScrapersConfigEntry(18, ScrapersConfigApplied(None, 180)),
-    defined(19),
-    removed(20, "up", UP_IDENTITY.rpartition("@")[2]),
+    firing(17, version=V2),
+    OperatorDropEntry(18, 170, "gone", (WEB,)),
+    ScrapersConfigEntry(19, ScrapersConfigApplied(None, 180)),
+    defined(20),
+    removed(21, "up", UP_IDENTITY.rpartition("@")[2]),
 )
 """An entry of every kind of the AuditEntry union that is a fact row: every
 kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,

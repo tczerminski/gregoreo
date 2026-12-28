@@ -288,7 +288,7 @@ in the root [gotchas](../../../docs/gotchas.md).
   - **One LSN has more notifications than go out in 60 seconds,** as when a TTL drops
     thousands of hosts with an alert each. The 503 ends by itself, with the last of them.
 - **What to do:** see whether `deliver` runs. If it does and `oldest_lsn` stays the same, remove or
-  change the check of that fact in the config and restart `ingest`: the closing of the old
+  change the check of that fact through the ingest port: the closing of the old
   version supersedes what is owed of it. Three things can stand in the way:
   - one sample can make several checks decide, all at that one LSN, and any of them may be the
     one that is stuck;
@@ -296,8 +296,8 @@ in the root [gotchas](../../../docs/gotchas.md).
   - with a name too large for a record, a changed check that keeps its grouping gets stuck
     again. Group it by fewer labels.
 - **Watch out:** if the one that is stuck is itself the closing of a removed check, only a later
-  closing supersedes it: put the check back as it was, restart, then
-  remove it again and restart.
+  closing supersedes it: define the check again as it was, then
+  remove it.
 - **Why:** a lower count says that something was delivered, not that the oldest was. If it
   started the wait again, the first case would stay hidden for as long as anything else is
   delivered once a minute.

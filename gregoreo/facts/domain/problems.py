@@ -108,9 +108,9 @@ class Problems:
         self._open: dict[tuple[ProblemKind, str], Opening] = {}
         # Per quarantined identity, the fact that failed earliest (often the
         # opening one): what recovery obeys, and what /status explains. By name, then
-        # identity: a definition ends the quarantines of its name, and at a start there is
-        # one definition for each check, so a search of all the quarantines at each would
-        # be the square of the checks (docs/adr/0086).
+        # identity: a definition ends the quarantines of its name, and a replay may meet
+        # one for each check, so a search of all the quarantines at each would be the
+        # square of the checks (docs/adr/0086).
         self._earliest: dict[str, dict[str, Recorded[CheckQuarantined]]] = {}
 
     @staticmethod

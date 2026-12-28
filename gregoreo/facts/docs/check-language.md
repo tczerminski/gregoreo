@@ -594,38 +594,39 @@ emits `none` (Section 9.5). Its time is that of Section 5.4.
 A key of `decision`, `delivery`, `all_firing` or `any_firing` does not
 end while the check that reads it lives (Appendix A.11).
 
-### 6.7. Start, warm-up and replay
+### 6.7. Definition, state and replay
 
-- A check takes effect from the LSN of the fact that applied it. A replay
-  switches it on at the same record.
-- A check's state is part of a snapshot. A check that starts with no
-  state starts from each operator's initial state and warms up over the
-  retained log; decisions made during warm-up send no notifications.
-  They are still read by the checks that read them and warm up over the
-  same log, as first evaluations are (Section 6.4).
-- A check that warms up **alone**, while a check it names goes on from
-  its own state and is not evaluated again over the retained log, reads
-  the `AlertChanged` facts of that check that the retained log holds, in
-  log order, each as the arrival it was: the log is the truth. So a
-  group whose alert changed within the retained log has its state at
-  once, FIRING or OK. No first evaluation is made up for the reader: a
-  group with no such fact gets its state at the named check's next
-  evaluation of it that the reader sees, by the rule of Section 9.11,
-  and that state is then the alert's, FIRING included.
+- A check takes effect from the LSN of the fact that defines it, and
+  judges what comes after: no event before that fact is given to it. A
+  replay begins it at the same record.
+- It starts from each operator's initial state. Its definition decides
+  nothing and is not announced: an alert opens at the first event after
+  it at which the condition and the debounce say so.
+- **Open:** an operator with a long window begins empty at each new
+  definition, so until the window has passed once its value is that of a
+  part of it.
+- **Open:** `delivery` learns of a delivery only from a `Delivered` after
+  its check's definition. So an escalation that is changed while the
+  alert it watches stands delivered stays silent until that alert opens
+  again.
+- **Open:** `absent` knows only the keys that reported since its check's
+  definition. So a check changed while a key is silent, its alert open,
+  says nothing of that key until it reports and stops again.
+- From then on the state is part of a snapshot. A start takes it from
+  there, so it does not begin a check anew.
+- A check that names another knows nothing of what that check decided or
+  evaluated before its own definition. A group gets its state at the
+  named check's next evaluation of it, by the rule of Section 9.11, and
+  that state is then the alert's, FIRING included.
 - On replay, an implementation recomputes every decision and compares it
   with the recorded one. A difference **quarantines** the check at that
   event, by a fact. There is no automatic re-arm: a quarantined check
   stays quarantined until its definition is replaced (Section 11.4).
 
-A state that reaches back before the warm-up began is not the same after
-a warm-up as after an unbroken run: the mean of `ewma_band`, the `seen`
-of `absent`, the `firing` of `decision` and whether its key exists yet,
-the `s` of `all_firing` and `any_firing` (a named check last evaluated
-before the warm-up began has never been evaluated, as far as the reader
-knows), the `sent` of `delivery`, and the phase of a key whose data
-stopped. That is permitted: the comparison
-of Section 11.4 covers only a history that is continuous with the run
-that recorded it.
+Options for the first rule were to give a new check the retained log, or
+the newest sample of each series. The first makes a decision depend on
+how much of the log is retained, and the second on what a start still
+holds in memory, so a replay could decide otherwise than the live run.
 
 ## 7. The expression tree and its canonical form
 
@@ -2217,9 +2218,11 @@ On `none`: emit `none`; the state is unchanged.
 
 State bound: 3 cells per key, whatever the history: O(1).
 
-This state depends on every value since the key began. It is the one
-operator of this version whose decisions after a warm-up differ from
-those of an unbroken run (Section 6.7).
+This state depends on every value since the key began, or since the
+check was defined if that is later (Section 6.7). No later value makes
+it quite forget where it began. The values of `delivery` (Section 9.13)
+and `absent` (Section 9.10) can depend on the definition's place without
+a bound in time too (Section 6.7).
 
 **Evidence.** `inputs`: the arriving point. Added members: `mean`,
 `deviation` (`sqrt(var)`), both from before the point, `alpha`, and
@@ -2615,7 +2618,11 @@ State bound: 2 cells per key.
 last changed the alert. For a first evaluation that changed no alert,
 the row is the update the named check evaluated, as that check's own
 evidence gives it (for a check over `select`, the sample row), with
-`check`, `version`, `group` and the state OK.
+`check`, `version`, `group` and the alert's state after it. That is OK,
+or FIRING when the alert opened before this check was defined (Section
+6.7): the `AlertChanged` that opened it is not cited, as this check was
+never given it. On time advance the same row stands until the alert
+changes.
 
 **Errors.** GRG0401, GRG0402, GRG0403.
 
@@ -2945,12 +2952,12 @@ lives.
 
 | | `all_firing` | `any_firing` |
 |---|---|---|
-| some named check has never evaluated the key | `none` | `none` |
+| some named check has not evaluated the key since this check was defined | `none` | `none` |
 | otherwise | `1.0` when every one is FIRING, else `0.0` | `1.0` when at least one is FIRING, else `0.0` |
 
-A check that has never evaluated the key gives no value, not `0`: the
-rule of a missing side of a join (Section 9.5), and `none` never moves a
-phase (Section 4.6). A check that has evaluated it and never fired is
+A check that has not evaluated the key since then gives no value, not
+`0`: the rule of a missing side of a join (Section 9.5), and `none` never
+moves a phase (Section 4.6). A check that has evaluated it and never fired is
 OK. So `any_firing` fires with the first side that fires, once every
 named check has seen a sample for the key (Appendix A.19).
 
@@ -2989,18 +2996,20 @@ A key does not end while the check that reads it lives, as for
 
 **Evidence.** `inputs`: one row per reference, in the list's order:
 
-- for a check whose alert has changed: the `AlertChanged` fact that last
+- for a check whose alert has changed since this check was defined: the `AlertChanged` fact that last
   changed it for the group, as a row with its LSN, `check`, `version`,
   `group` and state;
-- for a check that is OK and has never changed: the update of its first
-  evaluation, the one that created the key's state, as that check's own
+- for a check whose alert has not changed since: the update of its first
+  evaluation that this node saw, the one that created the key's state, as that check's own
   evidence gives it (for a check over `select`, the sample row), with
-  `check`, `version`, `group` and the state OK;
-- for a check that has never evaluated the key: a claim with
-  `"value": null`.
+  `check`, `version`, `group` and the alert's state after it: OK, or
+  FIRING when the alert opened before this check was defined (Section
+  6.7);
+- for a check that has not evaluated the key since this check was
+  defined: a claim with `"value": null`.
 
-Added member `missing`: `[]`, or the names of the checks that have never
-evaluated the key.
+Added member `missing`: `[]`, or the names of the checks that have not
+evaluated the key since this check was defined.
 
 **Errors.** GRG0208: `checks` has fewer than 2 or more than 8
 references, is not in ascending order, or holds two equal references.
@@ -3437,7 +3446,6 @@ Every decision names the kind of event that caused it:
 | `decision` | a decision of another check |
 | `delivery` | a delivery fact or an acknowledgement |
 | `series_dropped` | a series dropped: the end of a key, or an update of an aggregate or a join that lost it |
-| `check_defined` | the check defined: an announcement |
 | `removed` | the check removed, or its name given another version: a closing |
 
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
@@ -3504,8 +3512,10 @@ Rules:
 
 Raising a node's `version` changes the identity of exactly the checks
 that use that operator; raising `semantics` changes every identity. In
-both cases each affected check is announced as a new check and warms up,
-which is the honest outcome of "what it decides has changed".
+both cases each affected check is a new check, which judges from its new
+definition on (Section 6.7). Its open alerts are closed, and each opens
+again when the condition and the debounce say so. That is the honest
+outcome of "what it decides has changed".
 
 Not in the identity: the shape of evidence, the text of diagnostics, and
 the limits of Section 12. Changing them changes no decision.
@@ -3514,7 +3524,8 @@ the limits of Section 12. Changing them changes no decision.
 
 A decision is a fact in the log. On replay, an implementation recomputes
 each decision of each applied identity and compares it with the recorded
-one, where the history is continuous with the run that recorded it.
+one. The replay begins a check at its definition, or at its section of a
+snapshot, so it has the history of the run that recorded them.
 
 - A difference quarantines the check at that event, by a fact
   (`CheckQuarantined`, with the error `DecisionMismatch`). The other
@@ -5472,8 +5483,8 @@ new" on a float depends on history. After a contribution of `1e300`
 enters a sum of small values and leaves again, `fl(fl(s + 1e300) -
 1e300)` is `0`: the small values are gone for good, and one hostile
 sample has broken the aggregate until restart. And two runs that reach
-the same contributions by different paths (a warm-up, a backtest
-starting later, a restart from a snapshot) would hold different sums,
+the same contributions by different paths (a backtest starting later, a
+restart from a snapshot) would hold different sums,
 and decide differently.
 
 **How it stays O(1).** Every finite float is a whole multiple of
@@ -5607,7 +5618,11 @@ the last 7 days". The backtest is the data-aware level of the compiler:
 a process that reads the logs and writes nothing.
 
 - A backtest starts each check from its initial state at the start of
-  the range it reads, so it warms up as a new check does (Section 6.7).
+  the range it reads, as a new check does at its definition (Section 6.7).
+  So where the range begins in the middle of a check's history, its first
+  decisions may differ from the recorded ones with no change of the
+  config: an alert that was open there opens again, and a window begins
+  empty.
 - Time advance in a backtest comes from the watermarks and ticks in the
   log, never from the clock of the machine that runs it.
 
@@ -5629,8 +5644,9 @@ Two things an operator of gregoreo should expect:
 
 ### 16.3. Changing a check
 
-A changed definition is a new identity. It warms up from its initial
-state and is announced; the old identity's alerts are closed. A check
+A changed definition is a new identity. It starts from its initial state
+and judges what comes after its definition, with no announcement; the old
+identity's alerts are closed. A check
 that reads it changes identity too (Section 11.2), in the same config.
 
 ## 17. Operator registry
@@ -6576,7 +6592,7 @@ much of the language changes if the answer is different.
 - **Options.** (a) The value of a sum is the recurrence "subtract the
   old, add the new" in floats: simplest code, but the value depends on
   history, a large contribution destroys the small ones for good, and a
-  backtest or a warm-up decides differently from the live run. (b) The
+  backtest decides differently from the live run. (b) The
   value is the exact sum rounded once, kept by an exact accumulator. (c)
   Recompute from all contributions at every arrival: exact enough, but
   O(n) per sample.
@@ -6688,8 +6704,8 @@ much of the language changes if the answer is different.
 
 ### A.10. Decisions not caused by a sample
 
-- **Now.** A decision's cause is `sample`, `check_defined`,
-  `series_dropped` or `removed`, and only a sample's decisions are recorded with their
+- **Now.** A decision's cause is `sample`, `series_dropped` or
+  `removed`, and only a sample's decisions are recorded with their
   event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
@@ -6858,8 +6874,8 @@ much of the language changes if the answer is different.
   - `silent` is a check that writes `AlertChanged` and never notifies:
     the severity of an intermediate check;
   - it is outside the check's identity: it is not in the definition
-    that is hashed, so changing it does not make a new check. It is
-    loaded from the config as a fact of the log;
+    that is hashed, so changing it does not make a new check. It is a
+    fact of its own in the log, reported through the ingest port;
   - it is never inferred from references: a check does not go quiet
     because another check reads it.
 

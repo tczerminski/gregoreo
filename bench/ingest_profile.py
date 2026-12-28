@@ -164,7 +164,7 @@ def _opened(
         tempfile.TemporaryDirectory(dir=scratch) as d,
         DiskMedium(Path(d), base_of, ops=ops) as medium,
     ):
-        config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, ())
+        config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE)
         store = open_store(medium, config, lambda: now)
         try:
             yield store

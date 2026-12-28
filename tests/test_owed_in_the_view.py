@@ -22,7 +22,7 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailedEntry,
     DeliveryRestoredEntry,
 )
-from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.query.application.evidence import blocked_by, evidence
 from gregoreo.query.domain.shard_view import Episode, ShardView, group_key
 from tests.audit_entries import (
@@ -124,28 +124,17 @@ def test_a_closing_supersedes_an_earlier_closing_of_its_identity() -> None:
     assert fold(*closed_twice).owed() == 1
 
 
-def test_a_changed_version_is_owed_as_a_closing_and_an_announcement() -> None:
-    changed = (
-        running(12, threshold=0.8, replaces=3),
-        removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-    )
+def test_a_changed_version_is_owed_as_a_closing_and_the_next_alert_of_its_own() -> None:
+    changed = (running(12, threshold=0.8, replaces=3), removed(12))
     view = fold(running(3), firing(7), *changed)
-    assert view.owed() == 2
-    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
-    [episode] = view.episodes("cpu")
-    view = fold(running(3), firing(7), *changed, failed(13, 12, None))
-    assert waiting(view, episode) == [12]  # two notifications of one LSN
-
-
-def test_an_announcement_of_an_alert_the_audit_never_saw_firing_is_owed() -> None:
-    # A check added while the store ran fired and was told of; then a config has it, and
-    # its alert is OK by then. `ingest` owes that, and no episode holds it.
-    told = delivered(8, delivery(7, "probe"))
-    applied = running(9, "probe")
-    view = fold(told, applied, resolved(9, "probe", cause=Cause.CHECK_DEFINED))
     assert view.owed() == 1
-    assert owed_episodes(view, "probe") == set()
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7)}
+    # The sample after it opens an alert under the new version.
+    view = fold(running(3), firing(7), *changed, firing(13, version=V2), failed(14, 12, None))
+    [before, after] = view.episodes("cpu")
+    assert view.owed() == 2
+    assert owed_episodes(view, "cpu") == {(group_key(WEB), 7), (group_key(WEB), 13)}
+    assert (waiting(view, before), waiting(view, after)) == ([12], [13])
 
 
 def test_a_delivery_to_nobody_is_a_delivery() -> None:
@@ -226,20 +215,15 @@ def test_what_is_owed_does_not_hide_a_latest_decision_nobody_was_told_of() -> No
     assert view.unsent(episode) == [7, 8]
 
 
-def test_a_delivered_closing_does_not_send_the_announcement_of_its_lsn() -> None:
-    # The new version's check raised on the definition that announced its alert, so nobody will
-    # be told of it. Both notifications are of LSN 12: the name tells which one was sent.
-    changed = (
-        running(12, threshold=0.8, replaces=3),
-        removed(12),
-        firing(12, version=V2, cause=Cause.CHECK_DEFINED),
-    )
-    failed_there = quarantined(13, CPU_V2, failed_lsn=12, sampled=False)
+def test_a_delivered_closing_does_not_send_the_alert_that_the_next_version_opens() -> None:
+    # The new version raised on the sample that opened its alert, so nobody will be told of it.
+    changed = (running(12, threshold=0.8, replaces=3), removed(12), firing(13, version=V2))
+    failed_there = quarantined(14, CPU_V2, failed_lsn=13)
     closing = delivery(12, group=None, state=OK)
-    view = fold(running(3), firing(7), *changed, failed_there, delivered(14, closing))
-    [episode] = view.episodes("cpu")
+    view = fold(running(3), firing(7), *changed, failed_there, delivered(15, closing))
+    [before, after] = view.episodes("cpu")
     assert view.owed() == 0
-    assert view.unsent(episode) == [12]
+    assert (view.unsent(before), view.unsent(after)) == ([], [13])
 
 
 # --- while delivery fails -------------------------------------------------------------------

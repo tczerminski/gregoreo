@@ -44,22 +44,22 @@ def of_bytes(size: int, fill: str) -> str:
     return fill * whole + "x" * rest
 
 
-def refused(kind: int, *facts: bytes) -> None:
-    """A frame of `facts` ends the stream with code 4."""
+def refused(kind: int, *reports: bytes) -> None:
+    """A frame of `reports` ends the stream with code 4."""
     with pytest.raises(port.BadFrame) as bad:
-        read(framed(kind, body(*facts)))
+        read(framed(kind, body(*reports)))
     assert bad.value.code is port.EndCode.BAD_BODY
     assert str(bad.value)
 
 
-def deliveries(*facts: bytes) -> tuple[ReportedDelivery, ...]:
-    frame = read(framed(DELIVERED, body(*facts)))
+def deliveries(*reports: bytes) -> tuple[ReportedDelivery, ...]:
+    frame = read(framed(DELIVERED, body(*reports)))
     assert isinstance(frame, port.ReportedDelivered)
     return frame.deliveries
 
 
-def failures(*facts: bytes) -> tuple[ReportedFailure, ...]:
-    frame = read(framed(DELIVERY_FAILED, body(*facts)))
+def failures(*reports: bytes) -> tuple[ReportedFailure, ...]:
+    frame = read(framed(DELIVERY_FAILED, body(*reports)))
     assert isinstance(frame, port.ReportedDeliveryFailed)
     return frame.failures
 
@@ -146,7 +146,7 @@ def test_a_field_of_a_receipt_has_1024_bytes_at_most(field: int, fill: str) -> N
     [one] = deliveries(delivered(notification(), [receipt(1_024)]))
     assert one.receipts == (Receipt(*receipt(1_024)),)
     refused(DELIVERED, delivered(notification(), [receipt(1_025)]))
-    # Also where it is not the first of its fact, and its fact not the first of the frame.
+    # Also where it is not the first of its report, and its report not the first of the frame.
     refused(
         DELIVERED,
         delivered(notification()),
@@ -164,7 +164,7 @@ def test_a_delivery_has_16_receipts_at_most(about: int) -> None:
         [one] = deliveries(delivered(name, receipts(count)))
         assert one.receipts == tuple(Receipt(*fields) for fields in receipts(count))
     refused(DELIVERED, delivered(name, receipts(17)))
-    # Each fact has 16 of its own.
+    # Each report has 16 of its own.
     assert len(deliveries(*(delivered(name, receipts(16)) for _ in range(3)))) == 3
 
 
@@ -197,10 +197,10 @@ def test_the_texts_of_an_error_are_bounded_in_characters(fill: str) -> None:
     )
 
 
-# --- the facts of a frame ---------------------------------------------------------------------
+# --- the reports of a frame ---------------------------------------------------------------------
 
 
-def test_the_facts_of_a_frame_keep_their_order() -> None:
+def test_the_reports_of_a_frame_keep_their_order() -> None:
     names = [notification(fact=fact, about=fact % 2) for fact in (9, 4, 7, 4)]
     told = deliveries(*(delivered(name, at=at) for at, name in enumerate(names)))
     assert [(one.name.lsn, one.at) for one in told] == [(9, 0), (4, 1), (7, 2), (4, 3)]
@@ -209,30 +209,30 @@ def test_the_facts_of_a_frame_keep_their_order() -> None:
 
 
 @pytest.mark.parametrize("kind", [DELIVERED, DELIVERY_FAILED])
-def test_a_full_frame_is_taken_and_one_more_fact_is_too_long(kind: int) -> None:
-    # The smallest facts there can be: a removed check with an empty name and version.
+def test_a_full_frame_is_taken_and_one_more_report_is_too_long(kind: int) -> None:
+    # The smallest reports there can be: a removed check with an empty name and version.
     # 25 bytes, so a refusal of each (8 bytes) fits the acknowledgement too.
     name = notification(about=REMOVED, check="", version="")
-    fact = delivered(name) if kind == DELIVERED else failed(name, "", "")
-    assert len(fact) == 25
+    report = delivered(name) if kind == DELIVERED else failed(name, "", "")
+    assert len(report) == 25
     most = (LIMIT - 4) // 25
-    frame = framed(kind, body(*[fact] * most))
+    frame = framed(kind, body(*[report] * most))
     decoded = read(frame)
     assert isinstance(decoded, port.ReportedDelivered | port.ReportedDeliveryFailed)
     assert port_codec.encode(decoded) == frame
     with pytest.raises(port.BadFrame) as bad:
-        port_codec.head(framed(kind, body(*[fact] * (most + 1)))[:8])
+        port_codec.head(framed(kind, body(*[report] * (most + 1)))[:8])
     assert bad.value.code is port.EndCode.TOO_LONG
 
 
 @pytest.mark.parametrize("kind", [DELIVERED, DELIVERY_FAILED])
 def test_a_body_cut_anywhere_is_a_bad_one(kind: int) -> None:
-    fact = (
+    report = (
         delivered(notification(), [["alice", "slack", "#ops", "1"]])
         if kind == DELIVERED
         else failed(notification())
     )
-    whole = body(fact, fact)
+    whole = body(report, report)
     read(framed(kind, whole))
     for size in range(len(whole)):
         with pytest.raises(port.BadFrame) as bad:
@@ -246,7 +246,7 @@ def test_what_is_over_a_bound_is_named_before_what_follows_it_is_read() -> None:
     head = struct.pack("<BQ", ALERT, 4096)
     wide = struct.pack("<H", 256)
     count = struct.pack("<qI", AT, 17)
-    for kind, fact, reason in (
+    for kind, report, reason in (
         (DELIVERED, struct.pack("<BQ", 2, 4096), "a notification about 2"),
         (DELIVERY_FAILED, struct.pack("<BQ", 255, 4096), "a notification about 255"),
         (DELIVERED, head + wide, "a string of 256 bytes, over 255"),
@@ -254,7 +254,7 @@ def test_what_is_over_a_bound_is_named_before_what_follows_it_is_read() -> None:
         (DELIVERED, notification() + count, "17 receipts, over 16"),
     ):
         with pytest.raises(port.BadFrame, match=f"^{reason}$") as bad:
-            read(framed(kind, body(fact)))
+            read(framed(kind, body(report)))
         assert bad.value.code is port.EndCode.BAD_BODY
 
 
@@ -291,7 +291,7 @@ def _failure(name: NotificationName, *, at: int = AT) -> port.Frame:
     ],
 )
 def test_a_name_the_page_does_not_allow_is_never_encoded(name: NotificationName) -> None:
-    # Sent, it would end the stream that the other facts share. The type of the exception
+    # Sent, it would end the stream that the other reports share. The type of the exception
     # is `encode`'s own to say, as for any other frame (tests/test_port_codec.py).
     for good, bad in (
         (_delivery(ALERT_NAME), _delivery(name)),
@@ -302,7 +302,7 @@ def test_a_name_the_page_does_not_allow_is_never_encoded(name: NotificationName)
             port_codec.encode(bad)
 
 
-def test_more_than_16_receipts_a_time_over_i64_or_too_many_facts_are_never_encoded() -> None:
+def test_more_than_16_receipts_a_time_over_i64_or_too_many_reports_are_never_encoded() -> None:
     assert port_codec.encode(_delivery(ALERT_NAME, *[_TOLD] * 16))
     one = ReportedDelivery(CLOSING_NAME, AT, (Receipt("r" * 1_024, "", ""),))
     # Over 1,024 bytes each, and 300 of them are over 262,144.
@@ -331,9 +331,9 @@ def test_a_caller_is_told_which_bound_it_broke() -> None:
 
 def test_a_client_skips_a_good_frame_of_its_own_kinds() -> None:
     # `ingest` sends neither. A client that decoded one would take it for something told.
-    for kind, fact in itertools.product(
+    for kind, report in itertools.product(
         (DELIVERED, DELIVERY_FAILED), (delivered(notification()), failed(notification()))
     ):
-        data = framed(kind, body(fact))
+        data = framed(kind, body(report))
         head = port_codec.head(data[:8], from_ingest=True)
         assert port_codec.decode_told(head, data[8:]) is None

@@ -96,6 +96,7 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.containers.relay import LoggedRequest, relay
 from tests.containers.targets import MetricsTarget
 from tests.delivering import Receiver, delivering
+from tests.given_checks import give
 from tests.ingest_process import Gateway
 from tests.stores import locked_reader
 
@@ -357,13 +358,11 @@ class Gregoreo:
         if scrapers is not None:
             shard["scrapers"] = scrapers
         (directory / "shard.json").write_text(json.dumps(shard))
-        (directory / "checks").mkdir()
         self.checks = (NEVER, *checks)
-        for check in self.checks:
-            (directory / "checks" / f"{check['name']}.json").write_text(json.dumps(check))
         self.config: Config = load_config(directory)
         self.data = directory / "data"
         self.data.mkdir()
+        give(directory, self.data, *self.checks)
         self.medium: DiskMedium | None = None  # while serving
         self.receiver = Recorder()
         self.requests: list[LoggedRequest] = []
@@ -400,8 +399,7 @@ class Gregoreo:
         return f"http://{self.host_alias}:{self.port}{WRITE_PATH}"
 
     def _open(self, medium: DiskMedium, receiver: Receiver | None) -> TimeSeriesStore:
-        # The config loaded again for each store, as each process would: a
-        # check holds its alerts' state, so two stores must never share one.
+        # The config loaded again for each store, as each process would.
         return delivering(open_store(medium, load_config(self.directory)), receiver)
 
     def unavailable_for(self, seconds: float) -> None:
@@ -827,11 +825,11 @@ def assert_one_definition_per_series(contents: WALContents) -> None:
 
 
 def assert_each_check_is_defined_once(contents: WALContents) -> None:
-    """The log defines each check of the test's config, once and as its file has it, in
+    """The log defines each check of the test, once and as the test has it, in
     the order of the names, and removes none (docs/adr/0085, 0086).
 
-    A log that was started twice with one config has no second definition. What is expected
-    is told from the file: the canonical JSON, its hash and the identity are worked out here,
+    A log that was started twice has no second definition. What is expected
+    is told from the test's own: the canonical JSON, its hash and the identity are worked out here,
     not asked of gregoreo."""
 
     def canonical(check: dict[str, Any]) -> bytes:

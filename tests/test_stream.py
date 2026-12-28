@@ -2,7 +2,7 @@
 client is told (gregoreo/facts/docs/port.md, the authority on every rule here).
 
 A stream does no I/O: it takes a frame and gives the frames to send back, the news of
-the store's state first, then one ACKNOWLEDGED. So each test hands it frames as a
+the store's state first, then its one acknowledgement. So each test hands it frames as a
 client would and compares the answer with the page; what was written, and the ids, are
 read back from the log.
 """
@@ -16,7 +16,6 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailed,
@@ -32,6 +31,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
 )
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal, Refused
 from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.delivery import Receipt
@@ -62,7 +62,8 @@ from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import Receiver
 from tests.faults import for_each_failure
 from tests.medium_tools import PortSpy, files
-from tests.stores import events_from, log_of, open_test_store, whole_records
+from tests.reported_kinds import remove
+from tests.stores import events_from, log_of, open_store_over, open_test_store, whole_records
 from tests.traced_memory import traced_peak
 
 CPU = {"__name__": "cpu"}
@@ -72,7 +73,7 @@ SCRAPERS = ScrapersConfig()  # gregoreo_cluster, __replica__, 30 s
 AT = 1_796_997_731_000  # the wall clock of every store here, ms
 POISON = 666.0
 NOTHING_OWED = Owed.Summary(0, 0)
-NO_FACTS = Samples(())
+NO_REPORTS = Samples(())
 
 type Pairs = Sequence[tuple[str, str]]
 
@@ -166,7 +167,7 @@ def _ack(stream: Stream, frame: Samples | LabelledSamples) -> Acknowledged:
     return _take(stream, frame)[1]
 
 
-def _news(stream: Stream, frame: Samples | LabelledSamples = NO_FACTS) -> list[Frame]:
+def _news(stream: Stream, frame: Samples | LabelledSamples = NO_REPORTS) -> list[Frame]:
     return _take(stream, frame)[0]
 
 
@@ -297,7 +298,7 @@ def _handed_out_up_to(next_id: int) -> MemoryMedium:
     """A log whose next series gets `next_id`: the catalog's header says how many ids
     were given, and the real writer writes it when a dropped series leaves the catalog."""
     medium, now = MemoryMedium(), [1]
-    with ingest.open_store_over(
+    with open_store_over(
         _KeepsDrops(medium, 32),
         (),
         lambda: now[0],
@@ -490,6 +491,51 @@ def test_the_bits_of_a_value_are_kept() -> None:
         assert written == [struct.pack("<d", value) for value in values * 2]
 
 
+# --- a bundle ----------------------------------------------------------------------------
+
+
+def test_a_bundle_is_answered_with_what_the_store_said_of_it() -> None:
+    """The store's own words, whichever they are, after the news and with the numbers of the
+    stream. No answer at all is of a bundle of no reports, which is accepted."""
+    with _open() as store:
+        stream = Stream(store)
+        refusals = BundleRefusal(2, 15, 900, "another"), BundleRefusal(3, 99, 0, "to come")
+        said: list[Any] = [(), (700, 0, 731), refusals, (5,)]
+        asked: list[Bundle] = []
+
+        def report_bundle(bundle: Bundle) -> Any:
+            asked.append(bundle)
+            return said[len(asked) - 1]
+
+        vars(store)["report_bundle"] = report_bundle
+        # Whatever they ask for: it is the store that knows what a report is about.
+        bundles = [
+            Bundle(bytes([n]) * 16, n, tuple(remove("up", place) for place in range(1, count + 1)))
+            for n, count in enumerate((0, 3, 3, 1))
+        ]
+        assert [stream.take(bundle) for bundle in bundles] == [
+            [NOTHING_OWED, Accepted(0, ())],
+            [Accepted(3, (700, 0, 731))],
+            [Refused(6, refusals)],
+            [Accepted(7, (5,))],
+        ]
+        assert all(one is bundle for one, bundle in zip(asked, bundles, strict=True))
+
+
+def test_what_the_store_raises_of_a_bundle_is_not_an_answer() -> None:
+    """It is the process's end, and not that of the stream: no BadFrame."""
+    with _open() as store:
+        for error in (ValueError("a bug"), KeyError("another"), OSError("the log")):
+
+            def raises(_: Bundle, error: Exception = error) -> Any:
+                raise error
+
+            vars(store)["report_bundle"] = raises
+            with pytest.raises(type(error)) as raised:
+                Stream(store).take(Bundle(bytes(16), 0, ()))
+            assert raised.value is error
+
+
 # --- numbers -----------------------------------------------------------------------------
 
 
@@ -505,12 +551,12 @@ def test_the_numbers_run_across_the_frames_of_a_stream() -> None:
         assert ack.up_to == 6
         assert _refused(ack) == [(3, RefusalCode.SAMPLE_CONFLICT)]  # a place, not a number
         assert _ack(stream, Samples(())) == Acknowledged(6, (), ())
-        # Another stream counts its own facts.
+        # Another stream counts its own reports.
         assert _ack(other, _labelled((MEM, (1, 1.0)))).up_to == 1
         assert _ack(stream, _labelled((MEM, (2, 1.0)))).up_to == 7
 
 
-def test_a_frame_of_no_facts_writes_nothing() -> None:
+def test_a_frame_of_no_reports_writes_nothing() -> None:
     medium = MemoryMedium()
     with _open(medium) as store:
         before = _files(medium)
@@ -845,7 +891,7 @@ def test_a_large_frame_is_one_sync_per_full_record() -> None:
     assert all(65_536 - 64 < size <= 65_536 for size in sizes[:-1])
 
 
-def test_facts_sent_again_after_a_lost_acknowledgement_are_written_once() -> None:
+def test_reports_sent_again_after_a_lost_acknowledgement_are_written_once() -> None:
     medium = MemoryMedium()
     with _open(medium, scrapers=SCRAPERS) as store:
         stream = Stream(store)
@@ -862,7 +908,7 @@ def test_what_was_acknowledged_survives_a_crash_at_any_write() -> None:
     acknowledged: list[int] = []
 
     def send(stream: Stream, *, by_labels: bool) -> None:
-        """The client's facts, in three frames; `acknowledged` is what it counts on."""
+        """The client's reports, in three frames; `acknowledged` is what it counts on."""
         acknowledged[:] = [0]
         frame = _labelled((hot, (1, 99.0)), (cold, (1, 1.0)))
         ack = _ack(stream, frame)
@@ -1073,21 +1119,19 @@ def test_a_problem_that_closed_and_opened_again_is_another_problem() -> None:
         _same(_news(idle), ProblemClosed(first.problem.id), _outage(store), now_owed)
 
 
-def test_the_alerts_a_quarantine_holds_open_are_told_again_when_their_count_changes() -> None:
-    # A check added while the store runs has an alert open once its receivers were
-    # told of it. The receiver is down as it fires and as it is quarantined.
+def test_the_alerts_a_quarantine_holds_open_are_counted_told_or_not() -> None:
+    # An alert is open from when it was decided. The receiver is down as the check fires and
+    # as it is quarantined, and that it is told later changes no count.
     outbox = Outbox(down=True)
-    with _open(receiver=outbox) as store:
-        store.subscribe(Buggy())
+    with _open(projections=[Buggy()], receiver=outbox) as store:
         stream = Stream(store)
         news = _news(stream, _labelled((_host("a"), (1, 99.0), (2, POISON))))
         owed = Owed.Summary(1, _lsn(store, _host("a"), 1))
-        _same(news, _quarantine(store, 0), _outage(store), owed)
+        _same(news, _quarantine(store, 1), _outage(store), owed)
         outage = _outage(store).problem.id
         outbox.down = False
         store.roll_and_retain()
-        # The same FACT with another count: it replaces what was told before.
-        _same(_news(stream), _quarantine(store, 1), ProblemClosed(outage), NOTHING_OWED)
+        _same(_news(stream), ProblemClosed(outage), NOTHING_OWED)
         assert _news(stream) == []
 
 
@@ -1131,7 +1175,7 @@ def test_an_idle_frame_costs_the_same_however_much_is_owed() -> None:
             fired = _labelled(*((_host(f"h{i}"), (1, 99.0)) for i in range(owed)))
             news = _news(stream, fired)
             _same(news, _outage(store), Owed.Summary(owed, _lsn(store, _host("h0"), 1)))
-            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            answer, peak = traced_peak(lambda: stream.take(NO_REPORTS))
             assert answer == [Acknowledged(owed, (), ())]
             return peak
 
@@ -1151,7 +1195,7 @@ def test_an_idle_frame_costs_the_same_however_many_alerts_a_quarantined_check_cl
             stream.take(_labelled((_host("open"), (1, 99.0))))
             news = _news(stream, _labelled((_host("open"), (2, POISON))))
             assert news == [_quarantine(store, 1)]
-            answer, peak = traced_peak(lambda: stream.take(NO_FACTS))
+            answer, peak = traced_peak(lambda: stream.take(NO_REPORTS))
             assert answer == [Acknowledged(2 * closed + 2, (), ())]
             return peak
 

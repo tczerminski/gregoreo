@@ -149,8 +149,7 @@ def test_a_start_killed_inside_a_write_of_the_audit_is_told_whole_and_once(
     old, new = _checks(0.5), _checks(0.6)
     assert [fact.event.identity for fact in redefined] == [check.identity for check in new]
     assert journaled[COUNT:] == [
-        (fact.lsn, notification, check.name, check.version)
-        for fact, *versions in zip(redefined, old, new, strict=True)
-        for notification, check in zip(("check_removed", "alert_transition"), versions, strict=True)
+        (fact.lsn, "check_removed", check.name, check.version)
+        for fact, check in zip(redefined, old, strict=True)
     ]
     assert last["live_identity"] == new[-1].identity

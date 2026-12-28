@@ -1,0 +1,6 @@
+{
+  "name": "accepted a body that ends after its count",
+  "from": "ingest",
+  "bytes": "0c 00 00 00 85 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

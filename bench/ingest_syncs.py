@@ -124,7 +124,7 @@ def measure(senders: int, samples_per_request: int) -> dict[str, Any]:
             "wal_bytes_per_sample": float(f"{written / samples:.4g}"),
         }
 
-    config = Config(Retention(_TTL_MS), _SEGMENT_SIZE, ())
+    config = Config(Retention(_TTL_MS), _SEGMENT_SIZE)
     with (
         tempfile.TemporaryDirectory() as data,
         DiskMedium(data, base_of, ops=ops) as medium,

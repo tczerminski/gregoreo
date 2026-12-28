@@ -80,7 +80,7 @@ def _starts(m: MemoryMedium) -> bool:
 def _verifies(m: MemoryMedium) -> bool:
     before = files(m)
     try:
-        verify_log(m, None)
+        verify_log(m)
     except WALCorrupted, LogNotCreated:
         return False
     finally:

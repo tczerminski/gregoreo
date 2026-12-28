@@ -62,8 +62,7 @@ roll:
 An optional disk limit (`max_disk_bytes`) deletes earlier. Every deletion,
 by the TTL or the limit, is a `RetentionForced` fact in the log (and the
 audit) before its file goes. Retention never changes a decision of a check
-that runs throughout; a check that starts (new, or warming up) sees only
-the retained window (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
+that runs, and a new one sees nothing older than its definition (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
 
 Series can be dropped, by an operator (`store.drop_series(matcher, note)`)
 or by retention once they are quiet past the TTL; an alert a dropped series
@@ -90,7 +89,7 @@ does the CPU work; it appends the `.col` in slices between frames, then
 commits it with a `SegmentCompacted` fact (synced and audited) and deletes
 the `.seg`. A crash at any point leaves one form recovery accepts. The
 newest closed segment and the active one, the hot tail, stay plain WAL:
-checks warm up from the hot tail only. A failed build is a WARNING and a
+a start replays only the hot tail. A failed build is a WARNING and a
 retry, never an outage.
 
 Reads over a time range, whatever form each segment is in:
@@ -188,7 +187,7 @@ How to run it, and what to expect when `ingest` is slow or down:
 
 ### The ingest port
 
-`ingest` takes samples, and reports of deliveries, on a Unix domain socket, made at
+`ingest` takes samples, reports of deliveries, and bundles of checks' definitions and removals, on a Unix domain socket, made at
 `--socket PATH`, and in no other way. The gateway is a client of it, and any process of the same user can
 be. A client opens a connection and sends frames of samples, the first time with a series' labels,
 then by the id it was told. It does not wait for one frame to be acknowledged before it sends the
@@ -210,6 +209,8 @@ changed in `ingest`'s open problems and in what it still owes.
 - A delivery or a failed one is reported by the notification's name. One that is not owed is
   refused, and so is one too large for the log, which stays owed. `deliver` reports
   what it sent this way.
+- Definitions and removals of checks come in a bundle, which passes as a whole or not at all, in one
+  record and one sync. [`gregoreo checks`](#defining-checks-gregoreo-checks) reports them.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -296,7 +297,7 @@ scrapers' config is a fact in the WAL and in the audit log. Label names: ADR
 ### Projections
 
 Materialized views fed every event right after it is durable, rebuilt from
-the log on startup, and warmed up from history when added at runtime. A
+the log on startup. A
 projection with `observes(labels)` (every check has one) is routed: when a
 series is defined the store asks it once, and from then on hands it that
 series' samples only if it said yes. A sample costs the checks that track
@@ -358,10 +359,9 @@ firing series stops.
 labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
 
-**Unique check names.** Decisions identify a check by name, so a second
-check with a name already taken (including by a quarantined check) is
-refused, both at construction and in `subscribe()`. So is a quarantined
-projection that is subscribed again.
+**Unique check names.** Decisions identify a check by name, so a name has one definition in
+force: another one replaces it. `subscribe()` takes
+no check, only plain projections, and refuses one that is quarantined.
 
 ### Notifications, at least once
 
@@ -391,8 +391,9 @@ A reported failure leaves the notification owed and is a fact
 `store.owed` only once the record that names it is synced, so it can arrive
 twice but is never lost: consumers deduplicate by
 `(check, version, group, lsn)`. A log without any `Delivered` record has
-delivered nothing yet, so everything in it is owed. A check warming up from
-history sends nothing about the past.
+delivered nothing yet, so everything in it is owed. A check that is defined
+sends nothing about the past: it judges the samples after its definition (ADR
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
 
 ### Quarantine
 
@@ -434,20 +435,10 @@ caller hears; a crash in between is caught up at the next start. `store.audit()`
 
 `--config` is the shard's config repo (ADR
 [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)):
-reviewed, in git. Every file is strict: an unknown key, a wrong type or an
-unknown check type refuses the whole config and names the file.
+reviewed, in git. It holds the shard's settings and no check. It is strict: an
+unknown key or a wrong type refuses the config and names the file.
 
-Only `ingest` runs what the config says, and it reads it at a start. It writes the
-removal of each check that the config no longer has to the log (`CheckRemoved`), and then
-the definition of each one that is not in force (`CheckDefined`), as many to a record as fit (ADR
-[0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)). A start with the same
-checks writes neither. `query` and `explain` take the
-definitions from there, not from the config (ADR
-[0085](adr/0085-a-checks-definition-is-a-fact.md),
-[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). At most 100,000
-checks can be defined at once. An edited check is another check,
-with a definition of its own, and the alerts decided before the edit are still
-explained by the rule that decided them.
+Only `ingest` reads it, at a start. `query` and `explain` need none.
 
 `shard.json`, every key optional:
 
@@ -462,67 +453,123 @@ explained by the rule that decided them.
 A directory that holds `tenant.json`, the file's former name, is refused
 (ADR [0074](adr/0074-shard-not-tenant.md)).
 
-`checks/*.json`, one check per file. `threshold` is the only type (ADR
-[0043](adr/0043-one-check-type.md)):
+A directory with anything by the name `checks` is refused too, an empty directory
+included. The refusal says to define them with [`gregoreo checks define`](#defining-checks-gregoreo-checks).
+
+### Checks
+
+A shard runs the checks that its log defines, and a fresh one runs none: its status page says "no
+checks yet", and `/status` says nothing about it. A client of the ingest port defines, replaces and
+removes them on a running shard, in bundles that pass whole or not at all (ADR
+[0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md),
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). Each
+definition is a fact of the log (`CheckDefined`), as each removal is (`CheckRemoved`), so a restart
+changes no check, whatever its config. `query` and `explain` take the definitions from there too (ADR
+[0085](adr/0085-a-checks-definition-is-a-fact.md),
+[0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). An edited check is another
+check, with a definition of its own, and the alerts decided before the edit are still explained by the
+rule that decided them.
+
+[`gregoreo checks`](#defining-checks-gregoreo-checks) reports them, from a check's file.
+At most 100,000 checks can be defined at once, in at most 33,554,432 bytes together.
+
+A definition is JSON in one spelling, its *canonical* form, with every key there. It is shown
+indented here:
 
 ```json
 {
   "type": "threshold",
+  "semantics": 1,
   "name": "cpu_high",
   "matcher": {
     "job": "api"
   },
   "threshold": 0.9,
-  "debounce": 3,
-  "resolve_debounce": "30s",
-  "max_gap": "1m",
+  "debounce": {
+    "samples": 3
+  },
+  "resolve_debounce": {
+    "ms": 30000
+  },
+  "max_gap": 60000,
   "independent_by": [
     "cluster"
   ]
 }
 ```
 
-| Key | Required | Meaning |
-|---|---|---|
-| `type` | yes | `"threshold"` |
-| `name` | yes | the check's name, unique in the config, at most 255 bytes of UTF-8: the ingest port has no room for more |
-| `matcher` | yes | an object of label names to values |
-| `threshold` | yes | a finite number, at most the largest float (1.7976931348623157e+308) in size; a sample above it is "above" |
-| `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |
-| `resolve_debounce` | no | the wait before resolving, in the same two forms; absent means resolve on the first sample at or below |
-| `max_gap` | no | a duration string only; a sample after a longer silence restarts a running wait |
-| `independent_by` | no | a list of label names: one alert per combination of their values |
+| Key | Meaning |
+|---|---|
+| `type` | `"threshold"`, the only one (ADR [0043](adr/0043-one-check-type.md)) |
+| `semantics` | the *evaluation semantics number*, 1 (ADR [0056](adr/0056-evaluation-semantics-number.md)) |
+| `name` | the check's name, at most 255 bytes of UTF-8: the ingest port has no room for more |
+| `matcher` | an object of label names to values |
+| `threshold` | a finite float; a sample above it is "above" |
+| `debounce` | the wait before firing: `samples`, a count per series from 1 to 2^32 - 1, or `ms`, a time; null fires on the first sample above |
+| `resolve_debounce` | the wait before resolving, in the same two forms; null resolves on the first sample at or below |
+| `max_gap` | milliseconds: a sample after a longer silence restarts a running wait; null for no limit |
+| `independent_by` | at most 8 label names: one alert per combination of their values. The key is left out if there are none |
 
-A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
-a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
-it for no debounce". The old keys `for_duration` and `resolve_for`, and
-`"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). A threshold is held as a float. An integer a float cannot hold exactly
-is refused as "not exact" (`'threshold' <n> is not exact as a float, the
-nearest is <float>`); one written with a fraction or an exponent loads as
-`float()` reads it. From 2^1024 - 2^970 up, whatever the spelling (an
-integer of 400 digits, `1e400`) and of either sign, it is refused as "too
-large". The tokens `NaN`, `Infinity` and
-`-Infinity`, which are no JSON numbers, as "the wrong type". See
-`gregoreo/ingest/application/config.py`.
+`canonical` in `gregoreo/facts/domain/checks/definition.py` writes these bytes of a `Check`, and
+`check_of` reads them.
+
+### Defining checks: `gregoreo checks`
+
+```sh
+uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
+uv run python -m gregoreo checks list --data data
+uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
+```
+
+`define` takes files, `remove` names, one or more: all of a command passes or nothing does. `ingest` has to
+run for both. `list` reads the audit alone, and `--json` prints it as JSON. The form of a check's file, what is printed, and what happens when others change the same
+checks: [gregoreo/define/README.md](../gregoreo/define/README.md) (ADR
+[0090](adr/0090-checks-are-defined-with-a-command.md)).
+
+A check judges from its definition on. What is in the log already is not read again (ADR
+[0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
+
+| Case | What happens |
+|---|---|
+| a new check without a debounce, a series over the threshold | it fires at the next sample of the series |
+| a new check with a debounce of ten minutes, a series over the threshold for an hour | it fires after ten more minutes of data |
+| the threshold changed while the alert is open, no debounce | the alert closes at the definition, and a new one opens at the next sample over the new threshold |
+| the same with a debounce | the alert closes at the definition. For as long as the debounce nothing is open, then a new alert opens: a second page |
+
+Known limits:
+
+- A sample at which about 640 checks open their alerts at once is refused, and so is each later one of
+  the series until fewer of them open. The number is for names of 10 bytes, and falls with longer ones
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
+- A new check is told of every live series that it takes, before the next sample is taken in. A bundle of
+  many checks that each take thousands of series may last longer than the ten seconds that the command
+  waits, and may be written all the same
+  ([gotcha](../gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
+- A release that raises the evaluation semantics runs no check defined before it: its first start
+  quarantines them, and what they decided and nobody reported delivered is owed no more. So let `deliver`
+  empty what is owed before the change, and define the checks again after it
+  ([gotcha](../gregoreo/facts/docs/gotchas.md#a-release-that-bumps-evaluation_semantics-quarantines-every-check-until-a-client-defines-it-anew)).
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | it is so now, what was so already included. Also for a check that is quarantined at once: it is defined, and a line on stderr says what is wrong with it |
+| 2 | unusable arguments, `--data` and `--socket` included, also when this user may not use them |
+| 65 | refused: a file that is no check, a name with no check in force, a refusal of `ingest`, a check that somebody else changed meanwhile, or a damaged audit |
+| 70 | a disk error at `--data`, or `ingest` cannot read the bundle, which is a bug |
+| 75 | no answer of `ingest` within 10 s. The line on stderr says whether nothing was written, or that this is not known: then look with `list` before running the command again ([why](../gregoreo/define/README.md#after-a-75)) |
+| 130 | Ctrl-C, with the same line |
+
+An output that fails changes no exit code.
 
 ### Running `ingest`
 
 ```sh
-mkdir -p config/checks data run
+mkdir -p config data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
-}
-JSON
-cat > config/checks/cpu_high.json <<'JSON'
-{
-  "type": "threshold",
-  "name": "cpu_high",
-  "matcher": {
-    "__name__": "cpu"
-  },
-  "threshold": 0.9
 }
 JSON
 uv run python -m gregoreo ingest --config config --data data --socket run/port
@@ -557,7 +604,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | after SIGTERM or SIGINT: the frame in hand is finished, the log closes |
-| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one of more than 100,000 checks included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config` (one with `checks` in it included), a missing, unreadable or unwritable `--data`, a data directory in use, a `--socket` that cannot be used; one line on stderr. Nothing is created, with one exception: the file of `--socket` is made before the log is opened, so it stays whenever the start is refused after it, with 65 and 70 too |
 | 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
 | 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)). A log that lost acknowledged data is refused with it too (ADR [0078](adr/0078-a-log-that-lost-data-is-refused.md)). At `segment N, the active one, is gone from the medium`, put the file back in `wal/` before any restart: the next start would accept the log without it |
 | 1 | anything else, with a traceback |
@@ -621,23 +668,23 @@ A start reads only the hot tail ([Local recovery](#local-recovery));
 `verify` reads every retained segment, its records, its chain hash, each
 `.col`'s physical hash, the catalog, every snapshot (the checks' definitions in
 force, which it reads from the log, included), each removal or redefinition of a check
-against the definition it cites, and with `--config`
+against the definition it cites, and
 each check's saved state in the newest snapshot (older snapshots' are
-framed by the codec and covered by the chain hash; without `--config` the
-newest's are only framed too, and the output says so), and changes
+framed by the codec and covered by the chain hash). Then it reads the hot tail
+as the next start will, so that it calls no log sound that a start refuses. It changes
 nothing: no lock, no sync, no file created or deleted. Run it beside
 `ingest`, after a disk incident or a restore, or on a timer:
 
 ```sh
-uv run python -m gregoreo verify --data data [--config config]
+uv run python -m gregoreo verify --data data
 ```
 
 | Code | Meaning |
 |---|---|
-| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)`; then one line per removal or redefinition of a check whose cited definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is beyond retention`; and with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
+| 0 | `verified N segments, LSN [START, END)` on stdout; then one line per removal or redefinition of a check whose cited definition is beyond retention: `<identity> removed at LSN <n>: its definition at LSN <m> is beyond retention`, or `<identity> defined at LSN <n>: the definition it replaced at LSN <m> is beyond retention`; and one per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
 | 65 | any mismatch: one line on stderr naming the segment and the check. A data directory that kept its catalog but lost every segment is 65 too, as for `ingest` |
 | 75 | `EX_TEMPFAIL`: a busy `ingest` moved the log under every pass. Nothing was found damaged; run it again later |
-| 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation); a bad `--config` |
+| 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation) |
 | 70 | any other disk error |
 | 1 | anything else, with a traceback |
 
@@ -698,8 +745,8 @@ there is no authentication.
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
   by the arrow keys) saying its series, value and moment, and at a
-  decision its transition, LSN and cause, a time strip of versions, states and events, the series phase machine around each edge as a marble diagram, and
-  its episode timeline beside the definitions of the versions it ran
+  decision its transition, LSN and cause, a time strip of states and events, the series phase machine around each edge as a marble diagram, and
+  its episode timeline beside the definition it opened
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›
   group › opening`, the group only for a check that groups by labels),
@@ -781,22 +828,27 @@ Exit codes, with one line on stderr for each but 0:
 
 ### As a library
 
-The same composition as `ingest`, printing what is owed:
+The same composition as `ingest`, with one check, printing what is owed:
 
 ```python
 import time
 
-from gregoreo.ingest import open_store
-from gregoreo.ingest.application.config import load_config
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Check, canonical
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
+from gregoreo.ingest import open_store
+from gregoreo.ingest.application.config import load_config
 
+check = Check("cpu_high", {"__name__": "cpu"}, 0.9)
 
-# A fresh Config per store: its checks keep their alert state (ADR 0039).
 with (
     DiskMedium("data", base_of) as medium,
     open_store(medium, load_config("config")) as store,
 ):
+    # A check comes as a client's report. One that is in force already writes nothing.
+    report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(check))
+    store.report_bundle(Bundle(store.log_id, 0, (report,)))
     # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
     store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
     for notification in store.owed:
@@ -832,8 +884,9 @@ gregoreo/
 ├── deliver/           # follows the audit, journals each notification owed and reports it; compose.py wires it
 ├── gateway/           # takes HTTP (remote write, text), reports to ingest through its port: IngestStream; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
+├── define/            # defines, removes and lists checks through the ingest port, a tool too
 ├── __init__.py        # a docstring; imports nothing from gregoreo
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver | gateway | checks
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
@@ -841,6 +894,6 @@ docs/bench/            # the latest master's benchmark charts, committed by CI; 
 [facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
 [query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
 [deliver](../gregoreo/deliver/README.md), [gateway](../gregoreo/gateway/README.md),
-[verify](../gregoreo/verify/README.md).
+[verify](../gregoreo/verify/README.md), [define](../gregoreo/define/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

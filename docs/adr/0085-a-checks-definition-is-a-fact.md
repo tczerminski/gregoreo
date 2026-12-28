@@ -4,7 +4,10 @@
   [0086](0086-a-checks-removal-is-a-fact-that-cites-its-definition.md): a definition has a row on the pages;
   amended 2026-12-26: a definition is in force from its own LSN, with no list beside it;
   amended 2026-12-27 by [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a
-  bundle's, a definition that replaces another cites it, and a start writes many to a record
+  bundle's, a definition that replaces another cites it, and a start writes many to a record;
+  amended 2026-12-28 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): a start writes
+  none, and no config has a check
 - Date: 2026-12-25
 - Amends: [0026](0026-config-from-the-repo-identity-and-config-applied.md) (it had rejected
   definitions in the log), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
@@ -315,4 +318,5 @@ has none of its opening (ADR 0045).
   release raises `EVALUATION_SEMANTICS`. It costs no identity more: the bytes of every definition
   change, and so does every version.
 - A release that raises `EVALUATION_SEMANTICS` still reads the logs and audits of the one before
-  it. Its first start defines each configured check again, under its new identity.
+  it. Its first start quarantines each check, until a client defines it again, under its new identity
+  (ADR [0056](0056-evaluation-semantics-number.md)).

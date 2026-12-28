@@ -57,6 +57,7 @@ from tests.readers import (
     query_of,
     told_since,
 )
+from tests.reported_kinds import OF_ONE_IDENTITY, ONE_IDENTITY
 from tests.serving import WAIT
 from tests.stores import open_disk_store
 from tests.test_query_http import SseClient
@@ -71,7 +72,7 @@ def folded(*entries: AuditEntry) -> Explorer:
     return explorer
 
 
-# --- by identity, from the audit ------------------------------------------------------
+# --- by the LSN of its fact, from the audit ------------------------------------------------------
 
 UP_READ: dict[str, Any] = {
     "type": "threshold",
@@ -118,43 +119,49 @@ def test_a_definition_is_answered_from_the_audit(
     definition: bytes, identity: str, read: dict[str, Any]
 ) -> None:
     explorer = folded(defined(1, definition))
-    found: Any = explorer.definition(identity)
+    assert explorer.view.checks()[identity.rpartition("@")[0]].live_identity == identity
+    found: Any = explorer.definition(1)
     assert found == read
     # Every page prints them in this order, a check file's own.
     assert list(found) == list(read)
 
 
-def test_each_version_of_a_name_is_answered_by_its_own_identity() -> None:
+def test_each_definition_of_a_name_is_answered_by_its_own_lsn() -> None:
     eighty = CPU_READ | {"threshold": 80.0}
     explorer = folded(
         defined(1, CPU_90),
         defined(3, CPU_80, replaces=1),
     )
-    assert explorer.definition(CPU_90_IDENTITY) == CPU_READ
-    assert explorer.definition(CPU_80_IDENTITY) == eighty
-    for other in ("cpu_high@0000000000000000", "cpu_high", UP_IDENTITY, ""):
+    assert explorer.definition(1) == CPU_READ
+    assert explorer.definition(3) == eighty
+    for other in (0, 2, 4, -1):
         assert explorer.definition(other) is None, other
 
 
-def test_a_removed_identity_keeps_its_definition() -> None:
+def test_a_removed_check_keeps_its_definition_and_a_removal_is_none() -> None:
     name, _, version = CPU_90_IDENTITY.rpartition("@")
     explorer = folded(defined(1, CPU_90), removed(3, name, version))
-    assert explorer.definition(CPU_90_IDENTITY) == CPU_READ
+    assert explorer.definition(1) == CPU_READ
+    assert explorer.definition(3) is None
 
 
-def test_a_check_that_went_and_came_back_is_defined_twice_and_answered_once() -> None:
-    explorer = folded(defined(1, UP), removed(3, *UP_IDENTITY.split("@")))
-    source = GivenAudit(defined(4, UP))
-    again = Explorer(source)
-    again.refresh()
-    assert explorer.definition(UP_IDENTITY) == again.definition(UP_IDENTITY) == UP_READ
+def test_a_check_that_went_and_came_back_is_answered_at_either_lsn() -> None:
+    explorer = folded(defined(1, UP), removed(3, *UP_IDENTITY.split("@")), defined(4, UP))
+    assert explorer.definition(1) == explorer.definition(4) == UP_READ
+
+
+def test_two_definitions_of_one_identity_are_each_answered_at_its_own_lsn() -> None:
+    first, second = OF_ONE_IDENTITY
+    explorer = folded(defined(1, first), removed(3, *ONE_IDENTITY.split("@")), defined(4, second))
+    found = [explorer.definition(lsn) for lsn in (1, 4)]
+    assert [one and one["threshold"] for one in found] == [0.3, 0.6]
 
 
 def test_a_removed_check_is_answered_and_runs_no_more() -> None:
     """Also when nothing was written between its two facts, as a crash after a definition
     leaves them if the next start's config has dropped the check."""
     explorer = folded(defined(1, UP), removed(2, *UP_IDENTITY.split("@")))
-    assert explorer.definition(UP_IDENTITY) == UP_READ
+    assert explorer.definition(1) == UP_READ
     assert explorer.view.checks()["up"].section == "removed"
     assert explorer.view.checks()["up"].periods == ((1, 2),)
 
@@ -186,15 +193,21 @@ def test_an_identity_with_no_definition_in_the_log_reads_not_recorded(tmp_path: 
     source = GivenAudit(defined(1, CPU_80), firing(3, "cpu_high"))
     with open_series_cache(tmp_path) as cache:
         live = caught_up(LiveShard(Explorer(source), cache))
-        note = NOT_RECORDED.format(f"cpu_high@{version_of('cpu_high')}")
+        lost = f"cpu_high@{version_of('cpu_high')}"
+        note = NOT_RECORDED.format(lost)
         alert = f"alerts/cpu_high/{KEY}/3"
-        for target in ("api/checks/cpu_high", f"api/{alert}"):
-            definitions = answer_of(live, f"/{target}")["definitions"]
-            assert definitions[f"cpu_high@{version_of('cpu_high')}"] == {
-                "definition": None,
-                "source": None,
-                "note": note,
-            }
+        assert answer_of(live, f"/api/{alert}")["definition"] is None
+        [entry] = [
+            entry
+            for entry in answer_of(live, "/api/checks/cpu_high")["definitions"]
+            if entry["identity"] == lost
+        ]
+        assert entry == {
+            "identity": lost,
+            "lsn": None,
+            "definition": None,
+            "note": note,
+        }
         for target in ("checks/cpu_high", alert):
             assert html.escape(note) in page_of(live, f"/{target}")
 
@@ -223,56 +236,65 @@ def test_every_page_kept_of_the_version_with_a_config_is_compared(
     rendered: dict[str, str],
 ) -> None:
     assert rendered.keys() | EXPLAINED.keys() >= HELD
-    assert len(HELD) == 10, sorted(HELD)
+    assert len(HELD) == 9, sorted(HELD)
 
 
 @pytest.mark.parametrize("name", sorted(HELD - EXPLAINED.keys()))
 def test_no_page_looks_different_from_the_one_a_config_gave(
     rendered: dict[str, str], name: str
 ) -> None:
-    """Of the alerts that no definition opened, went through or closed."""
+    """Of the alerts that no definition closed."""
     assert rendered[name] == (FIXTURE / name).read_text()
 
 
-# An alert opened under 0.9 and closed under 0.8.
-CHANGED_WHILE_OPEN = "alert-hot-a.html"
+# An alert opened under 0.9 and closed by the definition of 0.8, and the one opened under that.
+CLOSED_BY_IT = "alert-hot-a.html"
+OPENED_AFTER_IT = "alert-hot-a-after.html"
 
 
-def test_a_change_is_at_the_last_sample_before_it(
+def _thresholds(page: str) -> list[list[tuple[str, float]]]:
+    """Of the wide chart and the phone's: the title of each threshold line, and its length."""
+    return [
+        [
+            (
+                "".join(line.up().tagged("title")[0].children),
+                float(line.attrs["x2"]) - float(line.attrs["x1"]),
+            )
+            for line in chart.tagged("line")
+            if line.up().classes() == {"threshold"}
+        ]
+        for chart in tree(page).by_id("chart").walk()
+        if chart.classes() & {"wide", "narrow"}
+    ]
+
+
+def test_each_alert_on_either_side_of_a_change_is_held_to_its_own_threshold(
     rendered: dict[str, str],
 ) -> None:
-    """By hand: `written` defines `hot` with 0.8 (LSN 1846) after the sample at T0 + 90 s."""
-    page = tree(rendered[CHANGED_WHILE_OPEN])
-    bands = [
-        "".join(title.children).split(" · ", 1)[1]
-        for band in page.by_id("strip").having("class", "band")
-        for title in band.tagged("title")
-    ]
-    day = "2025-11-24T"
-    assert (
-        bands
-        == [
-            f"LSN 856 to 1846 · data clock, {day}16:00:15Z to {day}16:01:30Z",
-            f"LSN 1846 to 2536 · data clock, {day}16:01:30Z to {day}16:02:00Z",
-        ]
-        * 2
-    )
-    for chart in (n for n in page.by_id("chart").walk() if n.classes() & {"wide", "narrow"}):
-        first, second = (
-            line for line in chart.tagged("line") if line.up().classes() == {"threshold"}
-        )
-        assert first.attrs["x2"] == second.attrs["x1"]
-        # 75 s of 0.9, then 30 s of 0.8.
-        wide = [float(n.attrs["x2"]) - float(n.attrs["x1"]) for n in (first, second)]
-        assert wide[0] == pytest.approx(wide[1] * 2.5, abs=0.5)
+    """By hand: the alert before fired at T0 + 15 s, and `hot` is defined with 0.8 after the
+    sample at T0 + 90 s; the one after fired at T0 + 105 s and resolved at T0 + 120 s."""
+    for name, check in (
+        (CLOSED_BY_IT, hot()),
+        (OPENED_AFTER_IT, hot(0.8)),
+    ):
+        title = f"{check.identity}: threshold {check.threshold}"
+        lines = _thresholds(rendered[name])
+        assert len(lines) == 2, name
+        for drawn in lines:
+            [(said, length)] = drawn
+            assert said == title, name
+            assert length > 0, name
+        [section] = tree(rendered[name]).having("id", "definitions")
+        items = section.having("data-identity")
+        assert [item.attrs["data-identity"] for item in items] == [check.identity], name
 
 
 def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
     rendered: dict[str, str],
 ) -> None:
-    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2536,
+    """By hand, from the samples `written` gives and the closing in the audit's facts: LSN 2629,
     by the 0.2 at T0 + 120 s, under 0.8. The 0.85 before it is above that."""
-    layouts = tree(rendered[CHANGED_WHILE_OPEN]).having("data-edge", "resolve")
+    layouts = tree(rendered[OPENED_AFTER_IT]).having("data-edge", "resolve")
     assert len(layouts) == 2
     for svg in layouts:
         assert svg.attrs["data-check"] == "threshold 0.8"
@@ -282,8 +304,8 @@ def test_a_resolving_diagram_is_drawn_by_the_rule_that_closed_the_alert(
             )
             for column in svg.having("data-value")
         ] == [
-            ("1764000105000", "0.85", "FIRE", ".", None),
-            ("1764000120000", "0.2", "OK", "○", "2536"),
+            ("1764000105000", "0.85", "FIRE", "●", "2140"),
+            ("1764000120000", "0.2", "OK", "○", "2629"),
             ("1764000135000", "0.2", "OK", ".", None),
             ("1764000150000", "0.2", "OK", ".", None),
         ]
@@ -305,7 +327,7 @@ def test_an_alert_s_page_shows_the_recorded_definition_with_no_config(tmp_path: 
         caught_up(live)
         page = page_of(live, f"/alerts/hot/{group_key(Labels.of({'host': 'a'}))}/{lsn}")
     [section] = [s for s in tree(page).walk() if s.attrs.get("id") == "definitions"]
-    assert f"{hot().identity} · definition from the config" in page
+    assert hot().identity in page
     assert '"threshold": 0.9' in section.text()
     assert "0.95 &gt; 0.9" in page
     assert "not recorded" not in page
@@ -401,8 +423,8 @@ def test_a_query_that_is_behind_never_lacks_a_definition(shard: Path) -> None:
                 if (answer := live.check(name)) is None:
                     continue
                 assert answer["definitions"]
-                for identity, entry in answer["definitions"].items():
-                    assert entry["note"] is None, (steps, identity)
+                for entry in answer["definitions"]:
+                    assert entry["note"] is None, (steps, entry)
                     seen += 1
     assert steps > 15
     assert seen > 40
@@ -412,21 +434,24 @@ def test_a_removed_check_is_still_shown_with_its_definition(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     data = tmp_path / "data"
-    define(data, hot())
+    [lsn] = define(data, hot())
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
-    recorded = {"definition": hot().definition(), "source": "config", "note": None}
+    recorded = {
+        "identity": hot().identity,
+        "lsn": lsn,
+        "definition": hot().definition(),
+        "note": None,
+    }
     with query_of(data) as live:
         caught_up(live)
         answer = answer_of(live, "/api/checks/hot")
         assert (answer["section"], answer["live_identity"]) == ("removed", None)
-        assert answer["definitions"] == {hot().identity: recorded}
+        assert answer["definitions"] == [recorded]
         assert "&gt; 0.9 on temp, per host" in page_of(live, "/checks/hot")
-    assert json.loads(explained(capsys, data, "hot", "--json"))["definitions"] == {
-        hot().identity: recorded
-    }
+    assert json.loads(explained(capsys, data, "hot", "--json"))["definitions"] == [recorded]
 
 
 @pytest.mark.parametrize("command", [["query"], ["explain", "hot"]], ids=["query", "explain"])
@@ -448,8 +473,8 @@ def test_query_and_explain_take_no_config(
 
 def test_an_explorer_reads_the_definitions_on_disk(tmp_path: Path) -> None:
     data = tmp_path / "data"
-    define(data, CPU_90, UP)
+    first, second = define(data, CPU_90, UP)
     with open_explorer(data) as explorer:
         explorer.refresh()
-        assert explorer.definition(CPU_90_IDENTITY) == CPU_READ
-        assert explorer.definition(UP_IDENTITY) == UP_READ
+        assert explorer.definition(first) == CPU_READ
+        assert explorer.definition(second) == UP_READ

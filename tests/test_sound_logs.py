@@ -281,7 +281,7 @@ def test_a_start_after_a_crash_cut_at_any_write_or_delete_is_made_good_by_the_ne
         kept = {lsn: e for s in starts_of(m) for lsn, e in lineage_by_hand(m, s).items()}
         assert kept == {lsn: facts[lsn] for lsn in held}
         assert held <= cataloged(m)
-        verify_log(m, None)
+        verify_log(m)
 
     def cut_again(m: MemoryMedium) -> None:
         facts = {lsn: e for s in starts_of(m) for lsn, e in lineage_by_hand(m, s).items()}
@@ -327,7 +327,7 @@ def test_a_first_start_cut_twice_at_any_write_or_delete_is_followed_by_one_that_
         with store_on(m, clock) as store:
             write(store, clock, "a", written)
         assert samples(m) == written
-        verify_log(m, None)
+        verify_log(m)
 
     def again(m: MemoryMedium) -> None:
         for n in range(1, 100):
@@ -466,7 +466,7 @@ def test_verify_never_refuses_a_log_that_ingest_works_on_under_it() -> None:
         for when in range(at % STRIDE, 200, STRIDE):
             beside = _Beside(states, at, when, jump=(1, 3, 8, 20)[(at // STRIDE + when) % 4])
             with contextlib.suppress(LogKeptMoving):
-                verify_log(beside, None)
+                verify_log(beside)
             assert beside.left_open == []
             if len(beside.calls) <= when:
                 break

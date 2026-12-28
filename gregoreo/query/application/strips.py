@@ -2,18 +2,13 @@
 spans.
 
 **An episode's strip** shares the chart's axis, data time over the chart's
-[start, end), in three lanes:
+[start, end), in two lanes:
 
-- version: one band per identity (name@version) the episode was held
-  under, in neutral hues (svg.NEUTRAL_HUES), never a state colour; a
-  marker at each change of version, labelled old→new where there is room
-  for it (chart_text.py, `beside`); a definition not recorded is hatched
-  and says so;
 - state: what the decisions made it (ok, firing, and pending and
   resolving once facts of them exist), quarantined where a quarantine
   held it; nothing after a removal closed it: nothing evaluates it;
-- events: the decisions (with their inputs), the check's definitions and
-  its removal, the deliveries (with how
+- events: the decisions (with their inputs), the definition or the
+  removal that closed it, the deliveries (with how
   often each went out), delivery failed and restored, quarantines, and
   scraping leader changes (muted: context, not cause).
 
@@ -37,8 +32,6 @@ import itertools
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.chart_text import Box, beside
 from gregoreo.query.application.evidence import (
     CheckAnswer,
     DeliveryRow,
@@ -61,21 +54,18 @@ from gregoreo.query.application.placing import (
     place_notes,
     placed,
     placed_title,
-    version_changes,
     when,
 )
 from gregoreo.query.application.svg import (
     BACKGROUND,
     LEAST_SCALE,
     MUTED,
-    NEUTRAL_HUES,
     PROBLEM,
     STATE_COLOURS,
     TEXT,
     YELLOW,
     defs,
     esc,
-    label_fits,
     plot_x,
     px,
     segment,
@@ -92,7 +82,6 @@ __all__ = [
     "history_spans",
     "placed",
     "state_spans",
-    "version_spans",
     "when",
 ]
 
@@ -119,18 +108,14 @@ def episode_strip(
     end: int,
     width: int,
     *,
-    versions: bool = True,
     ident: str = "strip",
     hatches: bool = True,
     places: Mapping[int, int],
 ) -> str:
-    """The episode's three lanes on [start, end) of data time, on the plot of a
-    chart `width` wide (its gutter left blank); without the version lane
-    when `versions` is false (the page draws it only when the version
-    changed inside the window: one band that says the one version the
-    header names is noise). `ident` names its title (a page with two
+    """The episode's two lanes on [start, end) of data time, on the plot of a
+    chart `width` wide (its gutter left blank). `ident` names its title (a page with two
     layouts gives each its own). `places`: `sample_places` (placing.py)."""
-    facts, notes = placed(evidence, places), place_notes(evidence, places)
+    facts = placed(evidence, places)
     decisions = {
         row["lsn"]: t for t, row in facts if row["kind"] in ("transition", "check_removed")
     }
@@ -145,66 +130,9 @@ def episode_strip(
     def at(value: float) -> str:
         return share(value, width)
 
-    def _short(identity: str) -> str:
-        """name@version as @version, cut to 8: the band's text; the title has it whole."""
-        _, _, version = identity.rpartition("@")
-        return f"@{version[:8]}"
-
-    # Reads the strip's `y` when called: the bands are drawn while it is the
-    # version lane's, before the strip moves it down lane by lane.
-    def _version_band(band: Span) -> tuple[str, str]:
-        """A version's band, for the stretched plot, and its word (and its chip),
-        at the page's size (`episode_strip`). A band whose definition was not
-        recorded is hatched, so it is drawn whole at the page's size (svg_parts.py,
-        "A hatch keeps its angle")."""
-        identity = band.kind
-        entry = evidence["definitions"].get(identity)
-        known = entry is not None and entry["definition"] is not None
-        index = (
-            list(evidence["definitions"]).index(identity)
-            if identity in evidence["definitions"]
-            else 0
-        )
-        x0, x1 = x(band.start), x(band.end)
-        band_width = max(x1 - x0, 1.0)
-        word = _short(identity) if known else f"{_short(identity)} definition not recorded"
-        # A word that does not fit its band at the least scale would stand on the next
-        # band's. It is cut to a sign, and a sign with no room is left out, the band's title
-        # having the word whole. "?" is always drawn: that a definition is missing is news.
-        room = band_width * LEAST_SCALE
-        text = word if label_fits(word, room) else ("@" if known else "?")
-        if known and not label_fits(text, room):
-            text = ""
-        fill = NEUTRAL_HUES[index % len(NEUTRAL_HUES)] if known else "url(#hatch-unknown)"
-        note = "" if known else " · definition not recorded"
-        title = (
-            f"{identity}{note} · {band.title} · data clock,"
-            f" {iso_time(band.start)} to {iso_time(band.end)}"
-        )
-        chip = ""
-        ink = BACKGROUND
-        if not known:
-            ink = TEXT
-            chip = (
-                f'<rect x="{share(x0 + 1, width)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
-                f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
-            )
-        place = px if known else (lambda value: share(value, width))
-        drawn = (
-            f'<g class="band"><title>{esc(title)}</title>'
-            f'<rect x="{place(x0)}" y="{px(y)}" width="{place(band_width)}" height="{LANE}"'
-            f' fill="{fill}"/></g>'
-        )
-        said = (
-            f'{chip}<text x="{share(x0 + 3, width)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
-            f"{esc(text)}</text>"
-        )
-        return (drawn, said) if known else ("", drawn + said)
-
-    lane = (LANE + GAP + 12) if versions else 0
-    height = 2 * LANE + 3 * GAP + lane
-    # As the chart (svg_parts.py, "A picture at the page's size"): the bands and
-    # the segments on a stretched plot, every word and icon at the page's
+    height = 2 * LANE + 3 * GAP
+    # As the chart (svg_parts.py, "A picture at the page's size"): the
+    # segments on a stretched plot, every word and icon at the page's
     # size over it.
     plot = [f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
     # A group, not one image: each segment and each event mark is an image of
@@ -214,30 +142,12 @@ def episode_strip(
     parts = [
         f'<svg class="strip" width="100%" height="{height}" role="group"'
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
-        f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
+        f'<title id="{ident}-title">The episode by data time: states, events</title>',
         # The hatches, for what is hatched: drawn at the page's size, never on
         # the plot (svg_parts.py, "A hatch keeps its angle").
         defs() if hatches else "",
     ]
     y = GAP
-    for band in version_spans(evidence, facts, end, places) if versions else ():
-        drawn, said = _version_band(band)
-        plot.append(drawn)
-        parts.append(said)
-    # A change's words are in its event mark's title too, so one with no room is left out.
-    labelled: list[Box] = []
-    changed = version_changes(evidence, facts) if versions else ()
-    for t, row, change in ((t, row, row["change"]) for t, row in changed if row["change"]):
-        label = f"{_short(change['from'])}→{_short(change['to'])}"
-        if (place := beside(x(t), 0, f"▲ {label}", y + LANE + 10, labelled, width)) is not None:
-            # The arrow is at the end that touches the change's place.
-            said = f"▲ {label}" if place[1] == "start" else f"{label} ▲"
-            parts.append(
-                f'<g class="mark change wall"><title>{esc(placed_title(row, words(row), notes))}'
-                f'</title><text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}"'
-                f' text-anchor="{place[1]}">{esc(said)}</text></g>'
-            )
-    y += lane
     for i, span in enumerate(state_spans(evidence, facts, start, end, places)):
         drawn, said = segment(
             span.kind,
@@ -305,31 +215,6 @@ def episode_strip(
     return "".join(parts)
 
 
-def version_spans(
-    evidence: EvidenceAnswer,
-    facts: list[tuple[int, EpisodeFact]],
-    end: int,
-    places: Mapping[int, int],
-) -> list[Span]:
-    """One band per identity held, from the opening (or the change to it) to
-    the next change (or the closing, or the end)."""
-    opened, closed = evidence["opened"], evidence["closed"]
-    current, since, since_lsn = opened["identity"], opened["at"], opened["lsn"]
-    spans: list[Span] = []
-    for t, row in version_changes(evidence, facts):
-        spans.append(Span(since, t, current, f"LSN {since_lsn} to {row['lsn']}"))
-        current, since, since_lsn = row["identity"], t, row["lsn"]
-    if closed is None:
-        until, until_lsn = end, f"now (LSN {evidence['lsn']})"
-    elif current != closed["identity"]:
-        # The version that closed it ran for none of the alert's time.
-        return spans
-    else:
-        until, until_lsn = place_at(closed["lsn"], facts, places), str(closed["lsn"])
-    spans.append(Span(since, until, current, f"LSN {since_lsn} to {until_lsn}"))
-    return spans
-
-
 def state_spans(
     evidence: EvidenceAnswer,
     facts: list[tuple[int, EpisodeFact]],
@@ -367,7 +252,7 @@ def state_spans(
         out.append(over)
         return sorted(out, key=lambda s: (s.start, s.end))
 
-    notes = place_notes(evidence, places)
+    notes = place_notes(places)
     marks: list[tuple[int, str, str]] = []  # (time, state, title)
     transitions = [(t, row) for t, row in facts if row["kind"] == "transition"]
     closed = evidence["closed"]
@@ -393,8 +278,7 @@ def state_spans(
     spans: list[Span] = []
     for (t, state, title), (next_t, _, _) in zip(marks, [*marks[1:], (end, "", "")], strict=True):
         if spans and spans[-1].kind == state:
-            # The same state again (a version change's announcement keeps the
-            # alert FIRING): one segment, titled by the decision that began it.
+            # The same state again: one segment, titled by the decision that began it.
             last = spans.pop()
             spans.append(Span(last.start, next_t, state, last.title))
         else:
@@ -414,7 +298,7 @@ def events(
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no
     data time of its own (placed, not timed: the module docstring)."""
-    notes = place_notes(evidence, places)
+    notes = place_notes(places)
 
     def _marks() -> list[tuple[int, str, str, str, Row]]:
         out: list[tuple[int, str, str, str, Row]] = []

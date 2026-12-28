@@ -1,10 +1,26 @@
 # A shard written by another revision
 
-`config/` was written on 2026-12-26, `data/` on 2026-12-27 by ad846ce6, the first revision with the snapshot version 10
-and the audit format 6. The one of the versions before, of c19f98bd, is `tests/fixtures/snapshot-v9/`, which is refused.
-Its `deliver` found no room for its first line and ended, and nobody started it again. So four notifications are owed
-and the delivery problem is open. Each format is there: the WAL with its snapshots (version 10), three `.col` files (1),
-the catalog and the audit (6). The check's definition is a fact of the log, and in the snapshots.
+`config/` was written on 2026-12-26. `data/` was written on 2026-12-28 by cfa40f3c, the first revision whose snapshots,
+of version 11, have no count of closed checks. The one of an older version, of c19f98bd, is
+`tests/fixtures/snapshot-v9/`, which is refused.
+The `deliver` of `data/` found no room for its first line and ended, and nobody started it again. So four notifications are owed
+and the delivery problem is open. Each format is there: the WAL with its snapshots (version 11), three `.col` files (1),
+the catalog and the audit (7). The check's definition is a fact of the log, and in the snapshots.
+That revision read it from a file of `config/`, which is not there any more, as no revision reads one now:
+
+```json
+{
+  "type": "threshold",
+  "name": "hot",
+  "matcher": {
+    "__name__": "temp"
+  },
+  "threshold": 0.9,
+  "independent_by": [
+    "host"
+  ]
+}
+```
 
 `tests/test_directory_of_the_release_before.py` serves a copy of it. When a format's version is raised, that test fails
 on purpose, as no reader of an older one is kept (ADR 0042). Then replace `data/` by one that the first revision with the
@@ -76,6 +92,8 @@ for process in (gateway, ingest):  # in this order
 
 ## What changes with a new one
 
+- The check is reported through the port once `ingest` listens, before the first request: `report` in
+  `tests/bundling.py` does it, given the socket, the data directory and the check above.
 - `START`, here and in the test. The samples must lie near the wall clock of the day it is made: `ingest` refuses one
   more than 10 minutes ahead of it (`future_margin`) or older than the retention (15 days). The last is 9 min 45 s after
   `START`. `NEXT` in the test follows from `START`.

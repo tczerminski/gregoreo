@@ -9,6 +9,7 @@ gateway's about ids (docs/adr/0083).
 from collections.abc import Callable
 
 from gregoreo.deliver.application.ports import Blamed
+from gregoreo.facts.domain.bundle import Accepted, Refused
 from gregoreo.facts.domain.port import (
     BLAMING_CODES,
     Acknowledged,
@@ -31,10 +32,10 @@ class PortReports:
     def __init__(self, connect: Callable[[], PortConnection]) -> None:
         self._connect = connect
         self._connection: PortConnection | None = None
-        self._reported = 0  # the number of the stream's last fact settled
+        self._reported = 0  # the number of the stream's last report settled
 
     def settle(self, frame: ReportedDelivered | ReportedDeliveryFailed) -> bool:
-        facts = len(frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures)
+        reports = len(frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures)
         acknowledged = False
         try:
             # An `ingest` that was started again since the last frame costs no try.
@@ -46,7 +47,8 @@ class PortReports:
             # and may be that this frame is to blame. So it is read all the same.
             self._connection.send(frame)
             while not isinstance(heard := self._connection.receive(), Acknowledged):
-                if heard is None:
+                # The answers to a bundle are none to this frame: a bug on one side.
+                if heard is None or isinstance(heard, Accepted | Refused):
                     return False
                 if isinstance(heard, StreamEnded):
                     if heard.code in BLAMING_CODES:
@@ -54,9 +56,9 @@ class PortReports:
                     return False
             # Each of these is a bug on one side, and no word on the frame.
             if (
-                heard.up_to != self._reported + facts
+                heard.up_to != self._reported + reports
                 or heard.series
-                or not all(1 <= refusal.place <= facts for refusal in heard.refused)
+                or not all(1 <= refusal.place <= reports for refusal in heard.refused)
             ):
                 return False
             self._reported = heard.up_to

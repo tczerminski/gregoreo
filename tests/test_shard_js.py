@@ -58,9 +58,10 @@ from tests.audit_entries import (
     running,
 )
 from tests.board_tools import Node, as_json, tree
-from tests.explain_store import WALL, Switch, hot, shard_config
+from tests.explain_store import WALL, B, Switch, hot, shard_config
 from tests.page_tools import arrive_older
-from tests.sent_store import change_version, delivered
+from tests.sent_store import delivered
+from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_fragments import folded, page_of
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
@@ -409,14 +410,15 @@ FAILED = DeliveryFailedEntry(3, DeliveryFailed("cpu", V1, WEB, 2, DOWN, 30))
 
 
 def a_delta(tmp: Path) -> tuple[str, list[dict[str, Any]], set[str]]:
-    """The page of an alert that was sent, the delta after its check changed its
-    version and the receiver went down, and the keys of the rows whose words that
+    """The page of an alert that was sent, the delta after another alert of its check
+    fired and the receiver went down, and the keys of the rows whose words that
     delta changes (or that are new). A failure alone changes only the banner: an
     alert nobody was told of is not sent before delivery fails too."""
     data = delivered(tmp)
-    with explored(data, shard_config(hot(0.8))) as explorer:
+    with explored(data, shard_config(hot())) as explorer:
         before = page_of(explorer.view, definition=explorer.definition)
-        change_version(data, Switch())
+        with open_disk_store(data, [hot()], Switch(), lambda: WALL) as store:
+            store.append(B, 2_000, 0.95)
         rows = explorer.refresh()
         fragments = delta_fragments(explorer.view, rows, explorer.definition)
     old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
@@ -442,14 +444,15 @@ def keyed(answer: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def test_a_delta_marks_the_rows_it_changed_once(tmp_path: Path) -> None:
-    """The banner it opened, the alert now not sent, its check's count: each
+    """The banner it opened, the new alert that was not sent, its check's count: each
     marked `data-changed` after the swap, and unmarked once its moment is
     over, with no timer left."""
     before, sections, changed = a_delta(tmp_path)
     assert {key[:2] for key in changed} >= {"p-", "a-", "c-"}, changed
     shown = (tree(before), *(tree(json_html(section)) for section in sections))
     said = [n.attrs["data-sent"] for page in shown for n in page.having("data-sent")]
-    assert said == ["yes", "no"]
+    assert said == ["yes", "yes", "no"]
+    assert len([key for key in changed if key.startswith("a-")]) == 1
     steps = [["oob", section] for section in sections]
     steps += [["query", "[data-changed]"], ["advance"], ["query", "[data-changed]"], ["pending"]]
     [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})

@@ -10,11 +10,13 @@ shard per process, one `ingest` per data directory.
 - `domain/`: the series registry (`registry.py`, `SeriesRegistry`), the
   aggregate that admits a sample into its series and holds the hot tail in
   memory, the rules a sender's labels pass first (`label_rules.py`,
-  `normalize_labels`), and the lifecycle of a check's name (`defined_checks.py`,
-  `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
+  `normalize_labels`), the rule by which a bundle is judged (`entities.py`,
+  `Entities`, [below](#the-facts-of-a-bundle)), and the lifecycle of a check's name
+  (`defined_checks.py`, `DefinedChecks`, [below](#the-lifecycle-of-a-checks-name)).
 - `application/`: the store (`store.py`, `TimeSeriesStore`), its port to the
   log (`ports.py`), a batch's
-  admission (`admission.py`), the checks' decisions on it (`deciding.py`),
+  admission (`admission.py`), the checks' decisions on it (`deciding.py`), a bundle before its
+  record and after it (`bundles.py`), the checks that run (`lives.py`, `Lives`),
   the ingest port's side of one connection, each frame one call of the store (`stream.py`,
   `Stream`), and the shard's config (`config.py`, `load_config`).
 - `infrastructure/`: the log's writer (`log_writer.py`, `LogWriter`),
@@ -44,10 +46,9 @@ It writes the shard's log in `--data` through `LogWriter`
 [0075](../../docs/adr/0075-a-log-reader-and-a-log-writer.md)): the WAL's segments, the series
 catalog, a snapshot at each segment's start, and `audit.log`, written
 after each WAL write and before the write is acknowledged. It reads its
-config from `--config`, at a start: that is where the checks come from. A start writes
-the removal of each check that the config no longer has, then the definition of each one
-that is not in force (below), so no reader of the log needs the config to know what runs and
-by what rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)). At `--socket` it makes
+settings from `--config`, at a start. No check is there: the log says what runs and by what
+rule (ADR [0085](../../docs/adr/0085-a-checks-definition-is-a-fact.md)), and a start writes no
+fact about a check but the quarantine of one that it found out of order. At `--socket` it makes
 a socket file, which holds nothing
 and stays after a stop. Every other process reads what it writes, read-only.
 
@@ -65,14 +66,40 @@ so it needs the codec as long as `ingest` does either. Two more are in
 Every fact of a bundle goes through `Entities` (`domain/entities.py`), live and at a replay. It hands the
 fact to the lifecycle of its entity, today `DefinedChecks`, and keeps the *newest end*: the LSN of the
 last fact that ended an entity. The snapshot holds it, so it is known after retention deleted that
-fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)). Nothing asks for it
-yet; the port will, once a client reports bundles (planned).
+fact (ADR [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
+
+A bundle that a client reports is judged first (`Entities.judge`), so that a repeat undoes nobody's
+change (ADR [0088](../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)). The
+answer is what to write, with what each fact will cite, or every refusal; nothing changes. The rules, in
+their order, are in
+[port.md](../facts/docs/port.md#how-ingest-judges-a-bundle). They stand there once for every kind of
+fact: a new kind is a row of `BUNDLE_FACTS` and a `Lifecycle`. A rule across entities would need a
+step of its own in `judge`, and an end that nobody reports has to move the newest end as well (the
+ADR's Consequences).
+
+The store's `report_bundle` does the rest, in this order:
+
+1. `judge`, and whether one record has room for what is to be written (12). A refused bundle ends
+   here, with nothing changed;
+2. one record of the log, synced;
+3. each fact in the order of the bundle: it goes through `Entities`, the life of the check it ends is
+   over and its alerts are closed, and the check it defines begins to judge
+   (ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+   A check that raises as it begins adds its quarantine, a record of the log with a sync of its own;
+4. one audit of the facts, the closings and those quarantines, in several records if it is over
+   65,535 bytes;
+5. the answer: an LSN for each report, 0 for a removal of what is not in force.
+
+A bundle of nothing new is judged and answered, with no read and no write. The port's `Stream` hands
+over the frame of a bundle as it came, in its place among the others, and makes ACCEPTED or REFUSED of
+the answer. It knows nothing of checks. What the bundle changed in the store's state is told before.
 
 ## The lifecycle of a check's name
 
 `DefinedChecks` holds which definition of each name is in force (ADR
-[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). `define` and
-`remove` say which fact a request is, or refuse it, and `apply` moves the name:
+[0086](../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)). It tells
+`Entities.judge` what is in force and which event a report becomes (`event`), and `apply`
+moves the name:
 
 ```mermaid
 stateDiagram-v2
@@ -81,39 +108,58 @@ stateDiagram-v2
   DEFINED --> UNDEFINED : CheckRemoved
 ```
 
-A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news, and
-`define` writes nothing for them. It cites the LSN of the definition it replaces (signature
-`replacing`), one from `UNDEFINED` cites nothing (`reported`), and a `CheckRemoved` cites the
-LSN of the definition it ends. A fact that cites anything else is refused (ADR
+What a client reports moves the name, or does not:
+
+| The name is | Reported | REPLACES | |
+|---|---|---|---|
+| `UNDEFINED` | a definition | 0 | `CheckDefined`, if nothing ended since the client read; else refused (19) |
+| `UNDEFINED` | a definition | an LSN | refused (15) |
+| `UNDEFINED` | a removal | an LSN | so already, nothing written |
+| `DEFINED` | the definition in force | any | so already, nothing written; refused (16) if this release does not implement its semantics |
+| `DEFINED` | another definition, a removal | the LSN in force | `CheckDefined`, `CheckRemoved` |
+| `DEFINED` | another definition | 0 | refused (15) |
+| `DEFINED` | another definition, a removal | another LSN | refused (15) |
+| either | a removal | 0 | refused (16) |
+
+An LSN beyond the end of the log is refused (15) in every row. A definition that is not valid is refused
+(16) before the table is asked, and so is one of the version in force with other bytes, which only a
+collision of hashes gives.
+
+A `CheckDefined` in `DEFINED` is of other bytes: those in force already are no news. It cites the
+LSN of the definition it replaces (signature `replacing`), one from `UNDEFINED` cites nothing
+(`reported`), and a `CheckRemoved` cites the LSN of the definition it ends. A fact that cites
+anything else is refused (ADR
 [0087](../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)).
-A name past the 100,000th is refused by `define` alone, so a log written under a higher
-limit is still read.
+At most 100,000 names may be defined, and all definitions together may have 33,554,432 bytes. A
+bundle that would leave more is refused (`room`, 18), unless it leaves no more than there was. `apply`
+never asks, so a log written under higher limits is still read.
 
-At a start the store asks it what the config changes (`changes`), after the replay and before the
-first write, so a config with too many checks is refused with the log as it was. Then it writes
-the facts as bundles, as many to a record as fit (`Log.fits`): the removals by name, then the
-definitions by name. A name that gets another version has the definition alone. At the LSN of each,
-the version it ends is closed (`CheckClosing`), and the one it begins announces its alerts that
-fire. A start with the checks that are in force writes nothing.
+At the LSN of each fact the version it ends is closed (`CheckClosing`), with nothing held of its
+alerts any more, and the one it begins judges the samples after it
+(ADR [0089](../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+The checks themselves are built from the definitions in the log (`Lives`), live and at a start.
 
-For each record, before the next: one write and one sync of the log; the quarantines of its checks
-that raised as they came; and one audit of all that, in several records if it is over 65,535 bytes.
-1,000 checks of 250 bytes are 4 records of the log and 7 of the audit. A cut leaves whole records, and
-the next start writes the rest.
+A bundle is one write and one sync of the log; the quarantines of its checks that raised as they
+came; and one audit of all that, in several records if it is over 65,535 bytes. 257 checks of 250
+bytes fill a record.
 
 ## Ports and adapters
 
 - In: the ingest port on a Unix domain socket, the only way in. Its protocol is
   [port.md](../facts/docs/port.md) (why it is so: ADR
   [0079](../../docs/adr/0079-the-ingest-port-is-a-stream-of-facts.md)). It takes samples,
-  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP, and
-  deliveries, which [`deliver`](../deliver/README.md) reports.
-  Planned: the other processes report their facts through it.
+  which the [gateway](../gateway/README.md) reports for the senders that speak HTTP,
+  deliveries, which [`deliver`](../deliver/README.md) reports, and bundles of definitions and
+  removals of checks, which a person reports with [`gregoreo checks`](../define/README.md).
+  Planned: the other processes send their reports through it.
 - Inside, for delivery: `report_delivered` and `report_delivery_failed` of the store, the
   only way a delivery enters the log (ADR
   [0082](../../docs/adr/0082-delivered-names-its-notifications.md)). The ingest port
   calls them for a client's frame. Each refuses by itself a report that names nothing
   owed or that no record can hold.
+- Inside, for checks: `report_bundle` of the store takes the definitions and removals of a
+  running shard from the port ([above](#the-facts-of-a-bundle)), and `defined` says which are in
+  force.
 - Out: nothing. `ingest` sends no notification: an alert stays owed until a client
   reports it delivered (ADR 0032).
 - Inside: the store's log port, `EventLog[Encoded]`

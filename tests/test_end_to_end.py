@@ -21,7 +21,7 @@ from typing import IO, Any
 
 import pytest
 
-from gregoreo.ingest.application.config import load_config
+from tests.given_checks import check_from, give
 from tests.ingest_process import ROOT, Gateway, IngestProcess, series
 from tests.proc import threads
 from tests.test_query_http import get
@@ -41,15 +41,15 @@ TORN = b'{"notification":"alert_transition","audit_off'
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     return directory
 
 
 @pytest.fixture
-def data(tmp_path: Path) -> Path:
+def data(tmp_path: Path, config: Path) -> Path:
     directory = tmp_path / "data"
     directory.mkdir()
+    give(config, directory, CHECK)
     return directory
 
 
@@ -163,7 +163,7 @@ def expected(version: str, states: tuple[str, str], timestamp: int, value: float
 def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
     tmp_path: Path, config: Path, data: Path, gateway: Gateway
 ) -> None:
-    [check] = load_config(config).checks
+    check = check_from(CHECK)
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, gateway.path)
     deliver = start_deliver(data, journal, gateway.path)
@@ -202,7 +202,7 @@ def _restarted(
     """Two lines journaled, `deliver` stopped, `torn` appended to its journal, a
     third firing written, `deliver` started again: the journal's bytes split
     at each `\\n` (its last piece, after the final one, left out)."""
-    [check] = load_config(config).checks
+    check = check_from(CHECK)
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data, gateway.path)
     deliver = start_deliver(data, journal, gateway.path)
@@ -253,7 +253,7 @@ def test_deliver_started_before_ingest_journals_its_first_write(
     """`deliver` on a data directory no `ingest` has written yet: it follows
     an audit that does not exist, and journals the first firing once
     `ingest` has started and written it."""
-    [check] = load_config(config).checks
+    check = check_from(CHECK)
     journal = tmp_path / "journal.jsonl"
     deliver = start_deliver(data, journal, gateway.path)
     ingest = None

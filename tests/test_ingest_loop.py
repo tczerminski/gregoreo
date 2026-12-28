@@ -34,7 +34,6 @@ from gregoreo.facts.domain.checks import AlertTransition, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.port import LabelledSamples, LabelledSeries
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.port import serving
 from gregoreo.ingest.adapters.port.port_server import PortServer, listen
 from gregoreo.ingest.application.admission import BatchResult
@@ -42,10 +41,17 @@ from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background
 from tests.delivering import delivering
 from tests.ingest_process import ROOT
-from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
+from tests.port_client import NO_REPORTS, PortClient, labelled, socket_directory
 from tests.serving import WAIT, Exited, Gate, Samples, closes_of, exited, raising
 from tests.serving_port import Compaction, serving_port
-from tests.stores import copied, disk_events, fd_path, memory_events, open_disk_store
+from tests.stores import (
+    copied,
+    disk_events,
+    fd_path,
+    memory_events,
+    open_disk_store,
+    open_memory_store,
+)
 from tests.test_broad_handlers import Dies
 
 _LOGGER = "gregoreo.ingest.adapters.port.serving"
@@ -309,7 +315,7 @@ def test_a_failed_log_ends_the_round_for_the_clients_after_it() -> None:
     with serving_port(store, compactor=compaction) as served:
         clients = [served.client(), served.client()]
         for client in clients:
-            client.report(NO_FACTS)
+            client.report(NO_REPORTS)
         gate = Gate(store, then=raising(OSError(5, "Input/output error")))
         gate.release.set()
         _send_for_one_round(compaction, clients)
@@ -407,7 +413,7 @@ def test_stop_finishes_the_frame_in_hand_then_closes_the_store() -> None:
         in_hand, waiting = served.client(), served.client()
         # Both are taken, so that the round below finds the one frame that is there.
         for client in (in_hand, waiting):
-            client.report(NO_FACTS)
+            client.report(NO_REPORTS)
         gate = Gate(store)
         in_hand.send(labelled(1, "a", value=1.0))
         assert gate.entered.wait(WAIT)
@@ -431,7 +437,7 @@ def test_stop_finishes_the_round_in_hand() -> None:
     with serving_port(store, compactor=compaction) as served:
         clients = [served.client(), served.client()]
         for client in clients:
-            client.report(NO_FACTS)
+            client.report(NO_REPORTS)
         gate = Gate(store)
         _send_for_one_round(compaction, clients)
         assert gate.entered.wait(WAIT)

@@ -387,5 +387,5 @@ def test_a_closing_stands_for_what_it_superseded() -> None:
         lambda h: h.append({"a": 0.1, "b": 1.0}, takes=0),
         lambda h: h.restart(("moody",)),
     )
-    # Then `moody`, which is new, replays the samples there are, and tells of its own.
-    assert took == [("cpu", "a", True), ("cpu", None, False), ("moody@home", "b", True)]
+    # `moody`, which is new, says nothing of the samples there were.
+    assert took == [("cpu", "a", True), ("cpu", None, False)]

@@ -17,13 +17,17 @@ from gregoreo.facts.domain import (
     Labels,
     Projection,
     Recorded,
+    RetentionForced,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
 )
+from gregoreo.facts.domain.audit import RetentionEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import NotificationName, ReportedDelivery
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.explain_store import Receipts
 from tests.medium_tools import files
 from tests.stores import open_test_store
@@ -103,6 +107,81 @@ def test_one_that_raised_on_a_sample_is_not_fed_its_delivery() -> None:
     assert [q.projection for q in store.quarantined] == [raising]
     _delivered(store)
     assert fed == [("raising", kind) for kind in OF_A_SAMPLE[:2]]
+
+
+@pytest.mark.parametrize("kind", [SeriesDefined, SampleAppended, SeriesDropped])
+def test_a_fact_goes_to_the_checks_before_the_plain_projections(kind: type[DomainEvent]) -> None:
+    """Both raise at it, and what is out is listed in the order it went."""
+
+    class IllPlain(Plain):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            if isinstance(entry.event, kind):
+                raise KeyError(self.name)
+
+    class IllCheck(Check):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            super().apply(entry)
+            if isinstance(entry.event, kind):
+                raise KeyError(self.name)
+
+    plain, check = IllPlain("plain", []), IllCheck("hot", CPU, 0.9)
+    with open_test_store(MemoryMedium(), [plain, check], None, lambda: 1_234) as store:
+        store.append(CPU, 1, 1.0)
+        store.drop_series(CPU, "gone")
+        [first, second] = store.quarantined
+        assert isinstance(first.projection, IllCheck)
+        assert second.projection is plain
+        assert first.lsn == second.lsn
+
+
+def test_a_deletion_goes_to_each_plain_projection_and_to_no_check() -> None:
+    """To an `Observer` too, as it is about no series. And one that raises at it is taken out
+    while the others are still to be told, and keeps it from none."""
+    fed: list[tuple[str, int]] = []
+
+    def told(name: str, entry: Recorded[DomainEvent]) -> None:
+        if isinstance(entry.event, RetentionForced):
+            fed.append((name, entry.lsn))
+            if name == "raising":
+                raise KeyError(name)
+
+    class Told(Plain):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            told(self.name, entry)
+
+    class ToldObserver(Told, Observing):
+        pass
+
+    class ToldCheck(Check):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            super().apply(entry)
+            told(self.name, entry)
+
+    raising = Told("raising", [])
+    projections = [Told("a", []), raising, ToldObserver("b", []), Told("c", [])]
+    now = 1_000
+    with open_test_store(
+        MemoryMedium(),
+        [*projections, ToldCheck("hot", CPU, 0.9)],
+        None,
+        lambda: now,
+        segment_size=1,
+        retention=Retention(500),
+    ) as store:
+        for now in (1_000, 2_000, 3_000):  # each rolls, and deletes what is older than 500
+            store.append(CPU, now, 1.0)
+        [out] = store.quarantined
+        first, *later = [entry.lsn for entry in store.audit() if isinstance(entry, RetentionEntry)]
+        assert (out.projection, out.lsn) == (raising, first)
+        assert later
+        assert fed == [
+            *((name, first) for name in ("a", "raising", "b", "c")),
+            *((name, lsn) for lsn in later for name in ("a", "b", "c")),
+        ]
 
 
 def test_one_equal_to_one_that_raised_is_still_fed() -> None:
@@ -188,6 +267,17 @@ def test_one_that_is_quarantined_cannot_be_subscribed_again(
     store.append(CPU, 5, 1.0)
     _delivered(store)
     assert fed == before[0]
+
+
+def test_one_that_raises_at_a_sample_of_a_series_that_went_is_out_as_it_warms_up() -> None:
+    """The log has the sample still, and the store no labels of its series to tell it by."""
+    raising = Raising("raising", [])
+    with _opened() as store:
+        store.append(CPU, 1, POISON)
+        store.drop_series(CPU, "gone")
+        store.subscribe(raising)
+        [out] = store.quarantined
+        assert (out.projection, out.error.type, out.cause) == (raising, "KeyError", None)
 
 
 def test_one_equal_to_a_quarantined_one_can_be_subscribed() -> None:

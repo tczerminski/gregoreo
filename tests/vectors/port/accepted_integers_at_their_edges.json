@@ -1,0 +1,14 @@
+{
+  "name": "accepted integers at their edges",
+  "from": "ingest",
+  "bytes": "28 00 00 00 85 00 00 00 ff ff ff ff ff ff ff ff 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 ff ff ff ff ff ff ff ff 01 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACCEPTED",
+    "up_to": 18446744073709551615,
+    "lsns": [
+      9223372036854775808,
+      18446744073709551615,
+      1
+    ]
+  }
+}

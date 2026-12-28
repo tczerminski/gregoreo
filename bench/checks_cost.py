@@ -1,21 +1,27 @@
-"""What many checks cost a shard: warm-ups, the snapshot at a roll, and a restart.
+"""What many checks cost a shard: the snapshot at a roll, a restart, and a bundle that defines
+them.
 
 `python -m bench checks-cost` (docs/bench/checks-cost.md has the numbers of the full sizes)
 
-A check that comes to a running shard warms up: one pass over the hot tail, the newest
-closed segment and the active one. The rows:
+The rows, for each shard:
 
-- `W<n>`: n passes over a full hot tail, a check that matches every series and decides
-  nothing coming at each. Full is just before a roll, when a pass takes the longest. The
-  shard has no check in force: with some, a pass also reads their part of each segment's
-  snapshot, which it does not decode;
-- `W1 none`: one such pass of a check that matches no series;
-- `F<n>`: n bundles of definitions on a shard with no sample, and a pass after each. The
-  definitions are written by starts whose config has more checks each time, and neither
-  those starts nor the writes are counted;
 - `S <count>x<bytes>`: the snapshot a roll writes with that many checks in force, each
   defined in that many bytes, whose one series all of them match;
 - `R <count>x<bytes>`: a restart of that same shard.
+
+And one bundle, reported to a running store whose series have a sample each:
+
+- `D1`: it defines one check, which takes every series;
+- `D257`: 257 checks, which take one series each. As many as one record holds at 250 bytes a
+  definition; these are shorter;
+- `D-all`: 257 checks, each of which takes every series.
+
+And what a bundle of definitions of 250 bytes writes to the log, on a shard without a series:
+
+- `W1`, `W10`, `W257`: it defines so many checks. 257 are the most that one record holds.
+
+Of a bundle: `pairs`, of a new check and a series it takes, worked out and not measured;
+`apply_calls`, how often the checks were given anything; and the reads of the log.
 
 Reads and writes are those of the log's segments alone, counted at the medium's `FileOps`:
 bytes, calls and records. A start also reads the whole of `audit.log` and the series catalog,
@@ -26,8 +32,7 @@ any machine; `seconds` is that of the machine it ran on, with the files in the p
 (docs/adr/0046).
 
 A shard here has no segment older than its hot tail, so the rows cannot show that none is
-read: tests/test_checks_cost.py holds that for a pass, and `bench.recovery` measures a start
-by the closed segments there are.
+read: `bench.recovery` measures a start by the closed segments there are.
 """
 
 import itertools
@@ -35,33 +40,34 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from typing import Any, override
 
+from bench.defining import define
 from bench.ingest_syncs import SegmentOps
-from bench.recovery import EPOCH, SCRAPE, TTL_MS, build, scrape
-from gregoreo.facts.domain import CheckDefined, DomainEvent, Recorded
-from gregoreo.facts.domain.checks import Check, canonical
-from gregoreo.facts.domain.checks.decisions import Decision
+from bench.recovery import EPOCH, TTL_MS
+from gregoreo.facts.domain import DomainEvent, Recorded
+from gregoreo.facts.domain.bundle import Bundle
+from gregoreo.facts.domain.checks import Check, canonical, check_of
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
-from gregoreo.ingest import open_store
+from gregoreo.ingest import open_store, open_store_over
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.infrastructure.log_writer import LogWriter
 
 SEGMENT_SIZE = 64 << 20  # the config's default
-SERIES = 1_000
-PASSES = (1, 10)
-BUNDLES = 20
-PER_BUNDLE = 257  # of DEFINITION bytes: as many as one record of 64 KiB holds
-DEFINITION = 250
 # The most checks there may be; the greatest definitions, 32 MiB of them; and as many bytes in
 # the most checks.
 SHARDS = ((100_000, 250), (2_048, 16_384), (100_000, 335))
+# How many series a bundle's shard has. Not 100,000, a large shard's: 257 checks that each take
+# all of them are 25.7 million pairs, at some 270 bytes a pair about 7 GB.
+SERIES = 10_000
+_BUNDLED = 257
+_CPU = {"__name__": "cpu"}
 
 _MAX_LABEL_VALUE = 255
 _NEWEST_END, _COUNT = 8, 4  # bytes a snapshot's definitions begin with
@@ -102,8 +108,8 @@ def _cost(ops: SegmentReads, work: Callable[[], object]) -> dict[str, Any]:
     }
 
 
-def _config(segment_size: int, checks: Sequence[Check] = ()) -> Config:
-    return Config(Retention(TTL_MS), segment_size, tuple(checks))
+def _config(segment_size: int) -> Config:
+    return Config(Retention(TTL_MS), segment_size)
 
 
 def _matcher(size: int) -> dict[str, str]:
@@ -123,104 +129,13 @@ def _matcher(size: int) -> dict[str, str]:
 
 
 def _checks(count: int, matcher: Mapping[str, str]) -> list[Check]:
-    # New ones for each store: a check holds the state of the store it runs in.
     return [Check(f"c{n:05}", matcher, 0.5) for n in range(count)]
-
-
-def warm_ups(segment_size: int, series: int, passes: Sequence[int]) -> dict[str, dict[str, Any]]:
-    """The rows W."""
-
-    class CountingCheck(Check):
-        """A check that counts its decisions: a warm-up takes them from it, and drops them."""
-
-        made = 0
-
-        @override
-        def decided(self) -> list[Decision]:
-            decisions = super().decided()
-            self.made += len(decisions)
-            return decisions
-
-    with tempfile.TemporaryDirectory() as directory:
-        data = Path(directory)
-        at = build(data, 1, series, segment_size)
-        ops = SegmentReads()
-        with (
-            DiskMedium(data, base_of, ops=ops) as medium,
-            open_store(medium, _config(segment_size), lambda: EPOCH + at * SCRAPE) as store,
-        ):
-            # One scrape short of the size, so that the active segment does not roll.
-            active = max((data / "wal").iterdir())
-            size, grown = active.stat().st_size, 0
-            while size + grown < segment_size:
-                store.append_batch(scrape(at, series))
-                at += 1
-                grown = active.stat().st_size - size
-                size += grown
-            hot_tail = sum(file.stat().st_size for file in (data / "wal").iterdir())
-
-            def _row(name: str, count: int, metric: str) -> dict[str, Any]:
-                """`count` passes, a check that wants the series of `metric` coming at each."""
-                # Over every value (`scrape`), so that no check decides: decisions cost too.
-                checks = [
-                    CountingCheck(f"{name}-{n}", {"__name__": metric}, 1_000.0)
-                    for n in range(count)
-                ]
-
-                def _passes() -> None:
-                    for check in checks:
-                        store.subscribe(check)
-
-                return {
-                    "passes": count,
-                    "hot_tail_bytes": hot_tail,
-                    **_cost(ops, _passes),
-                    "series_held": min(len(check.states()) for check in checks),
-                    "decisions": sum(check.made for check in checks),
-                }
-
-            return {
-                "W1 none": _row("none", 1, "none"),
-                **{f"W{count}": _row(f"w{count}", count, "cpu") for count in passes},
-            }
-
-
-def first_definitions(segment_size: int, bundles: int, per_bundle: int) -> dict[str, Any]:
-    """The row F."""
-
-    class DefinitionsMet:
-        """A projection that counts the definitions it is given, each decoded by then.
-
-        Not a check, which a warm-up tells of none, though it reads and decodes the same."""
-
-        def __init__(self) -> None:
-            self.count = 0
-
-        def apply(self, entry: Recorded[DomainEvent]) -> None:
-            self.count += isinstance(entry.event, CheckDefined)
-
-    matcher, met = _matcher(DEFINITION), DefinitionsMet()
-    costs = []
-    with tempfile.TemporaryDirectory() as data:
-        for bundle in range(1, bundles + 1):
-            ops = SegmentReads()
-            config = _config(segment_size, _checks(bundle * per_bundle, matcher))
-            with (
-                DiskMedium(data, base_of, ops=ops) as medium,
-                open_store(medium, config, lambda: EPOCH) as store,
-            ):
-                costs.append(_cost(ops, partial(store.subscribe, met)))
-    return {
-        "passes": bundles,
-        "definitions": bundles * per_bundle,
-        **{key: sum(cost[key] for cost in costs) for key in costs[0]},
-        "definitions_decoded": met.count,
-    }
 
 
 def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[str, Any]]:
     """The rows S and R."""
     matcher = _matcher(size)
+    config = _config(1)
 
     def _snapshot_sizes(file: Path) -> dict[str, int]:
         """Of the snapshot this segment begins with, as it is in the file."""
@@ -244,17 +159,18 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
         }
 
     with tempfile.TemporaryDirectory() as data:
-        # The sample first, then the checks, which meet it as they warm up. So the roll is
-        # alone in what is timed; a sample that came last would roll in its own write.
+        # The sample first, then the checks, which follow its series from there on. So the roll
+        # is alone in what is timed; a sample that came last would roll in its own write.
         with (
             DiskMedium(data, base_of) as medium,
             open_store(medium, _config(SEGMENT_SIZE), lambda: EPOCH) as store,
         ):
             store.append_batch([(matcher, EPOCH, 0.0)])
+            define(store, _checks(count, matcher))
         ops = SegmentReads()
         with (
             DiskMedium(data, base_of, ops=ops) as medium,
-            open_store(medium, _config(1, _checks(count, matcher)), lambda: EPOCH) as store,
+            open_store(medium, config, lambda: EPOCH) as store,
         ):
             before = ops.writes
             seconds = _cost(ops, store.roll_and_retain)["seconds"]
@@ -267,25 +183,86 @@ def snapshot_and_restart(count: int, size: int) -> tuple[dict[str, Any], dict[st
             "seconds": seconds,
         }
         ops = SegmentReads()
-        config = _config(1, _checks(count, matcher))
         with DiskMedium(data, base_of, ops=ops) as medium:
             restart = _cost(ops, lambda: open_store(medium, config, lambda: EPOCH).close())
         restart["writes"] = ops.writes
     return snapshot, restart
 
 
-def run(
-    segment_size: int,
-    series: int,
-    passes: Sequence[int],
-    bundles: int,
-    per_bundle: int,
-    shards: Sequence[tuple[int, int]],
-) -> dict[str, dict[str, Any]]:
+def bundle(series: int, matchers: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """What a bundle of a check for each matcher costs, on a shard with `series` series."""
+    calls = itertools.count()
+
+    class _Counted(Check):
+        @override
+        def apply(self, entry: Recorded[DomainEvent]) -> None:
+            next(calls)
+            super().apply(entry)
+
+    def _counted(definition: bytes) -> Check:
+        check = check_of(definition)
+        return _Counted(check.name, check.matcher, check.threshold)
+
+    reports = tuple(
+        Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(Check(f"c{n:03}", matcher, 0.5)))
+        for n, matcher in enumerate(matchers)
+    )
+    ops = SegmentReads()
+    with tempfile.TemporaryDirectory() as data, DiskMedium(data, base_of, ops=ops) as medium:
+        log = LogWriter(medium, SEGMENT_SIZE)
+        with open_store_over(
+            log,
+            (),
+            lambda: EPOCH,
+            retention=Retention(TTL_MS),
+            scrapers=None,
+            check_of=_counted,
+        ) as store:
+            store.append_batch([({**_CPU, "host": f"h{n}"}, EPOCH, 0.0) for n in range(series)])
+            cost = _cost(ops, lambda: store.report_bundle(Bundle(log.log_id, log.end(), reports)))
+            if len(store.defined()) != len(reports):
+                raise AssertionError("the bundle was refused")
+    return {"apply_calls": next(calls), "reads": cost["reads"], "seconds": cost["seconds"]}
+
+
+def bundle_written(count: int) -> dict[str, Any]:
+    """What a bundle that defines `count` checks, each in 250 bytes, writes to the log."""
+    size = 250
+    reports = tuple(
+        Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, canonical(check))
+        for check in _checks(count, _matcher(size))
+    )
+    ops = SegmentReads()
+    with (
+        tempfile.TemporaryDirectory() as data,
+        DiskMedium(data, base_of, ops=ops) as medium,
+        open_store(medium, _config(SEGMENT_SIZE), lambda: EPOCH) as store,
+    ):
+        before = ops.written, ops.writes, ops.syncs
+        cost = _cost(ops, lambda: store.report_bundle(Bundle(store.log_id, 0, reports)))
+        if len(store.defined()) != count:
+            raise AssertionError("the bundle was refused")
+        return {
+            "definitions": count,
+            "definition_bytes": size,
+            "bytes_written": ops.written - before[0],
+            "writes": ops.writes - before[1],
+            "syncs": ops.syncs - before[2],
+            "seconds": cost["seconds"],
+        }
+
+
+def run(shards: Sequence[tuple[int, int]], series: int) -> dict[str, dict[str, Any]]:
     """Every row, by its name."""
-    rows = warm_ups(segment_size, series, passes)
-    rows[f"F{bundles}"] = first_definitions(segment_size, bundles, per_bundle)
+    rows = {}
     for count, size in shards:
         name = f"{count}x{size}"
         rows[f"S {name}"], rows[f"R {name}"] = snapshot_and_restart(count, size)
+    # Spread over the shard, or the series they take would all be of the first ids.
+    one_each = [{**_CPU, "host": f"h{n * series // _BUNDLED}"} for n in range(_BUNDLED)]
+    rows["D1"] = {"pairs": series, **bundle(series, [_CPU])}
+    rows["D257"] = {"pairs": _BUNDLED, **bundle(series, one_each)}
+    rows["D-all"] = {"pairs": _BUNDLED * series, **bundle(series, [_CPU] * _BUNDLED)}
+    for count in (1, 10, _BUNDLED):
+        rows[f"W{count}"] = bundle_written(count)
     return rows

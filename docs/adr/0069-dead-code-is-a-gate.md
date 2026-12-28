@@ -1,7 +1,10 @@
 # 69. Dead code is a gate: vulture over gregoreo/, with a pinned whitelist
 
 - Status: Accepted; amends [0061](0061-one-word-per-state-one-colour-per-word.md)
-  (the stylesheet holds the whole palette)
+  (the stylesheet holds the whole palette);
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  what `subscribe` is kept for
 - Date: 2026-12-20
 - Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md)
   (the Python reference is written for a human reader),
@@ -240,3 +243,9 @@ gate's tests judge whether an entry is needed on the same copy, with every
     appear in good faith, and stop there.
 - The Rust version is not bound by the whitelist: it is this reference's
   record of why a name exists without a caller.
+
+## Amended 2026-12-27: what `subscribe` is kept for
+
+Checks are facts in the log now, and `subscribe` refuses one (ADR [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). It stays in the whitelist
+as a tool of the tests: they attach a plain projection to a running store, and hold what it was given live
+to what a restart gives it.

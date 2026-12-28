@@ -156,11 +156,10 @@ def test_a_crash_at_any_write_of_a_defining_start_recovers(
     assert [entry.event for entry in kept.facts[known:]] == found.facts
     assert _closed(told[1]) == found.closed
     if found.given is _other_checks:
-        # Beside its closing, the redefined check is announced by its later rule: one LSN.
+        # Its closing alone: the later rule has met no sample.
         [removal, redefinition, _] = kept.facts[known:]
         assert [(n.check, n.lsn) for n in told[1] if n.lsn >= removal.lsn] == [
             ("mem", removal.lsn),
-            ("cpu_high", redefinition.lsn),
             ("cpu_high", redefinition.lsn),
         ]
     partly = set()
@@ -181,7 +180,7 @@ def test_a_crash_at_any_write_of_a_defining_start_recovers(
         if seed.names():  # a log begun anew has an id of its own
             assert files(medium) == files(whole)
         assert again.in_force == again.in_force_by_audit == told[0].definitions
-        assert verify_log(medium, None).segments == 1
+        assert verify_log(medium).segments == 1
 
     writes = for_each_failure(scenario, check)
     # A write in the log and one in the audit for every record, and a crash after each.
@@ -212,7 +211,7 @@ def test_a_start_without_checks_after_a_crash_has_no_definition_in_force(
         kept = Kept.of(medium)
         assert list(in_force) == sorted(check.name for check in checks)
         assert in_force == kept.in_force == kept.in_force_by_audit
-        verify_log(medium, None)
+        verify_log(medium)
 
     assert for_each_failure(scenario, check) > 0
 
@@ -238,7 +237,7 @@ def test_a_crash_after_a_record_and_then_a_config_without_its_checks_removes_the
         (entry.lsn, check.identity) for entry, check in zip(gone, checks, strict=True)
     ]
     assert kept.in_force == kept.in_force_by_audit == {"up": defined}
-    verify_log(medium, None)
+    verify_log(medium)
 
 
 @pytest.mark.parametrize(
@@ -308,7 +307,7 @@ def _on_disk(found: Found, root: Path) -> tuple[tuple[Any, ...], Kept]:
     with DiskMedium(root, base_of, ops=Unsynced()) as medium:
         told = found.finished(medium)
     with DiskMedium(root, base_of, read_only=True) as medium:
-        verify_log(medium, None)
+        verify_log(medium)
     with DiskMedium(root, base_of, ops=Unsynced()) as medium:
         return told, Kept.of(medium)
 

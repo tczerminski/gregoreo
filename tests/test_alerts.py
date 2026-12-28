@@ -7,9 +7,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 """
 
 import contextlib
-import json
-from collections.abc import Iterable, Sequence
-from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, override
 
 import pytest
@@ -36,14 +34,18 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import NotificationName
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests import medium_tools
 from tests.delivering import delivering
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, copied, log_of, memory_events, open_test_store, with_log
+from tests.stores import (
+    FullReplay,
+    log_of,
+    open_memory_store,
+    open_test_store,
+    store_over,
+    with_log,
+)
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
@@ -298,20 +300,19 @@ def test_changing_independent_by_is_a_new_identity() -> None:
     receiver = Recorder()
     new = cpu_high(independent_by=["cluster"])
     with delivering(open_memory_store(m.crash(), [new]), receiver) as store:
-        pass
-    closing, *announced = receiver.sent
-    assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
-    # One closing for the old alert, then one FIRING per group of the new
-    # identity, at the CheckDefined's LSN. No sample decided them: no value.
-    assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in announced] == [
+        [closing] = receiver.sent
+        assert closing == CheckClosing("cpu_high", old.version, closing.lsn)
+        for batch in scrape({series: row + "  ▲  ▲" for series, row in rows.items()})[2:]:
+            store.append_batch(batch)
+    # One closing for the old alert, then one FIRING per group of the new identity, each after
+    # its whole debounce.
+    fired = receiver.sent[1:]
+    assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in fired] == [
         ({"cluster": "x"}, OK, FIRING),
         ({"cluster": "y"}, OK, FIRING),
     ]
-    assert {n.lsn for n in announced} == {closing.lsn}
-    assert [(n.version, n.value, n.timestamp) for n in announced] == [
-        (new.version, None, 10_000)
-    ] * 2
-    assert [dict(n.labels.pairs)["host"] for n in announced] == ["a", "c"]
+    assert [(n.version, n.timestamp) for n in fired] == [(new.version, 30_000)] * 2
+    assert [dict(n.labels.pairs)["host"] for n in fired] == ["a", "c"]
 
 
 # --- delivery ----------------------------------------------------------------------
@@ -365,23 +366,6 @@ def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
     assert [(d.name.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
 
 
-def test_a_start_without_a_subscribed_check_writes_and_sends_nothing() -> None:
-    # A check added at runtime is defined by no fact, so there is none to remove
-    # and none to close it by. Only a test adds one: a check of the config is
-    # defined before it decides.
-    m = MemoryMedium()
-    with open_test_store(m, [cpu_high()], Recorder()) as store:
-        store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
-        store.subscribe(Check("hot", API, threshold=90))
-        store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
-    before = memory_events(copied(m := m.crash()))
-    receiver = Recorder()
-    with open_test_store(m, [cpu_high()], receiver) as store:
-        assert store.owed == ()
-    assert receiver.sent == []
-    assert memory_events(m) == before
-
-
 # --- restore -----------------------------------------------------------------------
 
 
@@ -426,43 +410,6 @@ def test_restored_check_decides_like_the_original_at_alert_level() -> None:
     assert all(isinstance(n, AlertTransition) for n in decided[0])
 
 
-# --- config ------------------------------------------------------------------------
-
-
-def _check_file(tmp_path: Path, **extra: object) -> Path:
-    path = tmp_path / "checks" / "cpu.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"type": "threshold", "name": "cpu", "matcher": API, "threshold": 90, **extra})
-    )
-    return path
-
-
-@pytest.mark.parametrize(
-    ("value", "match"),
-    [
-        ("cluster", "wrong type"),
-        ([1], "wrong type"),
-        ([["a"]], "wrong type"),
-        (["a", "a"], "twice"),
-    ],
-    ids=["not a list", "not strings", "nested", "duplicates"],
-)
-def test_config_rejects_bad_independent_by(
-    tmp_path: Path, value: Sequence[object], match: str
-) -> None:
-    path = _check_file(tmp_path, independent_by=value)
-    with pytest.raises(ValueError, match=match) as error:
-        load_config(tmp_path)
-    assert str(path) in str(error.value)
-
-
-def test_config_reads_independent_by(tmp_path: Path) -> None:
-    _check_file(tmp_path, independent_by=["host", "cluster"])
-    [check] = load_config(tmp_path).checks
-    assert check.version == Check("cpu", API, 90, independent_by=["cluster", "host"]).version
-
-
 # --- a failure at every write --------------------------------------------------------
 
 
@@ -501,8 +448,8 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         a, b = medium_tools.fork(m)
         log = LogWriter(a, 256)
         with (
-            with_log(delivering(TimeSeriesStore(log, [cpu_high()]), down), log) as store,
-            delivering(TimeSeriesStore(FullReplay(b, 256), [cpu_high()]), down) as replayed,
+            with_log(delivering(store_over(log, [cpu_high()]), down), log) as store,
+            delivering(store_over(FullReplay(b, 256), [cpu_high()]), down) as replayed,
         ):
             assert store.owed == replayed.owed
             delivered = {

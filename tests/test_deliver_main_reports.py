@@ -88,7 +88,7 @@ def test_what_deliver_journaled_ingest_has_as_delivered_and_no_start_tells_it_ag
             serving.end()
         assert len(store.owed) == 0
     after = time.time_ns() // 1_000_000
-    assert_journaled(journal, config, fired, resolved)
+    assert_journaled(journal, fired, resolved)
     assert again.read_bytes() == b""
     [one] = [r.event for r in disk_events(data) if isinstance(r.event, Delivered)]
     assert [delivery.name.lsn for delivery in one.deliveries] == [fired, resolved]
@@ -130,7 +130,7 @@ def test_with_ingest_away_a_stop_exits_0_and_the_next_start_tells_it_again(
     assert deliver(data, journal, port)[0] == 0
     assert tries == [port] * 2  # the poll's, and one more at the stop
     assert capsys.readouterr() == ("", "")
-    assert_journaled(journal, config, fired, resolved)
+    assert_journaled(journal, fired, resolved)
     first = journal.read_bytes()
     assert deliver(data, journal, port)[0] == 0
     assert journal.read_bytes() == first * 2
@@ -257,4 +257,4 @@ def test_damage_exits_65_after_what_came_before_it_was_told_and_reported(
         err = capsys.readouterr().err
         assert len(peer.frames) == 1
     assert err.startswith(f"data directory {data}: audit.log can't be followed: ")
-    assert_journaled(journal, config, fired, resolved)
+    assert_journaled(journal, fired, resolved)

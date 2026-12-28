@@ -3,7 +3,9 @@
 - Status: Accepted; amended
   2026-12-24 by [0080](0080-the-gateway.md): the order a gateway keeps, and what it looks
   labels up by; amended 2026-12-25: HTTP is gone from `ingest`, and the port is the only way in;
-  amended 2026-12-25: `ingest` takes DELIVERED and DELIVERY_FAILED
+  amended 2026-12-25: `ingest` takes DELIVERED and DELIVERY_FAILED; amended 2026-12-27 by
+  [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): a bundle is one frame that
+  passes whole or not at all, and has two acknowledgements of its own
 - Date: 2026-12-24
 - Amends: [0037](0037-labels-normalized-at-ingest.md) (where the label rules
   live), [0044](0044-the-check-language-and-the-config-compiler.md)
@@ -299,7 +301,7 @@ Run 2026-12-24 in the project's container. No clock is read for these figures.
   what it has not had acknowledged. A client that only knows how to send a request is no
   longer enough.
 - **A frame is not atomic.** After a crash a first part of it can be in the WAL. The
-  client reports the whole frame again.
+  client reports the whole frame again. (Amended below: a BUNDLE is.)
 - **"Out of order" can mean "already written".** `ingest` holds only the newest samples
   in memory, so a resend of an older one gets code 7. It is in the log. A client that
   repeats after a lost connection does not count that as a loss.
@@ -346,3 +348,27 @@ are one record and not 500. What is refused, and why, is in that record.
 The labels of a notification's group are held to their order, unlike those of a sample. They
 are a copy of what the audit says, so one that differs is a bug of the client, and ends the
 stream. Sorting them instead would hide it.
+
+## Amended 2026-12-27: what a client sends is a report
+
+A fact is only what is in the WAL already. Where this record says "reported fact", or "fact", of what a
+client sends and `ingest` has not written, read **report**: a stream is of reports, and numbers,
+acknowledgements and refusals are of them. `ingest` writes a fact for a report, or refuses it, or
+answers that it is so already. The title stays, as other records name it.
+
+## Amended 2026-12-27: decisions come in bundles
+
+ADR [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) adds a kind of frame for
+decisions, BUNDLE, at first a check's definition and its removal. In this record that changes:
+
+- "A frame carries many facts of one kind": a bundle may mix reports of several kinds of fact. The frame's kind
+  says that it is a bundle.
+- "One acknowledgement for each" stays. For a BUNDLE it is ACCEPTED or REFUSED in place of
+  ACKNOWLEDGED.
+- *Settled* holds for a refused bundle as a whole: nothing of it is written, those of its reports
+  without a fault included.
+- "A refusal is about a fact, and the stream goes on" stays, but one refusal refuses the whole bundle.
+- "A frame is not atomic" holds for samples and deliveries. A bundle is one record of the log.
+- "That writes nothing twice" had two reasons, a duplicate sample and a delivery no longer owed. A
+  bundle has a third: each report names the fact it replaces, and the bundle how far its client had
+  read.

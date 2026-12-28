@@ -15,6 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query import open_series_cache
 from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
@@ -29,7 +30,7 @@ from gregoreo.query.application.live_shard import (
     parse_event_id,
 )
 from tests.board_tools import Node, charts, series_lines, tree, view_box
-from tests.explain_store import WALL, A, B, Receipts, hot
+from tests.explain_store import TEMP, WALL, A, B, Receipts, hot
 from tests.page_tools import (
     answered,
     apply_swaps,
@@ -269,11 +270,7 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
 def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path: Path) -> None:
     data = tmp_path / "data"
     name = "a/b ?%&+ż<x>"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        from gregoreo.facts.domain.checks import Check
-        from tests.explain_store import TEMP
-
-        store.subscribe(Check(name, TEMP, 0.9))
+    with open_disk_store(data, [Check(name, TEMP, 0.9)], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
@@ -516,7 +513,6 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
     """A browser resolves `/checks/..` to `/`: such a name is linked by query."""
     data = tmp_path / "data"
     from gregoreo.facts.domain.checks import Check
-    from tests.explain_store import TEMP
 
     dots = Check("..", TEMP, 0.9, independent_by=["host"])
     with open_disk_store(data, [dots], Receipts(), lambda: WALL) as store:

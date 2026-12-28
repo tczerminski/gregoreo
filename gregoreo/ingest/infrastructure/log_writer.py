@@ -31,7 +31,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -81,7 +81,7 @@ def _locked_reader(medium: Medium, created: OpenLog | None) -> LogReader:
 
 def empty_snapshot(lsn: int) -> Snapshot:
     """The state of a log with nothing in it yet: what its first segment begins with."""
-    return Snapshot(lsn, {}, (), OpenAlertsState((), ()), {}, None)
+    return Snapshot(lsn, {}, (), OpenAlertsState(()), {}, None)
 
 
 class LogWriter:
@@ -392,23 +392,28 @@ class LogWriter:
         return out
 
     @staticmethod
-    def fits(facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+    def fits(facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         """How many of these facts, from the first, one record holds; None if all."""
         return fits(facts)
 
     def append_bundle(
-        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
-    ) -> list[Recorded[BundleFact]]:
+        self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[Bundle.Fact]]:
         """Write these facts, each with the LSNs it cites, as one record: one write and one
         sync, so a crash leaves all of them or none (docs/adr/0087). ValueError, before
         anything is written, for what no record can say (`encode_bundle`)."""
         self._ready()
-        lsn = self._active.end  # the distances count back from where the record will be
+        lsn = self.end()  # the distances count back from where the record will be
         self._write(RecordType.BUNDLE, encode_bundle(lsn, at, facts))
         return [
             Recorded(own, event, context=cited)
             for own, (event, cited) in zip(fact_lsns(lsn, facts), facts, strict=False)
         ]
+
+    def end(self) -> int:
+        """Where the next record begins. RuntimeError as `segments()`, over a torn tail too."""
+        self._opened()
+        return self._active.end
 
     def next_series_id(self) -> int:
         """No new series may get an ID below this (docs/adr/0030).

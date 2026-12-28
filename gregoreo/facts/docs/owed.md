@@ -19,13 +19,13 @@ name `Owed` does not hold.
 
 | Event | What causes it | Refused |
 |---|---|---|
-| `DECIDED` | `decided`: a check moved an alert, a definition announced one, or a fact ended a version of a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
+| `DECIDED` | `decided`: a check moved an alert, a drop closed one, or a fact ended a version of a check | the name is owed already, or its LSN is below the newest decided: `ValueError` |
 | `DELIVERED` | `delivered`: the notification went out | the name is not owed: `NotOwed` |
 | `SUPERSEDED` | `decided` of a closing: one for each notification owed of the same check in the same version. `quarantined`: one for each alert owed of that check in that version, from the LSN it failed at on | never: only what is owed is superseded |
 
 `ingest` applies these to the facts of the WAL. `query` (`ShardView`) applies them to
 all of the audit's entries, through `audited`, so of a sound log the two owe the same
-([with three exceptions](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-three-cases)).
+([with one exception](../../../docs/gotchas.md#what-ingest-owes-is-not-always-what-its-audit-says-in-one-case)).
 
 `deliver` (`Deliverer`) goes through `audited` too, over the whole audit, so at its start it
 owes what `query` does. While it runs it also takes out what `ingest` has acknowledged, before
@@ -67,6 +67,4 @@ those decisions, written before the quarantine. A reader that kept them would ow
 what `ingest` does not, and `deliver` would tell people of it.
 
 A closing stays owed, whatever its LSN. The store decided it, not the check that
-failed, and a receiver that holds the alert has to hear that it is closed. It can
-be past the failed LSN: a check that is removed and comes back warms up on old
-samples, and can fail at one from before its removal.
+failed, and a receiver that holds the alert has to hear that it is closed.

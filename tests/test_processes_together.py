@@ -30,17 +30,20 @@ from gregoreo.gateway.application.ingest_stream import IngestStream
 from gregoreo.query.domain.shard_view import ShardView
 from tests.board_tools import Node
 from tests.board_tools import tree as page_tree
+from tests.bundling import report
 from tests.check_facts import CPU_80_IDENTITY, CPU_90_IDENTITY
 from tests.deliver_fakes import reported
 from tests.deliver_runs import tree
 from tests.gateway_peers import Clock
 from tests.gateway_serving import Front
+from tests.given_checks import give
 from tests.held_port import HeldPort
 from tests.ingest_process import Gateway, IngestProcess
 from tests.page_tools import shown
 from tests.port_client import socket_directory
 from tests.proc import until
 from tests.shard_processes import (
+    CHECK,
     delivered_once,
     fired,
     killed_at_line,
@@ -62,7 +65,7 @@ from tests.test_board_owed import (
 )
 from tests.test_board_owed import told as told_cells
 from tests.test_board_through_time import OpenPage, case, loaded, watched
-from tests.test_definitions_process import CPU_90, configure, send_cpu
+from tests.test_definitions_process import CPU_90, send_cpu
 from tests.test_end_to_end import (
     HEALTHY,
     killed,
@@ -87,6 +90,7 @@ class Shard:
         self.gateway = gateway
         self.config, self.data = write_config(tmp_path), tmp_path / "data"
         self.data.mkdir()
+        give(self.config, self.data, CHECK)
         self.journal = tmp_path / "journal.jsonl"
         self.started: list[subprocess.Popen[str] | IngestProcess] = []
         self.ingest = self.start_ingest()
@@ -157,7 +161,8 @@ def test_an_alert_goes_out_is_delivered_in_the_log_and_owed_by_nobody(shard: Sha
 
 def test_query_shows_a_definition_it_was_given_no_config_for(shard: Shard) -> None:
     """`query` has the data directory and nothing else. An alert opens at 90 and is still over
-    the line when the config moves it to 80: one alert, with the rule before and the one after."""
+    the line when a client moves it to 80: that one ends, with the rule before and the one
+    after, and the next sample opens another."""
     query = start("query", "--data", str(shard.data), "--port", "0")
     shard.started.append(query)
     url = listening(query)
@@ -166,32 +171,31 @@ def test_query_shows_a_definition_it_was_given_no_config_for(shard: Shard) -> No
 
     def starts_with(threshold: float) -> None:
         assert shard.ingest.terminate() == 0
-        configure(shard.config, CPU_90 | {"threshold": threshold})
         shard.start_ingest()
+        report(shard.gateway.path, shard.data, CPU_90 | {"threshold": threshold})
         for value in (95.0, 95.0):  # for 10 s
             send_cpu(shard.gateway.url, next(clock), value)
 
-    def alert() -> dict[str, Any]:
-        """What the API says of the one alert of the check, once there is one."""
-        status, answer = get_json(url, "/api/checks/cpu_high")
-        if status != 200 or not answer["episodes"]:
-            return {}
-        [episode] = answer["episodes"]
-        where = f"/api/alerts/cpu_high/{episode['group_key']}/{episode['opened']['lsn']}"
-        return get_json(url, where)[1]
-
     def thresholds() -> dict[str, float]:
-        definitions = alert().get("definitions", {})
-        return {name: its["definition"]["threshold"] for name, its in definitions.items()}
+        """Of each alert of the check, by the version that opened it: the rule it shows."""
+        status, answer = get_json(url, "/api/checks/cpu_high")
+        found = {}
+        for episode in answer["episodes"] if status == 200 else []:
+            where = f"/api/alerts/cpu_high/{episode['group_key']}/{episode['opened']['lsn']}"
+            alert: dict[str, Any] = get_json(url, where)[1]
+            identity = alert["opened"]["identity"]
+            assert identity not in found
+            found[identity] = alert["definition"]["definition"]["threshold"]
+        return found
 
     starts_with(90.0)
-    until(lambda: thresholds() == {CPU_90_IDENTITY: 90.0}, "query to show the alert")
+    before = {CPU_90_IDENTITY: 90.0}
+    until(lambda: thresholds() == before, "query to show the alert")
     nothing_owed(shard.gateway)
     starts_with(80.0)
-    both = {CPU_90_IDENTITY: 90.0, CPU_80_IDENTITY: 80.0}
-    until(lambda: thresholds() == both, "query to show both rules")
+    both = before | {CPU_80_IDENTITY: 80.0}
+    until(lambda: thresholds() == both, "query to show both alerts")
     nothing_owed(shard.gateway)
-    assert alert()["opened"]["identity"] == CPU_90_IDENTITY
     assert get_json(url, "/api/checks/cpu_high")[1]["live_identity"] == CPU_80_IDENTITY
     # Told by the same two identities, after the closing of the check there was before.
     [_, *lines] = map(json.loads, shard.journal.read_bytes().splitlines())

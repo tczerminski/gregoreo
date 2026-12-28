@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from gregoreo.query.application.evidence import EvidenceAnswer
+from tests.alert_diagrams import every
 from tests.board_tools import Node, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
@@ -1222,14 +1223,13 @@ on the episode's own page "episode" says nothing the page does not."""
 
 
 def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str]]:  # noqa: F811
-    """Each alert page of the board, and one whose version changed inside
-    the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
-    evidence."""
+    """Each alert page of the board, and one that a definition closed (hot at 0.9 opens it,
+    and hot at 0.8 is defined), with its evidence."""
     from gregoreo.query.application.alert_page import episode_page
     from gregoreo.query.application.chart import ChartAnswer
-    from tests.test_status_board import two_versions
+    from tests.test_status_board import closed_by_a_definition
 
-    two = two_versions(tmp_path)
+    two = closed_by_a_definition(tmp_path)
     chart: ChartAnswer = {
         "series": None,
         "start": 0,
@@ -1239,7 +1239,7 @@ def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str
         "note": None,
     }
     return [(a["evidence"], a["html"]) for a in board.alerts] + [
-        (two, episode_page(two, chart, unsent=(), places={}))
+        (two, episode_page(two, chart, samples=every(chart["points"]), unsent=(), places={}))
     ]
 
 
@@ -1252,14 +1252,13 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
     columns: `section#episode-timeline` (its heading TIMELINE_HEADING, the
     episode's facts in audit order, each row's title opening with its
     `LSN n`), then `section#definitions` (its heading "definition…"): the
-    definition of each version the episode ran under, open, never a
-    collapsed `<details>`. Each version is an element with
-    `data-identity="<name@version>"`, in the evidence's order; its
-    definition is a `<pre>` whose text is that definition's JSON (or, when
-    none is recorded, its note). When a definition changed the version
-    inside the episode, each version shows that change's `LSN n`."""
+    definition the episode opened under, open, never a collapsed
+    `<details>`. It is one element with `data-identity="<name@version>"`;
+    the definition is a `<pre>` whose text is its JSON (or, when none is
+    recorded, a note that says so). It is that one also when another
+    definition closed the episode, which is a row of the timeline."""
     pages = _alert_pages(board, tmp_path)
-    changed = 0
+    closed = 0
     for e, html in pages:
         what = (e["check"], e["group"], e["opened"]["lsn"])
         main = main_of(tree(html))
@@ -1287,26 +1286,21 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
 
         definitions = main.by_id("definitions")
         heading = one(definitions.tagged("h2"), "h2").text().lower()
-        assert heading.startswith("definition"), heading
+        assert heading == "definition"  # an alert has one, so nothing to count
         assert definitions.tagged("details") == [], what
-        versions = definitions.having("data-identity")
-        assert [v.attrs["data-identity"] for v in versions] == list(e["definitions"]), what
-        changes = [
-            f["lsn"] for f in e["facts"] if f["kind"] == "check_defined" and f["change"] is not None
-        ]
-        changed += bool(changes)
-        for version in versions:
-            entry = e["definitions"][version.attrs["data-identity"]]
-            if entry["definition"] is None:
-                assert entry["note"] is not None
-                assert entry["note"] in version.text(), (what, version.text())
-            else:
-                pre = one(version.tagged("pre"), "pre")
-                text = "".join(c for c in pre.children if isinstance(c, str))
-                assert json.loads(text) == entry["definition"], (what, text)
-            for lsn in changes:
-                assert re.search(rf"\bLSN {lsn}\b", version.text()), (what, version.text())
-    assert changed, "no version change inside an episode"
+        [shown] = definitions.having("data-identity")
+        assert shown.attrs["data-identity"] == e["identity"], what
+        closed += any(f["kind"] == "check_defined" for f in e["facts"])
+        entry = e["definition"]
+        if entry is None:
+            note = f"definition not recorded: the audit holds none for {e['identity']}"
+            assert note in shown.text(), (what, shown.text())
+        else:
+            pre = one(shown.tagged("pre"), "pre")
+            text = "".join(c for c in pre.children if isinstance(c, str))
+            assert json.loads(text) == entry["definition"], (what, text)
+        assert "LSN" not in shown.text(), (what, shown.text())
+    assert closed, "no episode that a definition closed"
 
 
 def test_the_episode_timeline_is_a_glossary_term() -> None:

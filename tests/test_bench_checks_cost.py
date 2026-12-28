@@ -1,17 +1,20 @@
-"""`python -m bench checks-cost`: what warm-ups, snapshots and restarts cost with many checks.
+"""`python -m bench checks-cost`: what the snapshots and restarts of many checks cost, and the
+bundles that define them.
 
 Run here at sizes that a test affords. The full sizes are its defaults, for a run by hand.
 What is expected is worked out from the layouts, never from what gregoreo writes: a record is
 a header of 17 bytes and its payload, and is read in two reads, the header and the payload.
 
-The rows, by name: `W<n>`, n warm-ups on a full hot tail, each of a check that matches every
-series and decides nothing; `W1 none`, one of a check that matches no series; `F<n>`, n bundles of definitions on
-a shard with no sample and a warm-up after each; `S <count>x<bytes>`, the snapshot of a shard
-with that many checks, each defined in that many bytes, whose one series all of them match and
-whose one sample is under every threshold; `R <count>x<bytes>`, a restart of that shard.
+The rows, by name: `S <count>x<bytes>`, the snapshot of a shard with that many checks, each
+defined in that many bytes, whose one series all of them match and whose one sample is under
+every threshold; `R <count>x<bytes>`, a restart of that shard. And one bundle reported to a store
+that has `--series` series, each with a sample: `D1`, one check that takes them all; `D257`, 257
+checks that take one series each; `D-all`, 257 checks that each take them all. And `W1`, `W10` and `W257`:
+what a bundle of that many definitions of 250 bytes writes to the log.
 """
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -25,7 +28,7 @@ RECORD = 17
 SEGMENT_HEADER = RECORD + 16 + 8 + 32
 SNAPSHOT_END = RECORD
 EMPTY_SECTION = 8 + 4  # as in tests/test_checks_cost.py, and so the next one
-EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 5 * 4 + 1 + 3 * 4 + EMPTY_SECTION
+EMPTY_SNAPSHOT = (1 + 8 + 4) + 8 + 4 * 4 + 1 + 3 * 4 + EMPTY_SECTION
 EMPTY_SEGMENT = SEGMENT_HEADER + (RECORD + EMPTY_SNAPSHOT) + SNAPSHOT_END
 MANIFEST_ENTRY = 8 + 8 + 32 + 1 + 32 + 1 + 8 + 8
 DEFINED = 1 + 8 + 2  # SIGNATURE, AT and LENGTH, before a definition in a snapshot
@@ -39,11 +42,16 @@ CHECK = (2 + 7 + 16) + 4 + 4 + (8 + 4) + (1 + 1 + 8 + 4 + 1 + 8)
 SAMPLE = 25
 PAYLOAD = 65_536
 
-SEGMENT = 65_536
-SERIES = 10
 # By name: the checks, the bytes of each definition, and how many records hold them: 3 of the
 # greatest fit one, 12 + 3 * 16,388 bytes, and 4 do not.
 SHARDS = {"10x250": (10, 250, 1), "5x16384": (5, 16_384, 2)}
+
+SERIES = 300
+# By name: the pairs of a new check and a series it takes. A check that begins is told of each
+# of them once, and of nothing else; and nothing of the log is read for it.
+BUNDLES = {"D1": SERIES, "D257": 257, "D-all": 257 * SERIES}
+# By name: the definitions of a bundle, and the bytes that it writes.
+WRITTEN = {"W1": (1, 283), "W10": (10, 2_569), "W257": (257, 65_307)}
 
 
 def _series_and_sample(size: int) -> int:
@@ -61,9 +69,16 @@ def _series_and_sample(size: int) -> int:
 
 def _rows(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     """What a small run prints, without its times."""
-    argv = ["bench", "checks-cost", "--segment-size", str(SEGMENT), "--series", str(SERIES)]
-    argv += ["--passes", "1", "3", "--bundles", "3", "--per-bundle", "2", "--shards", *SHARDS]
-    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(sys, "argv", ["bench", "checks-cost", "--help"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert set(re.findall(r"--[a-z-]+", capsys.readouterr().out)) == {
+        "--help",
+        "--shards",
+        "--series",
+    }
+    small = ["--series", str(SERIES), "--shards", *SHARDS]
+    monkeypatch.setattr(sys, "argv", ["bench", "checks-cost", *small])
     cli.main()
     rows: dict[str, dict[str, Any]] = json.loads(capsys.readouterr().out)
     # Beside the counts, and only there: a time holds on one machine alone.
@@ -78,40 +93,19 @@ def test_a_small_run_prints_every_row(
     rows = _rows(monkeypatch, capsys)
     assert not list(tmp_path.iterdir())  # the shards are gone
     shards = {"S 10x250", "R 10x250", "S 5x16384", "R 5x16384"}
-    assert set(rows) == {"W1", "W3", "W1 none", "F3"} | shards
-
-    # Two full segments: the closed one passed its size by a scrape at most, the active one is
-    # a scrape or two short of it. Their snapshots are under 1,000 bytes each.
-    scrape = RECORD + SERIES * SAMPLE
-    once = rows["W1"]
-    assert 2 * (SEGMENT - scrape) <= once["hot_tail_bytes"] <= 2 * SEGMENT + scrape + 2_000
-    # What a check matches changes none of the reads, and the time threefold. So a row says how
-    # many series its last check holds a state of, and how many decisions its checks made: both
-    # counted, of the checks that warmed up.
-    for name, passes, held in (("W1", 1, SERIES), ("W3", 3, SERIES), ("W1 none", 1, 0)):
+    assert set(rows) == shards | BUNDLES.keys() | WRITTEN.keys()
+    for name, pairs in BUNDLES.items():
+        assert rows[name] == {"pairs": pairs, "apply_calls": pairs, "reads": 0}
+    for name, (count, written) in WRITTEN.items():
+        assert written == RECORD + BUNDLE + count * (FACT + 250)
+        # One record whatever it holds, so one write and one sync.
         assert rows[name] == {
-            "passes": passes,
-            "hot_tail_bytes": once["hot_tail_bytes"],
-            "bytes_read": passes * once["hot_tail_bytes"],
-            "reads": passes * once["reads"],
-            "records": passes * once["records"],
-            "series_held": held,
-            "decisions": 0,
+            "definitions": count,
+            "definition_bytes": 250,
+            "bytes_written": written,
+            "writes": 1,
+            "syncs": 1,
         }
-    assert once["reads"] == 2 * once["records"]
-
-    # Each start defines two checks more, in one record: the warm-ups meet 1, 2 and 3 of them.
-    bundles = 1 + 2 + 3
-    records = 3 * 3 + bundles
-    assert rows["F3"] == {
-        "passes": 3,
-        "definitions": 6,
-        "bytes_read": 3 * EMPTY_SEGMENT + bundles * (RECORD + BUNDLE + 2 * (FACT + 250)),
-        "reads": 2 * records,
-        "records": records,
-        "definitions_decoded": 2 * bundles,
-    }
-    assert rows["F3"]["bytes_read"] == 3_741
 
     for name, (count, size, bundles) in SHARDS.items():
         section = EMPTY_SECTION + count * (8 + 4 + DEFINED + size)

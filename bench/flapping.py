@@ -47,8 +47,14 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from bench.defining import define
 from gregoreo.facts.domain import SampleAppended
-from gregoreo.facts.domain.checks import AlertChanged, Check, Samples, SeriesPhaseChanged
+from gregoreo.facts.domain.checks import (
+    AlertChanged,
+    Check,
+    Samples,
+    SeriesPhaseChanged,
+)
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -96,7 +102,7 @@ def _scrapes(
 
 
 def _run(
-    directory: Path, checks: list[Any], series: int, samples: int, shape: str
+    directory: Path, checks: list[Check], series: int, samples: int, shape: str
 ) -> dict[str, Any]:
     """Feed one store, then measure its files: segments, closed segments
     compacted, the audit, and the WAL's samples and edges per segment."""
@@ -105,7 +111,9 @@ def _run(
         # A fixed clock: the facts' wall times are the only clock reads, and
         # their size doesn't depend on the value, but the sizes then repeat.
         # The bytes don't: each store gets a random log id.
-        with TimeSeriesStore(LogWriter(medium, SEGMENT_SIZE), checks, clock=lambda: 0) as store:
+        writer = LogWriter(medium, SEGMENT_SIZE)
+        with TimeSeriesStore(writer, clock=lambda: 0) as store:
+            define(store, checks)
             for batch in _scrapes(series, samples, shape):
                 store.append_batch(batch)
         names = medium.names()

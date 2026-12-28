@@ -47,15 +47,15 @@ from gregoreo.facts.infrastructure.segments import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_store
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.delivering import delivering
 from tests.drawn_types import rule
 from tests.stores import (
+    Config,
     compact_inline,
     copied,
     disk_events,
@@ -64,8 +64,10 @@ from tests.stores import (
     log_of,
     open_disk_store,
     open_full_read_store,
+    open_store,
     open_test_configured_store,
     read_segment,
+    store_over,
     whole_records,
     with_log,
     writer_of,
@@ -101,7 +103,7 @@ def _store(
     )
     try:
         return with_log(
-            TimeSeriesStore(log, list(projections), clock=clock or Clock(), retention=retention),
+            store_over(log, list(projections), clock=clock or Clock(), retention=retention),
             log,
             m,
         )
@@ -541,7 +543,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     delivering(open_store(copied(m), _config(), Clock()), restart_tools.down(), Clock()).close()
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
-        verify_log(m, None)
+        verify_log(m)
     assert medium_tools.files(m) == before
 
 

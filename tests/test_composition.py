@@ -8,7 +8,7 @@ One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -32,10 +32,11 @@ from gregoreo.facts.infrastructure.log_reader import LogReader
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import TimeSeriesStore, open_memory_store, open_store
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from tests import stores
 from tests.port_serving import gateway_status
-from tests.stores import disk_events, memory_events
+from tests.stores import Config, disk_events, memory_events, open_memory_store, open_store
 
 CPU = {"__name__": "cpu"}
 
@@ -238,9 +239,7 @@ def test_a_root_forwards_the_projections(root: Root, clock: Clock | None) -> Non
     assert any(isinstance(e, SampleAppended) for e in seen.events)
 
 
-def test_a_root_runs_the_checks_first_then_the_projections_in_the_order_given(
-    root: Root, clock: Clock | None
-) -> None:
+def test_a_store_runs_the_checks_first_then_the_projections_in_the_order_given() -> None:
     order: list[str] = []
 
     class Noted(Check):
@@ -258,9 +257,13 @@ def test_a_root_runs_the_checks_first_then_the_projections_in_the_order_given(
             if isinstance(entry.event, SampleAppended):
                 order.append(self.name)
 
-    config = _config(Noted("check a", CPU, 0.9), Noted("check b", CPU, 0.9), ttl_ms=KEEP_ALL)
-    projections = [Named("first"), Named("second")]
-    with root(MemoryMedium(), config, clock, projections=projections) as store:
+    given: list[Any] = [
+        Named("first"),
+        Noted("check a", CPU, 0.9),
+        Noted("check b", CPU, 0.9),
+        Named("second"),
+    ]
+    with stores.open_memory_store(MemoryMedium(), given) as store:
         store.append(CPU, 1, 0.5)
     assert order == ["check a", "check b", "first", "second"]
 
@@ -369,10 +372,10 @@ def test_a_start_refused_by_a_check_s_snapshot_closes_the_log_s_files(tmp_path: 
         def snapshot(self) -> bytes:
             return b""
 
-    config = _config(Truncated("cpu_high", CPU, 0.9), segment_size=512)
+    checks = [Truncated("cpu_high", CPU, 0.9)]
     with (
         DiskMedium(tmp_path, base_of) as medium,
-        open_store(medium, config, Clock(NOW)) as store,
+        stores.open_test_store(medium, checks, None, Clock(NOW), segment_size=512) as store,
     ):
         for t in range(1, 101):
             store.append(CPU, t, 0.5)

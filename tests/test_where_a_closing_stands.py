@@ -3,7 +3,7 @@
 The page is drawn over the time of the samples. A definition and a removal have wall time, which
 is no place on it: samples may be years older than the clock. What is known is the order of the
 log. So such a fact stands at the last sample of the alert's group that the log has before it,
-and never before the last fact in data time (the opening, or an announcement).
+and never before the last fact in data time (the opening, or a decision after it).
 
 An alert that fired steadily for an hour has no fact in that hour. Placed by the facts alone its
 closing stood at its opening: the strip had no firing at all, and the chart was red to its end.
@@ -11,8 +11,8 @@ closing stood at its opening: the strip had no firing at all, and the chart was 
 A quarantine on no sample is such a fact too: nothing in it says when the check stopped.
 
 Everything that says where the alert ended says one place: the red region of the chart, the
-strip's firing segment, the version's band and its threshold, and the marks of the fact and of
-the notification it caused. The minutes are the test's own. The page's coordinates are read back
+strip's firing segment, the threshold, and the marks of the fact and of the notification it
+caused. The minutes are the test's own. The page's coordinates are read back
 to minutes by the axis that the chart itself says (`data-start`, `data-end`) and its grid.
 """
 
@@ -32,7 +32,7 @@ from gregoreo.query.application.evidence import EpisodeFact, EvidenceAnswer
 from gregoreo.query.application.placing import placed
 from gregoreo.query.application.strips import state_spans
 from tests.board_tools import Node, charts, one, placement, plotted, series_lines, tree
-from tests.check_lives import MINUTE, Form, Shard, check_of, forms
+from tests.check_lives import MINUTE, Form, Shard, check_of, forms, unrecorded
 from tests.explain_store import WALL, Receipts, shard_config
 from tests.readers import answer_of, caught_up, open_live_shard, page_of, query_of
 from tests.stores import open_disk_store
@@ -41,9 +41,6 @@ SAMPLE = "placed in audit order, at the group's last sample before it"
 """What a mark says that stands at a sample later than any fact in data time."""
 FACT = "placed in audit order, at the data time of the data-time fact before it"
 """The same, of one with no such sample."""
-
-OWN = "placed at the data time of its own decision"
-"""What the mark of a definition says that opened the alert or left it on."""
 
 type Span = tuple[int, int]
 """From a minute to a minute."""
@@ -59,14 +56,11 @@ class Drawn:
     """The states that the strip has after the firing ones."""
     ended: list[str]
     """What the title of each of those says of its place."""
-    bands: list[Span]
     thresholds: list[tuple[float, int, int]]
     marks: dict[str, tuple[int, str]] = field(default_factory=dict)
     """The mark of each fact in wall time and of each delivery, by how its title begins: its
     minute, and what the title says of its place."""
     quarantined: list[Span] = field(default_factory=list)
-    changes: list[int] = field(default_factory=list)
-    """Where the labels of the version lane stand, `▲ old→new`: those that have room."""
     points: list[int] = field(default_factory=list)
 
 
@@ -115,7 +109,7 @@ def _layout(chart: Node, strip: Node) -> Drawn:
 
     def _marks() -> dict[str, tuple[int, str]]:
         marks = {}
-        for mark in strip.all(lambda n: "mark" in n.classes() and "change" not in n.classes()):
+        for mark in strip.all(lambda n: "mark" in n.classes()):
             said = _title(mark)
             if "(wall clock) · " not in said:
                 continue
@@ -134,14 +128,9 @@ def _layout(chart: Node, strip: Node) -> Drawn:
         [_span(n) for n, state in zip(segments, states, strict=True) if state == "firing"],
         states[last + 1 :],
         [_title(n).rpartition(" · ")[2] for n in segments[last + 1 :]],
-        [_span(n) for n in strip.having("class", "band")],
         _lines(),
         _marks(),
         [_span(n) for n, state in zip(segments, states, strict=True) if state == "quarantined"],
-        [
-            _minute(placement(one(mark.tagged("text"), "a label"), "x")[0])
-            for mark in strip.all(lambda n: "change" in n.classes())
-        ],
         [t // MINUTE for line in series_lines(chart) for _, _, t, _ in plotted(line)],
     )
 
@@ -170,7 +159,11 @@ def _grouped_by_nothing(threshold: float) -> Check:
     return Check("hot", {"__name__": "temp"}, threshold)
 
 
-def _together(data: Path, threshold: float | None, *samples: tuple[str, int, float]) -> None:
+def _together(
+    data: Path,
+    threshold: float | None,
+    *samples: tuple[str, int, float],
+) -> None:
     """A start with a check that groups by nothing (None: no check), and its samples: the host,
     the minute by the host's own clock, and the value."""
     checks = [] if threshold is None else [_grouped_by_nothing(threshold)]
@@ -208,15 +201,10 @@ def _ends_at(data: Path, opened: int, place: int, ends: str, note: str) -> None:
         assert drawn.after == (["ok"] if ends == "defined" else [])
         assert drawn.ended == ([note] if ends == "defined" else [])
         assert drawn.thresholds == [(0.55, opened, place)]
-        # One version ran until a removal: there is no lane of versions.
-        assert drawn.bands == ([(opened, place)] if ends == "defined" else [])
         assert _mark(drawn, begins) == (place, note)
-        assert drawn.changes in ([], [place])
         minute, _ = _mark(drawn, "delivered ok")
         assert minute == place
         assert _mark(drawn, "delivered firing")[0] == opened
-    # The wide layout has room for the label.
-    assert pages[0].changes == ([place] if ends == "defined" else [])
 
 
 # --- the place ---------------------------------------------------------------------------
@@ -371,30 +359,22 @@ def test_a_closing_by_a_definition_that_is_not_recorded_has_the_same_place(tmp_p
         assert _mark(drawn, "delivered ok")[0] == 4
 
 
-# --- an alert that outlived a definition ---------------------------------------------------
-
-
-@forms
-@pytest.mark.parametrize("ends", ENDS)
-def test_a_definition_that_the_alert_outlives_keeps_the_place_of_its_own_decision(
-    tmp_path: Path, form: Form, ends: str
+def test_with_the_alerts_definition_not_recorded_a_closing_stands_at_the_fact_before_it(
+    tmp_path: Path,
 ) -> None:
-    shard = Shard(tmp_path / "data", form)
-    shard.define("hot", 0.55)
+    """Which series the check took is not known, so no sample is known to be the alert's: the one
+    at minute 3 might be of a series that it never saw."""
+    shard = Shard(tmp_path / "data", "by ingest")
+    lost = shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62)
-    shard.define("hot", 0.5)
-    shard.samples(0.63, 0.64)
-    _end(shard, ends)
-    pages, _ = _page(shard.data)
+    shard.remove("hot")
+    unrecorded(shard.data, lost)
+    pages, answer = _page(shard.data)
+    assert (answer["definition"], answer["closed"]["cause"]) == (None, "removed check")
     for drawn in pages:
-        assert drawn.region == (2, 5)
-        assert drawn.firing == [(2, 5)]
-        assert drawn.bands == [(2, 3), (3, 5)]
-        assert drawn.thresholds == [(0.55, 2, 3), (0.5, 3, 5)]
-        said = {what: at for what, at in drawn.marks.items() if what.startswith("check ")}
-        own, last = said.values()
-        assert own == (3, OWN)
-        assert last == (5, SAMPLE)
+        assert drawn.region == (2, 2)
+        assert drawn.thresholds == []
+        assert _mark(drawn, "check removed") == (2, FACT)
 
 
 @forms
@@ -402,83 +382,14 @@ def test_a_definition_that_the_alert_outlives_keeps_the_place_of_its_own_decisio
 def test_the_notification_of_a_closing_stands_where_the_closing_does(
     tmp_path: Path, form: Form, ends: str
 ) -> None:
-    """Two changes with no sample between them: the first one's decision is at the last sample,
-    and so is the closing. The alert opened a minute before."""
+    """The alert opened a minute before."""
     shard = Shard(tmp_path / "data", form)
     shard.define("hot", 0.55)
     shard.samples(0.1, 0.6, 0.62)
-    shard.define("hot", 0.5)
     _end(shard, ends)
     for drawn in _page(shard.data)[0]:
-        ends_told = {what: at for what, at in drawn.marks.items() if "delivered ok" in what}
-        assert len(ends_told) == 2  # that the first version ended, and the closing
-        assert set(ends_told.values()) == {(3, "placed at its decision's data time")}
-
-
-def test_a_threshold_is_not_drawn_over_the_time_of_a_version_that_is_not_recorded(
-    tmp_path: Path,
-) -> None:
-    """The alert goes on from minute 3 under a rule that nobody can say: a line of the first
-    one's threshold there would say that it judged those samples."""
-    shard = Shard(tmp_path / "data", "by ingest")
-    shard.define("hot", 0.9)
-    shard.samples(0.1, 0.95, 0.96)
-    shard.define("hot", 0.8)
-    shard.samples(0.85, 0.86, 0.1)
-    for drawn in _page(shard.data, 0.9)[0]:
-        assert drawn.thresholds == [(0.9, 2, 3)]
-        assert drawn.bands == [(2, 3), (3, 6)]
-        assert drawn.region == (2, 6)
-
-
-@forms
-@pytest.mark.parametrize("opened_by", ["sample", "defined"])
-def test_a_decision_is_no_place_of_a_definition_before_the_last_one(
-    tmp_path: Path, form: Form, opened_by: str
-) -> None:
-    """The decision of the last definition is of a version that nobody can say, once its row is
-    taken out of the answer: it moves no definition before it."""
-    shard = Shard(tmp_path / "data", form)
-    shard.define("hot", 0.8 if opened_by == "sample" else 0.9)
-    shard.samples(0.1, 0.85)
-    if opened_by == "sample":
-        shard.samples(0.86)
-    before = shard.minute
-    shard.define("hot", 0.75)
-    shard.samples(0.87, 0.87)
-    missing = shard.define("hot", 0.7)
-    shard.samples(0.88, 0.1)
-    with query_of(shard.data) as live:
-        [episode] = answer_of(caught_up(live), "/api/checks/hot")["episodes"]
-        assert episode["opened"]["cause"].startswith(opened_by)
-        found = live.alert("hot", episode["group_key"], episode["opened"]["lsn"])
-    assert found is not None
-
-    def _defined_at(facts: list[EpisodeFact]) -> list[int]:
-        known: EvidenceAnswer = {**found, "facts": facts}
-        return [
-            at // MINUTE for at, row in placed(known, places={}) if row["kind"] == "check_defined"
-        ]
-
-    assert _defined_at(found["facts"]) == [before, before + 2]
-    kept = [
-        row
-        for row in found["facts"]
-        if row["kind"] != "check_defined" or row["identity"] != missing
-    ]
-    assert _defined_at(kept) == [before]
-
-
-def test_the_place_of_a_decision_is_not_the_one_of_the_group_s_last_sample(tmp_path: Path) -> None:
-    """Host a fires at minute 3 and host b is well at minute 4. A definition that leaves the
-    alert on judges host a's last sample, and stands there."""
-    data = tmp_path / "data"
-    _together(data, 0.55, ("a", 1, 0.1), ("b", 2, 0.1), ("a", 3, 0.6), ("b", 4, 0.2))
-    _together(data, 0.5, ("a", 5, 0.61), ("b", 6, 0.2))
-    _together(data, 0.85)
-    for drawn in _page(data)[0]:
-        assert drawn.bands == [(3, 3), (3, 6)]
-        assert drawn.region == (3, 6)
+        told = [at for what, at in drawn.marks.items() if "delivered ok" in what]
+        assert told == [(3, "placed at its decision's data time")]
 
 
 # --- a quarantine ---------------------------------------------------------------------------

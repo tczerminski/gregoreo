@@ -917,7 +917,7 @@ def test_a_crash_after_any_step_of_a_compaction_loses_nothing(tmp_path: Path) ->
     for copy in copies:
         _disk(copy).close()
         with DiskMedium(_data(copy), base_of, read_only=True) as medium:
-            verify_log(medium, None)
+            verify_log(medium)
         assert samples(_data(copy)) == written, copy.name
         again = _disk(copy)
         _drain(again, _wired(again)[0])
@@ -1556,12 +1556,14 @@ def test_time_lapse_through_the_compactor_long() -> None:
 def test_serve_writes_col_files(tmp_path: Path, gateway: Gateway) -> None:
     # `python -m gregoreo ingest` with tiny segments: `.col` files appear
     # (the real child builds them, by path) while batches flow.
-    from tests.kill_rule import write_config
+    from tests.given_checks import give
+    from tests.kill_rule import CHECK, write_config
 
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
+    give(config, data, CHECK)
     process = IngestProcess(config, data, gateway.path)
     try:
         n = timestamp = 0

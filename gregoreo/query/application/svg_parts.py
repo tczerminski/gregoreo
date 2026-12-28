@@ -53,8 +53,7 @@ the chart (svg.py, `chart_svg`), an event icon on the strip (strips.py,
 
 A hatch keeps its angle. A pattern on the stretched plot stretches too: its
 45° stripes lean flat and spread at 3x. So whatever is filled with a hatch
-(a pending or resolving segment, a version band whose definition was not
-recorded, a chart's no-samples band) is drawn in the outer SVG, its x and
+(a pending or resolving segment, a chart's no-samples band) is drawn in the outer SVG, its x and
 width shares of the picture's, and its pattern's tile in user space: the
 page's pixels.
 """
@@ -86,9 +85,6 @@ import html
 #   six fit in sRGB: blue (h 264) is the narrowest, and allows no more than
 #   C 0.12 at L 0.76. The cost: firing's red is softer than the earlier
 #   #ff6b8b (C 0.18), which outshouted the rest.
-# - The definition versions' hues (NEUTRAL_HUES) share theirs too, lighter
-#   and softer (L 0.80, C 0.10), so a version band never reads as a state,
-#   as information or as a link.
 # - A banner's ground and border are tints of its state's hue (its accent,
 #   the left border: a problem's orange, a quarantine's yellow) at a
 #   neutral's lightness and chroma: a dark surface leaning toward its
@@ -123,19 +119,13 @@ import html
 # PROBLEM      0.76  0.12   50.6   #ee9a68   0.760 0.120  50.9
 # INFO         0.76  0.12  264.2   #8ab0fe   0.761 0.120 263.9
 # --link       0.76  0.12  235.7   #5bbdf3   0.761 0.120 235.5
-# version 0    0.80  0.10  235.7   #7bc8f5   0.800 0.100 235.5
-# version 1    0.80  0.10  264.2   #9dbdff   0.799 0.101 264.3
-# version 2    0.80  0.10  299.5   #c7aff5   0.799 0.100 299.9
-# version 3    0.80  0.10  330     #e3a6dd   0.800 0.101 329.9
 # --problem-ground      0.245 0.03 50.6  #2c1c13  0.244 0.030  50.2
 # --problem-border      0.40  0.06 50.6  #623e29  0.401 0.060  50.6
 # --quarantined-ground  0.245 0.03 75.4  #291e10  0.244 0.030  72.4
 # --quarantined-border  0.40  0.06 75.4  #5a4320  0.400 0.060  76.1
 #
 # The neutrals keep the lightness and chroma they had before the rule (only
-# their hue was set to 270); the hues are the earlier colours' own, and the
-# fourth version hue (330) replaces a lavender that differed from the blue
-# by chroma alone, which a shared chroma no longer allows.
+# their hue was set to 270); the hues are the earlier colours' own.
 
 BACKGROUND = "#0b1020"
 """The page."""
@@ -184,11 +174,6 @@ STATE_GLYPHS: dict[str, str] = {
 never told by colour alone. Its word is the state itself, as the domain
 spells it (docs/adr/0061)."""
 
-NEUTRAL_HUES = ("#7bc8f5", "#9dbdff", "#c7aff5", "#e3a6dd")
-"""Definition versions' bands: cyan, blue, purple, orchid, cycled. Never a
-state colour (no red, green, yellow or orange), so a version is never read
-as a state; the band's text says which version it is."""
-
 GLYPH_WIDTH = 7.0
 """Width of one character of the 11 px monospace the strips use, in px: what
 decides whether a segment's word fits or it carries its glyph."""
@@ -202,11 +187,8 @@ def esc(value: object) -> str:
 
 
 def defs() -> str:
-    """The hatches: one per hatched state, and a neutral one for a definition
-    not recorded. Each page that draws a strip writes them once."""
-    patterns = [hatch(f"hatch-{state}", STATE_COLOURS[state]) for state in sorted(HATCHED)] + [
-        hatch("hatch-unknown", MUTED)
-    ]
+    """The hatches, one per hatched state. Each page that draws a strip writes them once."""
+    patterns = [hatch(f"hatch-{state}", STATE_COLOURS[state]) for state in sorted(HATCHED)]
     return f"<defs>{''.join(patterns)}</defs>"
 
 
@@ -226,10 +208,6 @@ def state_fill(state: str) -> str:
     if state in HATCHED:
         return f"url(#hatch-{state})"
     return STATE_COLOURS.get(state, PANEL)
-
-
-def label_fits(label: str, width: float) -> bool:
-    return len(label) * GLYPH_WIDTH + 4 <= width
 
 
 def segment(
@@ -254,12 +232,16 @@ def segment(
     A hatched segment is drawn whole at the page's size, its x and width
     shares of the picture's (`share`), and nothing of it on the plot
     (module docstring, "A hatch keeps its angle")."""
+
+    def _fits(text: str) -> bool:
+        return len(text) * GLYPH_WIDTH + 4 <= width
+
     word = label or state
     glyph = STATE_GLYPHS.get(state, "?")
     # A segment too narrow for its glyph carries none: glyphs of neighbouring
     # slivers would pile on each other into an unreadable smear. Its title
     # still says it, and its colour.
-    text = word if label_fits(word, width) else glyph if label_fits(glyph, width) else ""
+    text = word if _fits(word) else glyph if _fits(glyph) else ""
     middle = y + height / 2 + 4
     colour = STATE_COLOURS.get(state)
     if colour is None or not text:

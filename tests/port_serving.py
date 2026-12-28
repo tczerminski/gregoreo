@@ -23,7 +23,7 @@ from gregoreo.gateway.application.ingest_stream import Known
 from gregoreo.ingest.adapters.port import port_server
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests.medium_tools import PortSpy
-from tests.port_client import NO_FACTS, PortClient, host_labels, labelled, socket_directory
+from tests.port_client import NO_REPORTS, PortClient, host_labels, labelled, socket_directory
 from tests.stores import events_from, log_of, open_test_store
 
 # More rounds than any test needs: a loop still busy after these is spinning on a
@@ -239,7 +239,7 @@ def gateway_status(store: TimeSeriesStore) -> tuple[int, dict[str, Any]]:
     it is: the HTTP status, and the body. It is told so for the first time."""
     with socket_directory() as directory, Loop(store, directory / "port") as loop:
         client = loop.client()
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert client.owed is not None
         waited = 0.0 if client.owed.count else None
         known = Known(tuple(client.problems.values()), client.owed, waited, overdue=False)

@@ -53,6 +53,7 @@ from tests.stores import (
     forge_snapshots,
     locked_reader,
     log_of,
+    store_over,
     with_log,
 )
 from tests.test_compaction_crashes import opened_medium
@@ -77,7 +78,7 @@ def _bad_snapshot(log: LogWriter, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     every roll raises ValueError before anything of it is written."""
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: replace(taken, newest_samples=bad))
-    return with_log(TimeSeriesStore(log, *args, **kwargs), log)
+    return with_log(store_over(log, *args, **kwargs), log)
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -143,7 +144,7 @@ Resend = tuple[dict[str, str], int, float]
 class Scenario:
     steps: tuple[Step, ...]
     retention: Retention | None = None
-    store: Callable[..., TimeSeriesStore] = TimeSeriesStore
+    store: Callable[..., TimeSeriesStore] = store_over
     # Samples resent at each boundary, their answers compared like `latest`.
     resends: tuple[Resend, ...] = ()
 
@@ -464,7 +465,7 @@ def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) ->
         # A plain store, whatever the scenario ran: a store whose rolls
         # refuse their snapshot wrote nothing of them, and a restart
         # rolls as any store would.
-        store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
+        store = _open(state.scenario, m, state.clock, RESTARTS[restart], store_over)
         try:
             manifest_agrees(log_of(store), m)
             answers = _answers(store, state)

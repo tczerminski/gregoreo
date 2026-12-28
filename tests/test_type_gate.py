@@ -409,7 +409,6 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 NARROWINGS = [
     "gregoreo/facts/domain/checks/definition.py: _is_int -> TypeIs[int]",
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
-    "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
     "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",
 ]
 
@@ -427,8 +426,7 @@ GETATTRS = [
     'gregoreo/ingest/application/deciding.py: getattr(q.projection, "identity", None) == identity',
     'gregoreo/ingest/application/deciding.py: observes = getattr(projection, "observes", None)',
     'gregoreo/ingest/application/deciding.py: return getattr(projection, "observes", None) is not None',
-    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
-    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
+    'gregoreo/ingest/application/store.py: name = out if isinstance(out, str) else getattr(out, "name", type(out).__name__)',
 ]
 
 

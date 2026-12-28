@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -25,6 +26,8 @@ from gregoreo.facts.domain.port import (
     EndCode,
     LabelledSamples,
     LabelledSeries,
+    ProblemClosed,
+    ProblemOpen,
     RefusalCode,
     Samples,
     StreamEnded,
@@ -32,11 +35,13 @@ from gregoreo.facts.domain.port import (
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.port_codec import OPENING, encode
+from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest.adapters.port import port_server
 from gregoreo.ingest.application.store import TimeSeriesStore
+from tests import port_deliveries as reports
 from tests.medium_tools import PortSpy, files
 from tests.port_client import (
-    NO_FACTS,
+    NO_REPORTS,
     Reporter,
     by_id,
     host_labels,
@@ -44,6 +49,7 @@ from tests.port_client import (
     socket_directory,
 )
 from tests.port_serving import (
+    AT,
     LIMIT,
     Loop,
     a_byte_at_a_time,
@@ -57,7 +63,9 @@ from tests.port_serving import (
     wide,
     written,
 )
-from tests.stores import copied
+from tests.stores import copied, open_test_store
+from tests.test_port_codec import framed
+from tests.test_reported_deliveries import cpu, names, owing
 
 
 @pytest.fixture
@@ -70,29 +78,37 @@ def path() -> Iterator[Path]:
 
 
 def _three_frames(a: int, b: int) -> list[bytes]:
-    """Labels; two blocks, the first odd; no facts. The first has padding, and the second
+    """Labels; two blocks, the first odd; no reports. The first has padding, and the second
     is a whole frame too if its last block has not come yet."""
     frames = [
         encode(labelled(2, "a", "b", "new")),
         encode(Samples((Block(3, 0, (1.0,), (a,)), Block(4, 0, (2.0, 3.0), (a, b))))),
-        encode(NO_FACTS),
+        encode(NO_REPORTS),
     ]
     (length,) = struct.unpack("<I", frames[0][:4])
     assert length % 8, "the first frame has no padding"
     return frames
 
 
-def _served(path: Path, medium: MemoryMedium, pieces: Sequence[bytes]) -> tuple[bytes, Any, Any]:
+def _served(
+    path: Path, medium: MemoryMedium, pieces: Sequence[bytes], *checks: Check, ends: bool = False
+) -> tuple[bytes, Any, Any]:
     """`pieces` sent one after another to a new `ingest`, each served before the next: what
-    it answered, the medium then, and the samples in the log."""
+    it answered, the medium then, and the samples in the log. `ends`: whether the stream has
+    ended by then."""
     medium = copied(medium)
-    with port_store(medium) as store, Loop(store, path) as loop:
+    with (
+        open_test_store(medium, checks, clock=lambda: AT) as store,
+        Loop(store, path) as loop,
+    ):
         client = loop.raw()
         for piece in pieces:
-            client.sendall(piece)
+            # What comes behind the end of a stream finds nobody there.
+            with contextlib.suppress(BrokenPipeError):
+                client.sendall(piece)
             loop.settle()
         answer, ended = received(client)
-        assert not ended
+        assert ended == ends
         return answer, files(medium), written(store)
 
 
@@ -110,6 +126,51 @@ def test_how_the_bytes_arrive_changes_nothing(path: Path) -> None:
     assert _served(path, medium, [bytes([byte]) for byte in stream]) == whole
     for cut in range(1, len(stream)):
         assert _served(path, medium, [stream[:cut], stream[cut:]]) == whole, f"cut at {cut}"
+
+
+def test_how_the_bytes_of_deliveries_and_of_a_last_frame_arrive_changes_nothing(
+    path: Path,
+) -> None:
+    # A frame to blame that comes in pieces must end the stream once, when it is whole, and
+    # with nothing of it written: neither its good report nor the good frame behind it.
+    medium = MemoryMedium()
+    with open_test_store(medium, [cpu()], clock=lambda: AT) as store:
+        a, b, c = owing(store, "a", "b", "c")
+    receipt = ("alice", "slack", "#oncall", "msg-1")
+    good = reports.delivered(reports.named(c), [receipt])
+    frames = [
+        framed(reports.DELIVERY_FAILED, reports.body(reports.failed(reports.named(a)))),
+        framed(reports.DELIVERED, reports.body(reports.delivered(reports.named(b), [receipt]))),
+        framed(
+            reports.DELIVERED,
+            reports.body(good, reports.delivered(reports.notification(about=2))),
+        ),
+        framed(reports.DELIVERED, reports.body(good)),
+    ]
+    assert all(struct.unpack("<I", frame[:4])[0] % 8 for frame in frames), "one has no padding"
+    stream = OPENING + b"".join(frames)
+    whole = _served(path, medium, [stream], cpu(), ends=True)
+    told = frames_of(whole[0])
+    opened, _, first, closed, _, second, last = told
+    assert isinstance(opened, ProblemOpen)
+    assert closed == ProblemClosed(opened.problem.id)
+    assert [frame for frame in told if isinstance(frame, Owed.Summary)] == [
+        Owed.Summary(3, a.lsn),
+        Owed.Summary(2, a.lsn),
+    ]
+    assert up_to([first, second]) == [1, 2]
+    assert isinstance(last, StreamEnded)
+    assert last.code == EndCode.BAD_BODY
+    after = MemoryMedium()
+    for name, entries in whole[1].items():
+        after.replace(name, entries, base_of(name))
+    with open_test_store(after, [cpu()], clock=lambda: AT) as store:
+        assert names(store) == [a, c]
+    pieces = [bytes([byte]) for byte in stream]
+    assert _served(path, medium, pieces, cpu(), ends=True) == whole
+    for cut in range(1, len(stream)):
+        pieces = [stream[:cut], stream[cut:]]
+        assert _served(path, medium, pieces, cpu(), ends=True) == whole, f"cut at {cut}"
 
 
 def test_a_frame_that_stops_at_the_end_of_a_block_is_not_whole(path: Path) -> None:
@@ -184,6 +245,62 @@ def test_a_client_that_sends_half_a_frame_delays_nobody(path: Path) -> None:
         assert up_to(frames_of(received(silent)[0])) == [1]
 
 
+# Where a peer stops: how many bytes of its two frames it has sent, and how many of the answer to
+# them it has read. The second is acknowledged with some 20 KiB, more than its socket holds.
+_FIRST, _SECOND = encode(labelled(1, "peer")), encode(wide(2, "peer"))
+_IN_THE_SECOND = len(_FIRST) + 8
+(_LENGTH,) = struct.unpack("<I", _SECOND[:4])
+_STEPS = {
+    "after the opening": (0, 0),
+    "half a head": (len(_FIRST) + 4, 0),
+    "a head": (_IN_THE_SECOND, 0),
+    "half a body": (_IN_THE_SECOND + _LENGTH // 2, 0),
+    "a body without its padding": (_IN_THE_SECOND + _LENGTH, 0),
+    "before the acknowledgement": (len(_FIRST + _SECOND), 0),
+    "with half of it read": (len(_FIRST + _SECOND), 10_000),
+}
+
+
+@pytest.mark.parametrize("closes", [False, True], ids=["stalls", "closes"])
+@pytest.mark.parametrize(("sent", "read"), _STEPS.values(), ids=_STEPS)
+def test_a_peer_that_stalls_or_closes_at_any_step(
+    path: Path, sent: int, read: int, *, closes: bool
+) -> None:
+    assert _LENGTH % 8, "the second frame has no padding"
+    stream = _FIRST + _SECOND
+    settled = [1] * (sent >= len(_FIRST)) + [2] * (sent == len(stream))
+    medium, a, _ = seeded()
+    # What the settled frames say, written without the port.
+    with port_store(expected := copied(medium)) as store:
+        for time in settled:
+            store.append_batch([(host_labels("peer"), time, 1.0)])
+        store.append_batch([(host_labels("a"), 3, 1.0)])
+        state = store.status_view()
+    with port_store(medium) as store, Loop(store, path) as loop:
+        peer, other_side = stuck(loop, [stream[:sent]])
+        loop.settle()
+        answer = b""
+        while len(answer) < read:
+            answer += peer.recv(read - len(answer))
+            loop.settle()
+        assert bool(other_side.unsent) == (2 in settled)
+        if closes:
+            peer.close()
+            loop.settle()
+            assert loop.connections == 0
+        # The other client's frame is of another kind and another length.
+        good = loop.client()
+        assert good.report(by_id(3, a)) == Acknowledged(1, (), ())
+        assert (files(medium), store.status_view()) == (files(expected), state)
+        if closes:
+            return
+        # The peer goes on where it stopped, and its stream is as if it never had.
+        peer.sendall(stream[sent:])
+        rest, ended = heard(loop, peer)
+        assert (up_to(frames_of(answer + rest)), ended) == ([1, 2_502], False)
+        assert sorted(written(store)[2:]) == [("a", 3, 1.0), ("peer", 1, 1.0), ("peer", 2, 1.0)]
+
+
 def test_clients_are_served_in_turn_one_frame_each(path: Path) -> None:
     with port_store() as store, Loop(store, path) as loop:
         names = ("a", "b", "c")
@@ -238,7 +355,7 @@ def test_at_most_64_clients_are_inside_and_one_more_is_told_at_once(path: Path) 
         # Those inside go on, each on its own stream.
         for client in inside:
             assert up_to(frames_of(received(client)[0])) == [1]
-            client.sendall(encode(NO_FACTS))
+            client.sendall(encode(NO_REPORTS))
             loop.settle()
             assert up_to(frames_of(received(client)[0])) == [1]
         # One leaves, one gets in, and the next is over again.
@@ -330,9 +447,9 @@ def test_a_frame_costs_one_write_and_one_send(path: Path) -> None:
             assert len(other_side.reads) - reads <= 3
             # Its answer went out at once, so there was no room to wait for.
             assert modified == []
-        # A frame of no facts is answered and writes nothing.
+        # A frame of no reports is answered and writes nothing.
         spy.calls.clear()
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert spy.calls == ["send"]
 
 
@@ -362,7 +479,7 @@ def test_a_large_frame_that_is_all_there_takes_a_receive_for_each_of_its_parts(
         loop.settle()
         other_side = loop.listener.accepted[-1]
         other_side.reads.clear()
-        client.sendall(frame + encode(NO_FACTS))
+        client.sendall(frame + encode(NO_REPORTS))
         while not written(store):
             assert loop.round(), "the frame is there and was not taken"
         asked = [asked for asked, _ in other_side.reads]

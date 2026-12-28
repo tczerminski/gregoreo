@@ -230,8 +230,9 @@ Four more markers are left out of the plain run too:
   torn last line. `tests/test_gateway_process.py` runs the gateway before an
   `ingest` that is killed and stopped. `tests/test_processes_together.py` and
   `tests/test_processes_killed.py` run all four together and kill them, at chosen points and at
-  random ones. `tests/test_config_changed_while_running.py` starts `ingest` again with other checks
-  while samples come.
+  random ones. `tests/test_checks_changed_while_running.py` changes the checks of a running
+  `ingest` while samples come. `tests/test_checks_process.py` does it with `gregoreo checks`, as a
+  person at a terminal does, beside processes that are killed.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
@@ -359,11 +360,12 @@ read, so a run prints the same JSON on any machine.
 
 ### Many checks
 
-What warm-ups, a snapshot and a restart cost a shard with up to 100,000 checks (the numbers
-and what they say are in [docs/bench/checks-cost.md](bench/checks-cost.md)):
+What a snapshot and a restart cost a shard with up to 100,000 checks, and what a bundle
+that defines checks costs a running one (the numbers and what they say are in
+[docs/bench/checks-cost.md](bench/checks-cost.md)):
 
 ```sh
-uv run python -m bench checks-cost   # about 8 minutes
+uv run python -m bench checks-cost   # about 2 minutes
 ```
 
 It prints a JSON object of rows. Every count in it is the same on any machine; `seconds` is

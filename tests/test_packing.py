@@ -23,7 +23,7 @@ from tests.port_serving import LIMIT
 
 type Pairs = tuple[tuple[str, str], ...]
 # A sample as a frame holds it: whose it is (labels, or id and replica), time, value's bits.
-type Fact = tuple[Pairs | tuple[int, int], int, bytes]
+type Report = tuple[Pairs | tuple[int, int], int, bytes]
 
 A: Pairs = (("__name__", "cpu"), ("host", "a"))
 B: Pairs = (("__name__", "cpu"), ("host", "b"))
@@ -47,8 +47,8 @@ def _bits(value: float) -> bytes:
     return struct.pack("<d", value)
 
 
-def _facts(frame: Frame) -> list[Fact]:
-    """The facts of a frame by place, as the page numbers them."""
+def _reports(frame: Frame) -> list[Report]:
+    """The reports of a frame by place, as the page numbers them."""
     match _sent(frame):
         case Samples(blocks):
             return [
@@ -247,8 +247,8 @@ def test_frames_of_ids_hold_the_request_and_no_frame_could_hold_one_more(
     runs: list[tuple[int, Pairs, int, float]],
 ) -> None:
     samples = [(labels, time, value) for time, labels, n, value in runs for _ in range(n)]
-    facts = [(KNOWN[labels], time, _bits(value)) for labels, time, value in samples]
-    frames = _hold_all(samples, KNOWN, facts)
+    reports = [(KNOWN[labels], time, _bits(value)) for labels, time, value in samples]
+    frames = _hold_all(samples, KNOWN, reports)
     for (frame, _), (following, _) in pairwise(frames):
         assert isinstance(frame, Samples)
         assert isinstance(following, Samples)
@@ -273,8 +273,8 @@ def test_frames_of_labels_hold_the_request_and_no_frame_could_hold_one_more(
     runs: list[tuple[Pairs, int, float]],
 ) -> None:
     samples = [(labels, time, value) for labels, n, value in runs for time in range(n)]
-    facts = [(labels, time, _bits(value)) for labels, time, value in samples]
-    frames = _hold_all(samples, {}, facts)
+    reports = [(labels, time, _bits(value)) for labels, time, value in samples]
+    frames = _hold_all(samples, {}, reports)
     for (frame, _), (following, _) in pairwise(frames):
         assert isinstance(frame, LabelledSamples)
         assert isinstance(following, LabelledSamples)
@@ -286,14 +286,16 @@ def test_frames_of_labels_hold_the_request_and_no_frame_could_hold_one_more(
 
 
 def _hold_all(
-    samples: Sequence[ReportedSample], known: Mapping[Pairs, tuple[int, int]], facts: Sequence[Fact]
+    samples: Sequence[ReportedSample],
+    known: Mapping[Pairs, tuple[int, int]],
+    reports: Sequence[Report],
 ) -> list[tuple[Frame, tuple[int, ...]]]:
-    """The frames of `samples`, which hold `facts` whole and in order, indices too."""
+    """The frames of `samples`, which hold `reports` whole and in order, indices too."""
     frames, refused = _packed(samples, known)
     assert refused == []
     assert [i for _, places in frames for i in places] == list(range(len(samples)))
-    assert [fact for frame, _ in frames for fact in _facts(frame)] == list(facts)
-    assert [len(_facts(frame)) for frame, _ in frames] == [len(places) for _, places in frames]
+    assert [report for frame, _ in frames for report in _reports(frame)] == list(reports)
+    assert [len(_reports(frame)) for frame, _ in frames] == [len(places) for _, places in frames]
     return frames
 
 
@@ -331,7 +333,7 @@ def test_labels_that_do_not_fit_are_refused_for_each_of_their_samples(
     frames, refused = _packed(samples, {})
     assert refused == [0, 3]
     assert [i for _, places in frames for i in places] == [1, 2, 4]
-    assert [fact for frame, _ in frames for fact in _facts(frame)] == [
+    assert [report for frame, _ in frames for report in _reports(frame)] == [
         (fits, 1, _bits(2.0)),
         (A, 1, _bits(3.0)),
         (A, 2, _bits(5.0)),
@@ -344,7 +346,7 @@ def test_a_time_outside_int64_is_refused(known: Mapping[Pairs, tuple[int, int]])
     frames, refused = _packed([(A, time, 1.0) for time in times], known)
     assert refused == [0, 4]
     assert [places for _, places in frames] == [(1, 2, 3)]
-    assert [time for frame, _ in frames for _, time, _ in _facts(frame)] == times[1:4]
+    assert [time for frame, _ in frames for _, time, _ in _reports(frame)] == times[1:4]
 
 
 def test_a_request_of_nothing_but_refused_samples_is_no_frame() -> None:

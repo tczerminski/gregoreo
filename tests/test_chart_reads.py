@@ -33,7 +33,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.segments import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import WALCorrupted, WriteAheadLog
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import (
@@ -51,6 +51,7 @@ from tests.explain_store import WALL, Receipts, hot, shard_config, warm
 from tests.explain_store import A as TEMP_A
 from tests.readers import open_explorer
 from tests.stores import (
+    Config,
     compact_inline,
     log_of,
     medium_of,
@@ -560,7 +561,7 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
     store.close()
     with DiskMedium(data, base_of, read_only=True) as medium:
         assert read_layout(LogReader(medium)) == Layout(entries, active)
-        assert verify_log(medium, None).start == entries[0][0]
+        assert verify_log(medium).start == entries[0][0]
 
 
 # --- what a read does not read again or at all (cheap, exact) ------------------------
@@ -812,132 +813,29 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data: Path) -> Non
     }
 
 
-def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(TEMP_A, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
-        pass
-    found = explained(data, shard_config(hot(), warm()), "warm")
-    assert found["opened"]["inputs"] == []
-    with open_series_log(data) as log:
-        answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer["series"] == TEMP_A
-    assert answer["points"] == [(1_000, 0.95)]
-
-
 NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
-
-
-def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> None:
-    # The matcher {__name__="temp"} is a subset of the series' labels, and the
-    # group is host="a": the one series of the group is charted.
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(NODE, 1_000, 0.95)
-        store.append({**NODE, "host": "b"}, 1_000, 0.1)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
-        pass
-    found = explained(data, shard_config(hot(), warm()), "warm")
-    assert found["opened"]["inputs"] == []
-    with open_series_log(data) as log:
-        answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer["series"] == NODE
-    assert answer["points"] == [(1_000, 0.95)]
-    assert answer["note"] is None
-
-
-def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(NODE, 1_000, 0.95)
-        store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
-        pass
-    found = explained(data, shard_config(hot(), warm()), "warm")
-    with open_series_log(data) as log:
-        answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer["series"] is None
-    assert answer["points"] == []
-    assert answer["note"] == (
-        'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "temp"}, '
-        "and no fact says which one decided"
-    )
-
-
-def test_a_drop_closing_names_the_series_without_a_config(data: Path) -> None:
-    # Config-opened, then dropped: the closing names the series it dropped,
-    # which is charted even with no definition recorded to select by.
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(NODE, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
-        store.append(NODE, 2_000, 0.96)
-        store.drop_series({"instance": "x:9100"}, "decommissioned")
-    found = explained(data, None, "warm")
-    closed = found["closed"]
-    assert closed is not None
-    assert closed["drop"] is not None
-    assert closed["drop"]["series"] == NODE
-    with open_series_log(data) as log:
-        answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer["series"] == NODE
-    assert answer["points"] == [(1_000, 0.95), (2_000, 0.96)]
-
-
 SECOND = {**NODE, "instance": "y:9100"}
 
 
-def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[tuple[int, float]]:
-    """`warm` opened by a config with NODE firing; SECOND, of the same group,
-    defined after the opening, fires (no transition: the group fires
-    already); NODE returns to OK; SECOND is dropped, which closes the alert
-    and names it. With `earlier_life`, SECOND's labels had a life before
-    the opening, dropped then. SECOND's points in its last life."""
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        if earlier_life:
-            store.append(SECOND, 500, 0.7)
-            store.drop_series({"instance": "y:9100"}, "first life")
-        store.append(NODE, 1_000, 0.95)
+def test_a_drop_closing_by_another_series_leaves_the_chart_to_the_one_that_opened(
+    data: Path,
+) -> None:
+    """NODE opens the alert, SECOND of the same group joins it and NODE goes: the drop of SECOND
+    closes it, and names it. The chart is of the series that the opening names."""
     with open_disk_store(data, [warm()], Receipts(), lambda: WALL) as store:
+        store.append(NODE, 1_000, 0.95)
         store.append(SECOND, 2_000, 0.9)
         store.append(NODE, 3_000, 0.1)
         store.append(SECOND, 4_000, 0.8)
         store.drop_series({"instance": "y:9100"}, "decommissioned")
-    return [(2_000, 0.9), (4_000, 0.8)]
-
-
-@pytest.mark.parametrize("earlier_life", [False, True])
-def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
-    data: Path, *, earlier_life: bool
-) -> None:
-    expected = _joined_then_dropped(data, earlier_life=earlier_life)
+    # With no definition found: the opening says which series, and nothing is looked up.
     found = explained(data, None, "warm")
-    assert found["opened"]["inputs"] == []
     closed = found["closed"]
     assert closed is not None
     assert closed["drop"] is not None
     assert closed["drop"]["series"] == SECOND
-    assert all(not row["inputs"] for row in found["facts"] if row["kind"] == "transition")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer["series"] == SECOND
+    assert answer["series"] == NODE
     assert answer["note"] is None
-    assert answer["points"] == expected  # its last life, never the one before
-
-
-def test_an_episode_whose_facts_name_no_series_has_a_note(data: Path) -> None:
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
-        store.append(TEMP_A, 1_000, 0.95)
-    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
-        pass
-    found = explained(data, None, "warm")  # no definition: no matcher recorded
-    with open_series_log(data) as log:
-        answer = episode_chart(log, found, newest_ms=None, places={})
-    assert answer == {
-        "series": None,
-        "start": 1_000 - DEFAULT_SPAN_MS,
-        "end": 1_000 + DEFAULT_SPAN_MS,  # the newest data time the facts reach; never the wall
-        "points": [],
-        "beyond_retention": False,
-        "note": (
-            "the episode's facts name no series: no decision has inputs, "
-            "and no definition records the check's matcher"
-        ),
-    }
+    assert answer["points"] == [(1_000, 0.95), (3_000, 0.1)]

@@ -12,9 +12,7 @@ give the same, poll by poll.
 """
 
 import errno
-import json
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, override
 
 import pytest
@@ -23,29 +21,25 @@ from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
 from gregoreo.deliver.application.ports import AuditSource
 from gregoreo.deliver.domain.audit_position import AuditPosition
 from gregoreo.facts.domain.audit import AuditEntry, TransitionEntry
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, MemoryRecordFile
-from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application.config import load_config
 from tests.deliver_fakes import ScriptedAuditSource
 from tests.delivering import report_all
-from tests.stores import whole_records
+from tests.stores import open_memory_store, whole_records
 
-CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
+HOT = Check("hot", {"__name__": "temp"}, 0.9)
 TEMP_A = {"__name__": "temp", "host": "a"}
 POLLS = 4  # the reference reads this many polls, or until its problem
 
 
-def _written(tmp_path: Path) -> tuple[MemoryMedium, list[int]]:
-    """A medium a real store wrote: the check's config, then 0.95 and 0.5 for one series,
+def _written() -> tuple[MemoryMedium, list[int]]:
+    """A medium a real store wrote: HOT defined, then 0.95 and 0.5 for one series,
     whose two notifications are delivered after that."""
-    (tmp_path / "config" / "checks").mkdir(parents=True)
-    (tmp_path / "config" / "checks" / "hot.json").write_text(json.dumps(CHECK))
-    config = load_config(tmp_path / "config")
     medium = MemoryMedium()
-    with open_memory_store(medium, config.checks) as store:
+    with open_memory_store(medium, [HOT]) as store:
         lsns = [store.append(TEMP_A, 1_000, 0.95), store.append(TEMP_A, 2_000, 0.5)]
         report_all(store)
     admitted = [lsn for lsn in lsns if lsn is not None]
@@ -102,9 +96,9 @@ def _damage_second_transition(medium: MemoryMedium) -> int:
 
 
 def test_polls_yield_the_same_entries_and_positions(
-    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+    source_of: Callable[[MemoryMedium], AuditSource],
 ) -> None:
-    medium, lsns = _written(tmp_path)
+    medium, lsns = _written()
     expected, problem_after, _ = _reference(medium)
     assert problem_after is None
     source = source_of(medium)
@@ -126,9 +120,9 @@ def test_polls_yield_the_same_entries_and_positions(
 
 
 def test_a_second_poll_with_nothing_new_is_empty(
-    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+    source_of: Callable[[MemoryMedium], AuditSource],
 ) -> None:
-    medium, _ = _written(tmp_path)
+    medium, _ = _written()
     source = source_of(medium)
     assert list(source.poll()) != []
     assert list(source.poll()) == []
@@ -137,9 +131,9 @@ def test_a_second_poll_with_nothing_new_is_empty(
 
 
 def test_damage_is_a_problem_after_what_came_before_it(
-    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+    source_of: Callable[[MemoryMedium], AuditSource],
 ) -> None:
-    medium, lsns = _written(tmp_path)
+    medium, lsns = _written()
     damaged = _damage_second_transition(medium)
     source = source_of(medium)
     items: list[tuple[AuditPosition, AuditEntry]] = []
@@ -175,9 +169,9 @@ class Unreadable(MemoryMedium):
 
 
 def test_an_audit_that_cannot_be_read_is_a_doubt_until_it_can(
-    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+    source_of: Callable[[MemoryMedium], AuditSource],
 ) -> None:
-    written, _ = _written(tmp_path)
+    written, _ = _written()
     medium = Unreadable()
     medium.replace(AUDIT, written.content(AUDIT))
     medium.errors = 2

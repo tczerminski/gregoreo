@@ -71,22 +71,6 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** [docs/features.md](../../../docs/features.md#group-commit), ADR [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md),
   [0037](../../../docs/adr/0037-labels-normalized-at-ingest.md).
 
-### An integer threshold of `2**53 + 1` is refused, `2**53 + 2` loads
-
-- **You might expect:** any integer threshold up to the largest float loads.
-- **What happens:** the config refuses an integer threshold a float cannot
-  hold exactly, naming the nearest float: `9007199254740993` is refused
-  ("not exact as a float, the nearest is 9007199254740992.0"), while
-  `9007199254740994` loads. Above `2**53` only some integers have a float
-  of their own, so `10**308` is refused too, and is written `1e308`. A number
-  with a fraction or an exponent says it is a float and is not refused.
-- **Why:** the check holds its threshold as a float, the one value it
-  compares and its version hashes. Rounding silently would decide on a
-  number the file does not say.
-- **Where:** `load_config` (`_build_check`), `Check.__init__`, ADR
-  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
-  (amendment 2026-12-20).
-
 ### A log failure ends the process with no answer to anyone
 
 - **You might expect:** the client whose frame failed is told so, and
@@ -113,8 +97,8 @@ recorded. A gotcha that spans packages stays in the root
   acknowledged with nothing written. A client that only counts acknowledgements
   loses those samples in silence.
 - **What to do:** read the refusals of every acknowledgement.
-- **Why:** acknowledged means settled: the client never has to send the fact
-  again. A refusal is permanent, so it is settled too, and the other facts of the
+- **Why:** acknowledged means settled: the client never has to send the report
+  again. A refusal is permanent, so it is settled too, and the other reports of the
   stream are not held back by it.
 - **Where:** [port.md](../../facts/docs/port.md) ("ACKNOWLEDGED"),
   `Stream.take` in `gregoreo/ingest/application/stream.py`.
@@ -146,7 +130,7 @@ recorded. A gotcha that spans packages stays in the root
   written, but the acknowledgement is lost. Two segments roll before the client is back. Reported again,
   2000 is accepted, as each series' newest sample is always held, and 1000 is refused
   with code 7.
-- **What to do:** do not count code 7 as a loss for facts that are reported again.
+- **What to do:** do not count code 7 as a loss for samples that are reported again.
 - **Why:** `ingest` holds the hot tail and each series' newest sample, not all it ever
   wrote
   ([above](#a-resend-older-than-the-hot-tail-is-refused-as-late)).
@@ -270,7 +254,8 @@ recorded. A gotcha that spans packages stays in the root
   thread. Definitions of 145 bytes cost nothing to speak of: 10,000 of them take 1.9 MB and 33
   syncs. 10,000 of 16,384 bytes, the most one may have, take 164 MB and 2,512 syncs at each roll.
   A shard has at most 100,000 (`MAX_CHECKS`): of 250 bytes each, that is about 27 MB and some 420
-  syncs.
+  syncs. A bundle that a client reports may not take them past 33,554,432 bytes together
+  (`MAX_DEFINITIONS_BYTES`).
 - **And with a disk limit:** it counts whole files, so these repeats count against
   `max_disk_bytes`, as what is owed does.
 - **What to do:** nothing, for ordinary checks. With matchers of thousands of labels, leave room
@@ -283,50 +268,88 @@ recorded. A gotcha that spans packages stays in the root
   `DefinedChecks.snapshot` in `gregoreo/ingest/domain/defined_checks.py`,
   `tests/test_definitions_recorded.py`.
 
-### A config with too many checks is refused whole
+### An empty `checks` directory in the config refuses the start
 
-- **You might expect:** any number of check files to load, or the ones past a limit to be left out.
-- **What happens:** with more than 100,000 checks the start is refused (exit 2, `100000 checks may be
-  defined, 100001 are wanted`), and the log and the audit stay byte for byte as they were. The
-  very first start may leave a log that is empty: one is made before the checks are counted. The
-  checks that the config drops make room for the ones it brings.
-- **What to do:** a second shard.
-- **Why:** each segment begins with every definition in force (ADR
-  [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md), "At most
-  100,000 checks"). A log with more, written under a higher limit, is still read.
-- **Where:** `DefinedChecks.changes` in `gregoreo/ingest/domain/defined_checks.py`, asked in
-  `TimeSeriesStore.__init__`.
+- **You might expect:** a config directory with check files to define them, or a `checks` directory
+  with nothing in it to be passed over.
+- **What happens:** anything by that name, a link that leads nowhere included, refuses the start (exit 2),
+  before `shard.json` is read and before the data directory is touched.
+- **What to do:** take it out of the config. Checks are defined through the ingest port.
+- **Why:** whoever writes a check there would take it to run (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+- **Where:** `load_config` in `gregoreo/ingest/application/config.py`, `tests/test_config.py`.
 
-### A quarantine too large for a record stops every start until its check leaves the config
+### Many checks that open at one sample can refuse every sample of its series
 
-- **You might expect:** a start that fails to leave the log as it was, or the next one to pass.
-- **What happens:** a check is new in the config, and it raises on a sample of the hot tail as it
-  warms up. The start writes its definition, then its quarantine. The quarantine holds the labels
-  of that sample's series, the check's identity and the error, and labels that just fit a record
-  of 64 KiB leave no room for the other two. The start fails with `quarantine exceeds a record`.
-  The definition stays in the log, with the others of its record; what was to follow that record is
-  not written. Each later start replays it, meets the same sample, writes
-  nothing more and fails in the same way.
-- **What to do:** take the check out of the config. The next start writes its removal and runs.
-- **Why:** a quarantine names a check, so its definition is written first, in the record
-  before. Taking the definition back would take a removal of a check that nobody removed. A series
-  with labels of nearly 64 KiB is rare enough for the shard to stop and say so.
-- **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
-  `tests/test_too_many_checks.py`.
+- **You might expect:** any number of checks to follow one series, up to the limit of the shard.
+- **What happens:** when too many of them open at one sample, the sample is refused with
+  `TooLargeForTheLog`. What they decided is undone, so the next sample above their thresholds is refused
+  too. The series takes no sample until one comes at which fewer of them open. Other series go on.
+- **The number:** a sample and its decisions are one record of at most 65,535 bytes. For a check's name of n
+  bytes a phase change takes 45 + n and an alert change 33 + n + 4. With names of 7 bytes, 682 checks
+  fit and 683 do not. Longer names, or labels that `independent_by` names, lower it.
+- **When:** a series crosses all their thresholds at once. Also after the checks are defined, or defined anew by a
+  release with a new `EVALUATION_SEMANTICS`, if the series stands above already.
+- **Why:** a unit never spans records, so that a crash leaves no sample without its decisions (ADR
+  [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md)).
+- **Where:** `gregoreo/facts/infrastructure/event_log.py`.
 
-### A start that is cut can leave a part of the config's checks in force
+### A series is refused though its labels would fit a record
 
-- **You might expect:** a start to bring all that the config changes, or nothing.
-- **What happens:** the changes are written as records of 64 KiB, the removals by name, then the
-  definitions by name. A kill or a power cut leaves the first records, each whole. With 600 new checks
-  of 250 bytes that is 0, 257, 514 or 600 of them, never another number.
-- **What to do:** start again. With the same config the start writes what is missing. With another it
-  goes on from what is in force, and removes what that config does not have.
-- **Why:** one record cannot hold every config, and each beginning of the changes is a state that the
-  facts describe (ADR [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md), "A
-  start writes what its config changes as bundles").
-- **Where:** `TimeSeriesStore.__init__` in `gregoreo/ingest/application/store.py`,
-  `tests/test_a_start_in_bundles.py`.
+- **You might expect:** at most 255 labels, with names and values of at most 255 bytes, to be all that is
+  asked of labels.
+- **What happens:** together they may take 61,440 bytes: 4, and for each label 4 and the bytes of its name
+  and its value. A sample that would define a series over that is refused with code 12, the others of its
+  frame are taken.
+- **Why:** a check that raises on a sample is put out by one record, `CheckQuarantined`, with the labels
+  of the series. Without room for them the process would end there and at every start after it, and
+  nothing could free the shard.
+- **Where:** `bound_labels` in `gregoreo/ingest/domain/label_rules.py`, `tests/test_label_bound.py`, ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md).
+
+### A bundle is accepted though one of its checks does not run
+
+- **You might expect:** an accepted bundle to mean that each check it defines judges samples.
+- **What happens:** a check can raise as it begins, when it is told of its series. The bundle is
+  accepted all the same, with an LSN for each report. That check is quarantined at its definition, the
+  others run. The same bundle sent again is answered with the same LSNs, and changes nothing of it.
+- **What to do:** look at the open problems after a bundle. Another version of the check, or its
+  removal, ends the problem.
+- **Why:** the check is built once its definition is durable, and by then the bundle cannot be refused
+  (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  "A bundle at run time").
+- **Where:** `report_bundle` in `gregoreo/ingest/application/store.py`,
+  `tests/test_report_bundle.py`.
+
+### Bundles do not roll the log
+
+- **You might expect:** a segment that bundles filled to be closed, as one that samples filled is.
+- **What happens:** only a batch of samples, or a drop of series, rolls. Until then each bundle makes
+  the active segment longer. A shard that gets no samples meanwhile runs no retention either, and a
+  start replays all of that segment.
+- **What to do:** nothing. The next batch rolls it.
+- **Why:** a report of deliveries does the same (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  "A bundle at run time").
+- **Where:** `report_bundle` and `roll_and_retain` in `gregoreo/ingest/application/store.py`,
+  `tests/test_report_bundle.py`.
+
+### A bundle of checks that take every series holds up the shard
+
+- **You might expect:** a bundle to cost what its size says: at most one record of 64 KiB.
+- **What happens:** each new check is told of each live series that it takes, on the one thread, and
+  no sample is taken in until all are. 257 checks that each took all of 10,000 series held it for
+  7.9 seconds (an internal number of one laptop), and a client waits for ten. One check that took all
+  of 100,000 needed 0.44.
+- **And afterwards:** each pair of a check and a series it takes is 35 bytes in every later snapshot,
+  also with no sample seen, and some 270 bytes of memory (internal too). Those 257 checks make it
+  90.3 MB at the start of every segment.
+- **What to do:** give a check the matcher it needs. Send many checks that take everything in several
+  bundles: samples are taken in between.
+- **Why:** a check judges from its definition on, so it has to follow its series before the next sample
+  (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+- **Where:** `Lives.run` in `gregoreo/ingest/application/lives.py`,
+  [docs/bench/checks-cost.md](../../../docs/bench/checks-cost.md).
 
 ### A check that comes back is defined again, with the same bytes
 
@@ -338,17 +361,6 @@ recorded. A gotcha that spans packages stays in the root
   [0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
 - **Where:** `DefinedChecks` in `gregoreo/ingest/domain/defined_checks.py`,
   `tests/test_definitions_recorded.py`.
-
-### A check added with `subscribe` is never closed
-
-- **You might expect:** a start whose config lacks the check to close what it told receivers.
-- **What happens:** no fact defines a subscribed check, so none can end it. The next start writes
-  nothing about it, and an alert that it told stays open at the receivers. If the config has the
-  check by then, its definition announces what is so, a resolve included. A quarantine of it is
-  obeyed then too.
-- **Why:** `subscribe` is a test tool; production checks come from the config. Closing it would need
-  a fact about a check that the log says never ran.
-- **Where:** `TimeSeriesStore.subscribe` in `gregoreo/ingest/application/store.py`.
 
 ### A delivery that is owed can be refused, and stays owed
 
@@ -380,16 +392,46 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** `report_delivered` and `report_delivery_failed` in `gregoreo/ingest/application/store.py`,
   ADR [0038](../../../docs/adr/0038-problems-are-facts.md).
 
-### Decisions made during warm-up are not sent one by one
+### A check that cannot run is a problem, not a silence
 
-- **What happens:** a check warming up replays the hot tail to rebuild its
-  state, and the transitions that replay decides are discarded, not
-  delivered. A check added through config then announces where it ended up:
-  each series it ends FIRING is sent once as OK -> FIRING at its
-  `CheckDefined`. A check added with `subscribe` (tests, embedding) announces
-  nothing; only its decisions on new samples go out.
-- **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
-  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md).
+- **You might expect:** a definition in the log that this release does not know to stop the start, or
+  to be left out.
+- **What happens:** the check is quarantined at its definition (`InvalidDefinition`), and the others
+  run. The start writes one `CheckQuarantined`, later starts write none, and `/status` is not healthy
+  until the check is removed or defined anew.
+- **Why:** such bytes come from another release, which could run them, so the log is not damaged. A
+  definition that a client reports is judged before anything is written, and is refused there.
+- **Where:** `_begin` in `gregoreo/ingest/application/store.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  `tests/test_checks_from_the_log.py`.
+
+### A snapshot without the section of a check in force refuses the log
+
+- **You might expect:** such a check to begin anew at that snapshot.
+- **What happens:** the start is refused as for any damage, naming the check and the snapshot, unless the
+  snapshot's own problems hold the quarantine that says that the check was out. Nothing is written.
+- **Why:** the store writes a section for every check that runs. Begun anew, a check that held an alert
+  open would close it without a word.
+- **Watch out (tests):** a snapshot written by hand needs a section for each definition it holds in
+  force. For a check that follows no series it is four zero bytes.
+- **Where:** `_resume` in `gregoreo/ingest/application/store.py`,
+  `tests/test_a_snapshot_that_forgot_a_check.py`.
+
+### A `Delivered` in the log can change nothing
+
+- **You might expect:** a `Delivered` that says FIRING to leave that alert open in the next start.
+- **What happens:** it counts only if its check is in force and the decision it names is not below
+  the LSN of that check's definition. One of a life that is over opens nothing and closes nothing, also
+  when the same bytes are in force again under the same identity.
+- **Why:** an alert is open only under a definition in force, and that definition's LSN is all that
+  tells one life from the next. Nothing is kept of a check that ended.
+- **When:** in no log that `ingest` wrote: a report that comes after the closing is refused, as what it
+  names is owed no more. A start reads such a log all the same and takes it for no damage.
+- **Watch out (tests):** a snapshot written by hand is refused if it has an alert of a check that is
+  not in force, or one from before its definition.
+- **Where:** `OpenAlerts` in `gregoreo/facts/domain/open_alerts.py`, `check_definitions` in
+  `gregoreo/facts/infrastructure/bundle_codec.py`, `tests/test_open_alerts.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md).
 
 ## Replay
 
@@ -498,8 +540,12 @@ recorded. A gotcha that spans packages stays in the root
   sample anyone wanted is lost. The cost is disk, a `.seg`'s size instead of
   a `.col`'s, bounded by the TTL. Choosing a younger segment would leave a
   `.seg` among the `.col`s.
+- **Testing lesson:** a test that needs a `.col` pauses its sender, as
+  retention runs with a batch. The last batch before the pause may still have
+  deleted all there was to compact, and then no wait is long enough: the test
+  sends more and pauses again.
 - **Where:** `LogWriter.compactable`, `Compactor.step`; `tests/test_kill9.py`
-  pauses its sender for this reason; ADR
+  and `tests/test_processes_killed.py` pause their senders for this reason; ADR
   [0072](../../../docs/adr/0072-ingest-has-one-thread.md) ("Compaction under a
   sustained overload").
 

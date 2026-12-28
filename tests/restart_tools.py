@@ -19,9 +19,7 @@ from gregoreo.facts.domain import (
     Labels,
     Projection,
     Receipt,
-    Recorded,
     Sample,
-    SampleAppended,
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
@@ -42,7 +40,7 @@ from gregoreo.ingest.application.ports import EventLog
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.delivering import delivering
 from tests.medium_tools import files
-from tests.stores import log_of, with_log
+from tests.stores import log_of, store_over, with_log
 
 CPU = {"__name__": "cpu"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
@@ -94,7 +92,7 @@ def open_restarted_store(
     shard_log = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         store = delivering(
-            TimeSeriesStore(
+            store_over(
                 shard_log,
                 default_checks() if checks is None else checks,
                 clock=lambda: 0,
@@ -163,7 +161,6 @@ def state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tu
         [c.states() for c in checks],
         [without_lsn(n) for n in store.owed],
         [(i, group, state) for i, group, _, state in alerts.decided],
-        [i for i, _ in alerts.closed],
         snapshot.last_timestamps,
     )
 
@@ -193,13 +190,10 @@ def workload(seed: int) -> list[list[Any]]:
     ]
 
 
-def checked(store: TimeSeriesStore, checks: Iterable[Check]) -> list[Any]:
-    """Each check the store runs now, in its order: identity, section in a
-    snapshot, states. `checks`: every check the store was given; one it
-    quarantined since is left out."""
-    given = {c.identity: c for c in checks}
-    running = snapshot_now(store).checks
-    return [(identity, section, given[identity].states()) for identity, section in running.items()]
+def checked(store: TimeSeriesStore) -> list[tuple[str, bytes]]:
+    """Each check the store runs now and is well, in its order: its identity and its state,
+    as a snapshot has them."""
+    return list(snapshot_now(store).checks.items())
 
 
 def _by_bits(rows: Iterable[tuple[SeriesId, Labels, Sample]]) -> list[tuple[Any, ...]]:
@@ -226,29 +220,3 @@ def leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
     """Who leads each scraping cluster since when, and by which configuration."""
     snapshot = snapshot_now(store)
     return snapshot.scraping_leaders, snapshot.scrapers_config
-
-
-def warming_from(check: Check, since: int) -> Check:
-    """The reference's `check`: it ignores every sample before LSN `since`.
-
-    Checks warm up from the hot tail (docs/adr/0040, "The hot tail"): a check
-    that starts, by a config or a subscribe, sees the samples from the hot tail
-    of that moment on, and a restart from a snapshot carries what it saw since.
-    So the reference, which replays the whole log into every check
-    (FullReplay), must hold back from each check the samples before its own
-    start's hot tail: the simple model of the rule, per check. Options were one
-    LSN for every check (the subject's checks started at different moments, so
-    their memories begin at different LSNs) or comparing only checks whose
-    memory is short (weaker: a section that lost old memory would pass).
-    Wrapped on the instance, so the check keeps its type, its codec and its
-    identity: the two stores' snapshots stay the same bytes.
-    """
-    apply = check.apply
-
-    def apply_from(entry: Recorded) -> None:
-        if isinstance(entry.event, SampleAppended) and entry.lsn < since:
-            return
-        apply(entry)
-
-    vars(check)["apply"] = apply_from
-    return check

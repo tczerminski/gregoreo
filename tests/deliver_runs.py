@@ -21,6 +21,8 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.segments import base_of
 from gregoreo.ingest import open_store
 from gregoreo.ingest.application.config import load_config
+from tests.given_checks import check_from, definitions_of
+from tests.stores import leave_in_force
 
 # The wire config tests/test_main.py uses: one check, no `independent_by`, so
 # every series is in the one group {}.
@@ -32,8 +34,7 @@ NEWS = Owed.Summary(0, 0)  # what `ingest` says before it first acknowledges
 
 def config_in(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     return directory
 
 
@@ -51,11 +52,13 @@ def tree(path: Path) -> list[tuple[str, int, int, bytes | None]]:
 
 
 def appended(config: Path, data: Path, *samples: tuple[int, float]) -> list[int]:
-    """`samples` (timestamp, value) of SERIES written by a store on `data`; their LSNs."""
+    """`samples` (timestamp, value) of SERIES written by a store on `data`, which has
+    CHECK alone in force; their LSNs."""
     with (
         DiskMedium(data, base_of) as medium,
         open_store(medium, load_config(config), lambda: T + 60_000) as store,
     ):
+        leave_in_force(store, definitions_of([CHECK]))
         lsns = [store.append(SERIES, timestamp, value) for timestamp, value in samples]
     admitted = [lsn for lsn in lsns if lsn is not None]
     assert len(admitted) == len(lsns), lsns
@@ -67,11 +70,11 @@ def written(config: Path, data: Path) -> list[int]:
     return appended(config, data, (T, 0.95), (T + 15_000, 0.5))
 
 
-def assert_journaled(journal: Path, config: Path, fired: int, resolved: int) -> None:
+def assert_journaled(journal: Path, fired: int, resolved: int) -> None:
     """The journal holds exactly hot's firing at T and its resolving at T + 15 s,
     every key from the inputs (the audit positions only ordered: no input
     determines them)."""
-    [check] = load_config(config).checks
+    check = check_from(CHECK)
     raw = journal.read_bytes()
     assert raw.endswith(b"\n")
     assert raw.count(b"\n") == 2

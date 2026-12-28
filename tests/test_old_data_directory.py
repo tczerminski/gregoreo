@@ -85,7 +85,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
         DiskMedium(data, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=BY_NUMBER),
     ):
-        verify_log(medium, None)
+        verify_log(medium)
     assert _tree(data) == _tree(FIXTURE)
 
 
@@ -128,12 +128,12 @@ def test_a_directory_whose_snapshots_do_not_say_what_ended_is_refused_as_found(
 
 
 def test_verify_refuses_a_directory_whose_snapshots_do_not_say_what_ended(tmp_path: Path) -> None:
-    data, config = _v9(tmp_path)
+    data, _ = _v9(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=V9_BY_NUMBER),
     ):
-        verify_log(medium, config)
+        verify_log(medium)
     assert _tree(data) == _tree(V9 / "data")
 
 
@@ -162,7 +162,8 @@ def test_the_audit_header_carries_its_format_version() -> None:
     # 4 since a check's removal has its time: a body of 3 begins with the name instead.
     # 5 since no config has an entry: a reader of 4 knows a kind that nothing writes.
     # 6 since a definition says which one it replaced: an entry of 5 lost it.
-    assert AUDIT_FORMAT_VERSION == 6
+    # 7 since no decision has a definition as its cause: a reader of 6 takes its code.
+    assert AUDIT_FORMAT_VERSION == 7
     assert (
         encode_audit_header(restart_tools.LOG_A)
         == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
@@ -180,9 +181,9 @@ def test_the_audit_header_carries_its_format_version() -> None:
 
 def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
 
-    # Below, the five before, just above and at the top of the byte: only the one version
+    # Below, the six before, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.
-    unknown = (0, 1, 2, 3, 4, 5, 7, 255)
+    unknown = (0, 1, 2, 3, 4, 5, 6, 8, 255)
     for version in unknown:
         with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(

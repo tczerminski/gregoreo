@@ -1,9 +1,7 @@
-import copy
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.checks import MalformedState
-from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.checks.definition import CheckRemoved
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.layout import Layout, went
@@ -13,7 +11,6 @@ from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.open_log import LogNotCreated
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.domain.entities import IllegalFact
 
 
@@ -35,25 +32,11 @@ class VerifyReport:
     `end` is where the valid records end: a torn tail (a crash's, which the
     next start cuts) is accepted and not counted.
 
-    `sections_restored`: True when a config was given, so every check it
-    configures restored its section of the newest snapshot, as a start does
-    (sections of checks it doesn't configure are none of its checks', at a
-    start too). An older snapshot's sections no check decodes, here or at
-    a start: they are held to the codec's framing and, with the rest of
-    their segment, to the chain hash. False without a config: the newest
-    snapshot's sections were checked at the codec level only too, their
-    framing and not their contents. On the report, not
-    only in the CLI's line, so every caller learns what was checked from
-    what it gets back. Options were a bool (this: what the caller chose,
-    which decides what a start of that shard would check), the config
-    itself (a report would then hold stateful checks) or the number of
-    sections restored (it says more, but ties the report to the store's
-    insides for what the caller needs as yes or no).
-
     `quarantined`: one line per check the read-only replay quarantined, made
     or obeyed, in the store's order: `<identity> quarantined at LSN <n>:
     <error type>: <message>`. A check that doesn't reproduce its record
-    (DecisionMismatch, docs/adr/0049) is a check's problem, not damage, so
+    (DecisionMismatch, docs/adr/0049), or whose definition this release cannot
+    run (InvalidDefinition), is a check's problem, not damage, so
     it is reported, not refused.
 
     `beyond_retention`: one line per fact that cites a definition whose segment
@@ -66,14 +49,14 @@ class VerifyReport:
     segments: int
     start: int
     end: int
-    sections_restored: bool
     quarantined: tuple[str, ...] = ()
     beyond_retention: tuple[str, ...] = ()
 
 
-def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
-    """Read the whole retained log as a full-read start does, changing nothing;
-    WALCorrupted, naming the segment and the check, on any mismatch.
+def verify_log(medium: Medium, *, retries: int = 3) -> VerifyReport:
+    """Read the whole retained log as a full-read start does, then its hot tail as the next
+    start does, changing nothing; WALCorrupted, naming the segment and the check, on any
+    mismatch.
 
     `gregoreo verify` (docs/adr/0042, "`gregoreo verify`").
     A start reads the hot tail and checks every older segment by name, form
@@ -81,13 +64,23 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     `.col`'s physical hash, the catalog against them, every snapshot's scraping
     section, definitions in force and manifest against the replay up
     to it, each fact that ends a definition against the one it cites, the audit
-    not leading the log, and, with `config`, each check's section of the newest
-    snapshot (the store restores them; an older snapshot's are framed by
-    the codec and held by the chain hash). With None no check decodes its
-    section: the sections are checked at the codec level only (their
-    framing), and the report says so (`sections_restored`). It is the
+    not leading the log, and the sections of the checks that the definitions in the
+    log make: every one of the newest snapshot, and of the first snapshot those of
+    the checks that ended since. The others' of an older snapshot are framed by
+    the codec and held by the chain hash. It is the
     full read (`LogReader(full_read=True)`, the tests' oracle) under a
-    read-only store, so it accepts exactly what a full-read start accepts.
+    read-only store, so it accepts what a full-read start accepts.
+
+    Then the read of a start, the catalog and the hot tail, under a read-only store too: so
+    no log is called sound that the next start refuses. The two reads take their state from
+    different places. A full one takes the first snapshot from the oldest segment, a start from
+    the hot tail's first, where it asks for the section of each check in force. Its refusal
+    begins `as a start reads it: `. Options were asking every snapshot of the full read for
+    what a start asks of its first (a copy of the rules, for snapshots that no start uses) or
+    this. Cost: a start more, small beside the full read.
+
+    What a start does and this does not: it writes to the audit what the audit lacks. So an
+    `audit.log` put back from an older copy can stop a start that this let pass.
 
     `medium`: a read-only `DiskMedium` in production, which writes nothing
     and takes no lock, so this runs beside `ingest`. The logs it opens are
@@ -111,7 +104,8 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
       of the directory as it is) says a fact made it go: the segment lies
       below every one the log retains now (a RetentionForced deletes the
       oldest), or it is listed compacted where the pass read its `.seg` (a
-      SegmentCompacted). Not read again: every pass beside a busy `ingest`
+      SegmentCompacted). Then the start's read follows, as after any full read.
+      The full one is not made again: every pass beside a busy `ingest`
       meets this, retention and compaction run every hour, and a full read
       of a month's log takes longer than that. If that second read meets a
       file listed and then gone (a deletion in progress, `_MOVING`), it has
@@ -141,7 +135,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         as well."""
         return {start: read_col for start, (_, read_col) in gone.items()}
 
-    def _beyond(fact: Recorded[BundleFact]) -> str:
+    def _beyond(fact: Recorded[Bundle.Fact]) -> str:
         """The line of a fact whose cited definition retention deleted."""
         said, cited = (
             ("removed", "its definition")
@@ -179,31 +173,22 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # exit 2, where `ingest` refused the same directory as corrupted, so a
     # wrapper tolerating 2 for shards not created yet passed over the
     # worst loss there is) or this.
-    def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
-        """One full read under a read-only store: the report and the segments it read
+    def _read(*, full_read: bool) -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+        """One read under a read-only store: the report and the segments it read
         whose file went since (LogReader.gone), or what refused it."""
-        # Fresh checks for each pass: a check is stateful (see open_store),
-        # and a pass that failed half way has fed them. Options were asking for a
-        # config per pass (a factory in the signature, for what a copy does) or
-        # copying the given one's checks, unused until here (this).
-        checks = copy.deepcopy(config.checks) if config is not None else ()
-        log = LogReader(medium, full_read=True)
+        log = LogReader(medium, full_read=full_read)
         try:
-            store = TimeSeriesStore(log, checks)
+            store = TimeSeriesStore(log)
             starts = log.replay_starts()
-            # Every projection here is a check (the store is given the config's
-            # checks and nothing subscribes): the filter only says so to the types.
+            # Checks alone: the store is given no other projection.
             quarantined = tuple(
-                f"{q.projection.identity} quarantined at LSN {q.lsn}: "
-                f"{q.error.type}: {q.error.message}"
+                f"{q.identity} quarantined at LSN {q.lsn}: {q.error.type}: {q.error.message}"
                 for q in store.quarantined
-                if isinstance(q.projection, DecidingProjection)
             )
             report = VerifyReport(
                 len(starts),
                 starts[0],
                 log.replayed_to(),
-                sections_restored=config is not None,
                 quarantined=quarantined,
                 beyond_retention=tuple(map(_beyond, log.beyond_retention())),
             )
@@ -216,6 +201,14 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         finally:
             log.close()
 
+    def _read_as_a_start() -> None:
+        """The read the next start makes, or what refuses it. Its `gone` is not asked for: a
+        read of the hot tail alone has none."""
+        try:
+            _read(full_read=False)
+        except WALCorrupted as error:
+            raise WALCorrupted(f"as a start reads it: {error}") from error
+
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")
     before = _layout()
@@ -223,57 +216,66 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     failure: Exception | None = None
     for _ in range(retries):
         try:
-            report, gone = _verify_pass()
+            report, gone = _read(full_read=True)
         except (WALCorrupted, FileNotFoundError) as error:
             failure = error
-            after = _layout()
-            # Explained, so read again, when:
-            # - a file went while the manifest was read again (a deletion in
-            #   progress);
-            # - both reads succeeded (or only the second did) and they differ:
-            #   a fact since then deleted or retired a segment;
-            # - the pass missed a file it listed and the second read accepts the
-            #   directory as it is now: a local start would. That is a writer
-            #   deleting by its own rules without changing the manifest (a
-            #   retire whose fact was read already, an aborted compaction's
-            #   `.col`, a stale catalog generation; a restart of `ingest` during
-            #   verify deletes the last two). An operator's `rm` of a file the
-            #   manifest lists is still refused, by that second read.
-            # A second read that refuses is no evidence: the pass's refusal
-            # stands. Options for the missing file were the manifest alone (what
-            # this did: a false corruption beside every restart of `ingest`),
-            # also comparing the catalog generation (it misses the `.col` and
-            # the retire) or this, at the cost of accepting an `rm` of a file no
-            # fact or manifest entry needs, which a writer would delete anyway.
-            missed = isinstance(error, FileNotFoundError)
-            if after is _MOVING or (after is not None and (after != before or missed)):
-                # The next pass is compared with the log as it is now, not as it
-                # was before this one: a pass that then fails on a log that
-                # stood still is damage, raised by its own refusal at once, not
-                # read a third time and reported as a log that kept moving.
-                before = after
-                continue
-            if isinstance(error, FileNotFoundError):
-                raise WALCorrupted(
-                    f"{error.filename}: listed, then missing when read, and no fact says it went"
-                ) from error
-            raise error
         else:
-            if not gone:
+            if gone:
+                after = _layout()
+                first = gone[min(gone)][0]
+                if after is _MOVING:
+                    # A deletion in progress as the manifest was read again: no
+                    # answer yet, so the pass is retried like one the log moved
+                    # under. Options were reading the manifest again alone (a loop
+                    # of its own, for the window of one unlink) or this.
+                    failure = WALCorrupted(f"{first}: read, then gone while the log moved")
+                    before = after
+                    continue
+                if not (isinstance(after, Layout) and went(_forms(gone), after)):
+                    raise WALCorrupted(f"{first}: read, then gone, and no fact says it went")
+                # What went is explained, so the start's read is compared with the log as it
+                # is now: its refusal of a log that stands still since is damage.
+                before = after
+            # Also when files went: beside an `ingest` that compacts or deletes in each full
+            # read, a log that no start opens would else be called sound every time.
+            try:
+                _read_as_a_start()
+            except (WALCorrupted, FileNotFoundError) as error:
+                failure = error
+            else:
                 return report
-            after = _layout()
-            first = gone[min(gone)][0]
-            if after is not _MOVING:
-                if isinstance(after, Layout) and went(_forms(gone), after):
-                    return report
-                raise WALCorrupted(f"{first}: read, then gone, and no fact says it went")
-            # A deletion in progress as the manifest was read again: no
-            # answer yet, so the pass is retried like one the log moved
-            # under. Options were reading the manifest again alone (a loop
-            # of its own, for the window of one unlink) or this.
-            failure = WALCorrupted(f"{first}: read, then gone while the log moved")
+        after = _layout()
+        # Explained, so read again, when:
+        # - a file went while the manifest was read again (a deletion in
+        #   progress);
+        # - both reads succeeded (or only the second did) and they differ:
+        #   a fact since then deleted or retired a segment;
+        # - the pass missed a file it listed and the second read accepts the
+        #   directory as it is now: a local start would. That is a writer
+        #   deleting by its own rules without changing the manifest (a
+        #   retire whose fact was read already, an aborted compaction's
+        #   `.col`, a stale catalog generation; a restart of `ingest` during
+        #   verify deletes the last two). An operator's `rm` of a file the
+        #   manifest lists is still refused, by that second read.
+        # A second read that refuses is no evidence: the pass's refusal
+        # stands. Options for the missing file were the manifest alone (what
+        # this did: a false corruption beside every restart of `ingest`),
+        # also comparing the catalog generation (it misses the `.col` and
+        # the retire) or this, at the cost of accepting an `rm` of a file no
+        # fact or manifest entry needs, which a writer would delete anyway.
+        missed = isinstance(failure, FileNotFoundError)
+        if after is _MOVING or (after is not None and (after != before or missed)):
+            # The next pass is compared with the log as it is now, not as it
+            # was before this one: a pass that then fails on a log that
+            # stood still is damage, raised by its own refusal at once, not
+            # read a third time and reported as a log that kept moving.
             before = after
             continue
+        if isinstance(failure, FileNotFoundError):
+            raise WALCorrupted(
+                f"{failure.filename}: listed, then missing when read, and no fact says it went"
+            ) from failure
+        raise failure
     # With the last refusal: beside a busy `ingest` every pass may see the log
     # move, and a real damage must still be named.
     raise LogKeptMoving(

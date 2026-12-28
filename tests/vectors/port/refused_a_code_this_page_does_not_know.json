@@ -1,0 +1,17 @@
+{
+  "name": "refused a code this page does not know",
+  "from": "ingest",
+  "bytes": "1c 00 00 00 86 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 e7 03 07 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "means": {
+    "kind": "REFUSED",
+    "up_to": 1,
+    "refused": [
+      {
+        "place": 1,
+        "code": 999,
+        "lsn": 7,
+        "text": ""
+      }
+    ]
+  }
+}

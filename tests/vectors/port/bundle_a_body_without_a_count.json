@@ -1,0 +1,6 @@
+{
+  "name": "bundle a body without a count",
+  "from": "client",
+  "bytes": "18 00 00 00 05 00 00 00 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 00 00 00 00 00 00 00 00",
+  "ends_with": 4
+}

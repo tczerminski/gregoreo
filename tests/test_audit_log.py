@@ -286,22 +286,6 @@ def test_check_defined_check_removed_retention_forced_and_delivered_are_audited(
     assert [f.forced.reason for f in forced] == ["max_disk_bytes"] * 2
 
 
-def test_a_definition_s_announcement_is_audited_without_a_sample() -> None:
-    m, clock = MemoryMedium(), Clock(1_000)
-    with store_on(m, clock) as s:
-        s.append(host("a"), 1, 99.0)
-    with store_on(m.crash(), clock, [_hot()]) as s:
-        [definition] = _of(s, CheckDefinedEntry)
-        [announced] = _of(s, TransitionEntry)
-    assert announced.lsn == definition.lsn
-    assert (announced.cause, announced.to_state, announced.sample, announced.drop) == (
-        Cause.CHECK_DEFINED,
-        FIRING,
-        None,
-        None,
-    )
-
-
 def test_a_store_without_decisions_writes_only_the_header() -> None:
     m = MemoryMedium()
     with store_on(m, Clock(1_000), segment_size=32) as s:
@@ -610,12 +594,13 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
     assert _audit_records(m)[-1] == last
 
 
-def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succeeds() -> None:
+def test_an_unfinished_write_whose_check_leaves_is_cut_and_derived_again_whole() -> None:
     # The exact sequence: a crash in the middle of the drop's audit
-    # write; a restart with a config that lacks the check, so its closing
-    # can't be derived again; then a second restart. The torn write is cut
-    # like a torn tail, the drop itself is derived again, and the file stays
-    # well-formed: every write whole, which the second start checks.
+    # write; a restart with a config that lacks the check; then a second
+    # restart. The torn write is cut like a torn tail. The check was in force
+    # at the drop, so the replay runs it and derives its closing again with the
+    # drop, before the start removes it. The file stays well-formed: every
+    # write whole, which the second start checks.
     m, audit = _fragmented()
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:-1])
@@ -625,8 +610,8 @@ def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succe
     with store_on(m, Clock(1_000), [], restart_tools.down()) as s:
         assert list(s.audit()) == first
     drop = next(e for e in audit if isinstance(e, OperatorDropEntry))
-    assert drop in first
-    assert not [e for e in first if isinstance(e, TransitionEntry) and e.lsn == drop.lsn]
+    assert [e for e in audit if e.lsn == drop.lsn] == [e for e in first if e.lsn == drop.lsn]
+    assert [type(e) for e in first if e.lsn == drop.lsn][-1] is TransitionEntry
     removed = [e for e in first if isinstance(e, CheckRemovedEntry)]
     assert [(r.check, r.lsn > drop.lsn) for r in removed] == [("hot", True)]
     *_, (_, _, payload) = _audit_records(m)
@@ -833,9 +818,6 @@ def test_a_repeated_decision_is_refused() -> None:
 @pytest.mark.parametrize(
     "decision",
     [
-        TransitionEntry(
-            0, "hot", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
-        ),  # an announcement, no definition
         TransitionEntry(
             0,
             "hot",
@@ -1178,10 +1160,10 @@ def _closing_body() -> bytearray:
 
 
 def test_the_cause_of_a_transition_is_one_byte_of_its_own() -> None:
-    announced = TransitionEntry(
-        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.CHECK_DEFINED, None, None
+    sampled = TransitionEntry(
+        0, "c", "v", Labels(()), OK, FIRING, 1, Cause.SAMPLE, DecidingSample(Labels(()), 1.0), None
     )
-    assert encode_body(announced)[12] == 1
+    assert encode_body(sampled)[12] == 0
     assert _closing_body()[12] == 2
 
 
@@ -1195,7 +1177,8 @@ def _patched(at: int, value: int) -> bytes:
     ("kind", "body", "match"),
     [
         (AuditKind.TRANSITION, _patched(10, 9), "unknown state"),
-        (AuditKind.TRANSITION, _patched(12, 9), "unknown cause"),
+        (AuditKind.TRANSITION, _patched(12, 9), "unknown cause 9"),
+        (AuditKind.TRANSITION, _patched(12, 1), "unknown cause 1"),
         (AuditKind.TRANSITION, _patched(21, 9), "unknown drop reason"),
         (AuditKind.TRANSITION, _patched(11, STATE_CODE[FIRING]), "not as we write them"),
         (AuditKind.TRANSITION, bytes(_closing_body()[:15]), "truncated audit entry"),
@@ -1216,7 +1199,7 @@ def test_a_damaged_entry_body_is_corruption(kind: int, body: bytes, match: str) 
 
 def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
     entry = TransitionEntry(
-        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.CHECK_DEFINED, None, None
+        0, "c", "v", Labels(()), FIRING, OK, -1, Cause.SAMPLE, DecidingSample(Labels(()), 1.0), None
     )
     with pytest.raises(ValueError, match="can't be encoded"):
         encode_body(entry)
@@ -1231,8 +1214,8 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written() -> None:
             FIRING,
             OK,
             1,
-            Cause.CHECK_DEFINED,
-            None,
+            Cause.SAMPLE,
+            DecidingSample(Labels(()), 1.0),
             DropCause(DropReason.TTL, "", Labels(())),
         )
 
@@ -1678,7 +1661,7 @@ _PHASE_REFUSALS = [
     ("unknown phase code", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 24, b"\x07")),
     ("a pair not in the table (OK -> RESOLVING)", _ENTERED, _patch(_ENTERED, 23, b"\x00")),
     ("a pair not in the table (FIRING -> PENDING)", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 23, b"\x02\x01")),
-    ("a config causes no series move", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x01")),
+    ("the cause that a definition had", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x01")),
     ("unknown cause", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x09")),
     ("HAS_WINDOW past 1", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 26, b"\x02")),
     ("no window on a sample's edge", _SAMPLE_BODY, _patch(_patch(_SAMPLE_BODY, 26, b"\x00"), 35, bytes(12))),
@@ -1716,8 +1699,6 @@ def test_a_phase_entry_refuses_what_no_check_decides() -> None:
         ("OK -> RESOLVING caused by SAMPLE", dict(from_phase=_P_OK, to_phase=_RESOLVING)),
         # staying in FIRING is no fact
         ("FIRING -> FIRING caused by SAMPLE", dict(from_phase=_P_FIRING, to_phase=_P_FIRING)),
-        # a definition moves no series
-        ("PENDING -> FIRING caused by CHECK_DEFINED", dict(cause=Cause.CHECK_DEFINED, sample=None)),
         # a sample's edge always has its window
         ("FIRED out of PENDING has the wrong window", dict(window=None)),
         # opened: one sample
@@ -2093,9 +2074,9 @@ def test_two_closings_derived_in_one_start_have_each_the_time_of_its_own_config(
     )
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 7])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 8])
 def test_an_audit_of_another_format_is_refused_by_its_number(version: int) -> None:
-    # Nobody reads a 5 as a 6 whose definitions replaced nothing: refused, as found.
+    # Nobody reads a 5 as a 7 whose definitions replaced nothing: refused, as found.
     m = MemoryMedium()
     with restart_tools.open_restarted_store(m, [_hot()]) as s:
         s.append(host("a"), 1, 99.0)

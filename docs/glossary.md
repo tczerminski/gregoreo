@@ -18,11 +18,13 @@ here treats it as a finding.
 once the job's `SegmentCompacted` is durable, because from then on the
 `.col` is the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Acknowledgement (`port.Acknowledged`).** `ingest`'s word on the *ingest
-port* that every fact of a *stream* up to a number is *settled*, with the
-*refusals* among the facts of one *frame*. Not a person's acknowledgement of
-an alert (*escalation policy*).
-→ [`port.md`](../gregoreo/facts/docs/port.md)
+**Acknowledgement (`port.Acknowledged`; of a *bundle* `bundle.Accepted`, `bundle.Refused`).**
+`ingest`'s answer to one *frame* on the *ingest port*: its word that every *report* of the *stream*
+up to a number is *settled*, with the *refusals* among the reports of the frame. A bundle is
+accepted, with the *LSN* of the fact of each of its reports, or refused, and nothing of it is
+written. Not a person's acknowledgement of an alert (*escalation policy*).
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Active segment.** The newest segment, the only one still written to. When
 it is full, it rolls. Never deleted by retention, never compacted. Not the
@@ -59,8 +61,8 @@ See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md
 group with `independent_by`. It is `firing` while at least one series of
 its group fires, `ok` otherwise (its *alert state*). Not a series' state:
 a series can be `pending`, an alert never is. `Alert` holds one group's
-alert: its state and a series of the group that shows it, what a new
-identity announces (`DecidingProjection.alerts()`).
+alert: its state and a series of the group that shows it, as the check
+itself answers (`DecidingProjection.alerts()`).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
@@ -235,9 +237,9 @@ each differing alert. Possible because replay is deterministic. Run by the
 analyzer's data-aware level, a process that only reads the logs.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
-**Bad frame (`port.BadFrame`, `port.EndCode`).** Bytes on the *ingest port* that
-do not follow its page. They end the *stream*, with a code that says why, and
-nothing of the frame is written. Not a *refusal*, which is about one fact.
+**Bad frame (`port.BadFrame`, `port.EndCode`).** Bytes on the *ingest port* that do not follow its
+page. They end the *stream*, with a code that says why, and nothing of the frame is written. Not a
+*refusal*, which is about one *report*.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Blamed (`ingest_stream.Blamed`, `deliver`'s `ports.Blamed`).** Of a *frame* of a client: it
@@ -294,21 +296,25 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Bundle (`BUNDLE`, `append_bundle`).** Facts reported together: decisions about *entities*, which
-pass together or not at all. In the log one record of at most 64 KiB, with one time for all, so a
-crash leaves all of them or none; each fact has an LSN of its own in it, and no two are about one
-entity. Not a batch, which is of
-samples: each is judged alone, and a batch may be cut into several records. A start writes its
-definitions and removals as bundles, as many to each as fit. Planned: a client reports bundles
-through the *ingest port*.
-→ `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`,
-[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+**Bundle (`BUNDLE`, `bundle.Bundle`, `append_bundle`).** *Reports* of decisions about *entities* that a
+client sends together through the *ingest port*, and that pass together or not at all. With them it
+says the *log id*, how far it had *read up to*, and what each report *replaces* (`bundle.Bundle`). A
+running store takes a bundle whole or refuses it (`report_bundle`), and never divides it. In the log it
+is one record of at most 64 KiB, with the *facts* written for the reports and one time for all, so a
+crash leaves all of them or none. Each fact has an LSN of its own in it, and no two are about one
+entity. Not a batch, which is of samples: each is judged alone, and a batch may be cut into several
+records.
+→ `facts/domain/bundle.py`, `facts/infrastructure/bundle_codec.py`, `ingest/application/bundles.py`,
+[ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Bundle fact (`BundleFact`, `BundleFactKind`).** A fact that a *bundle* holds: a check's definition
-(`CheckDefined`) or its removal (`CheckRemoved`). `BundleFactKind` is the number of its kind in the
-record, and `BUNDLE_FACTS` has a row for each kind (`BundleFactTraits`): the kind of *entity* it is
-about, and whether it ends that entity. It is a *reported fact*, and of those the only ones a bundle
-holds: samples and deliveries have records of their own. Today a start reports them from the config.
+**Bundle fact (`Bundle.Fact`, `Bundle.FactKind`).** A *fact* that the log holds in the record of a
+*bundle*: a check's definition (`CheckDefined`) or its removal (`CheckRemoved`). `ingest` writes it for a
+*report* (`Bundle.Report`), which is what a client sends. `Bundle.FactKind` is the number of its kind in the record, and in the
+*frame* of the kind a report is to become. `BUNDLE_FACTS` has a row for each kind
+(`Bundle.FactTraits`): the kind of *entity* it is about, whether it ends that entity, and how large
+its content may be in a frame. It is a *reported fact*. Samples and deliveries are too, and have records
+of their own.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
@@ -403,14 +409,18 @@ earlier fact makes somebody define a check. One that takes the place of another 
 `replacing` and cites it, in the *role* `replaced`. Written in a *bundle*,
 audited whole (`CheckDefinedEntry`). The pages, the
 answers and `explain` show it as a *fact row*, `check_defined`, with the
-*change of a check* it made. It closes the alerts of the version before, if there was one, and
-announces those of its own that fire, with the cause `Cause.CHECK_DEFINED` (`check_defined`;
-`defined check` on the pages). Not the same as in force: see *definition in force*. `ingest`
-writes one at a start for each configured check whose definition is not in force.
+*change of a check* it made. It begins the *life* of a check, and closes the alerts of the version
+before, if there was one (*closed by* `defined check`); it decides nothing else, and opens no alert. Not the same as in force: see *definition in force*. `ingest`
+writes one for a client that reports it, and none at a start.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 `ingest/domain/defined_checks.py`,
 [ADR 0085](adr/0085-a-checks-definition-is-a-fact.md),
 [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+
+**Check file (`compile_check`).** What a person writes to define a check: a JSON object with the
+check's keys, times as `"10s"`, and what it does not need left out. `gregoreo checks define` makes the
+*canonical definition* of it, or refuses it. It is not in the log, and nothing reads it again.
+→ `define/source.py`, [define's README](../gregoreo/define/README.md#a-checks-file)
 
 **Check identity (`name@version`).** What a running check is known by: its
 name, at most 255 bytes of UTF-8 (`MAX_NAME_BYTES`), and a 16-hex-char hash of
@@ -418,9 +428,7 @@ its definition (`Check.identity`). Change any parameter and it is a new
 identity, which starts fresh; what the old one was stays in the audit
 (*check defined*). Not the name alone: two versions of `cpu_high`
 are two identities. The threshold is held as a float (`Check.threshold`), the
-one value the version hashes and `evaluate` compares; the config refuses an
-integer threshold a float cannot hold exactly (`2**53 + 1`), naming the
-nearest float.
+one value the version hashes and `evaluate` compares.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Check language (planned).** gregoreo's own rule language, not PromQL
@@ -443,8 +451,8 @@ pass. A draft: its open issues are its Appendix A.
 **Check removed (`CheckRemoved`).** The fact that a check was removed: its name and
 version, and the writer's clock (`at`, evidence only). Its cause has one *signature*,
 `reported`, with one *role*, `defined`: the `CheckDefined` it ends. Written in a *bundle*, audited as a `CheckRemovedEntry` and shown as a *fact row*,
-`check_removed`. `ingest` writes one at a start for each name in force that the config no
-longer has; at its LSN the check gets its *check closing*.
+`check_removed`. `ingest` writes one for a client that reports it; at its LSN the check gets its
+*check closing*.
 → `facts/domain/checks/definition.py`, `facts/infrastructure/bundle_codec.py`,
 [ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
 
@@ -465,6 +473,12 @@ initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
 [`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
+
+**Checks command (`gregoreo checks`, `gregoreo/define/`).** The tool with which a person defines, removes
+and lists checks. A client of the *ingest port*: it reads what is *in force* from the audit, reports
+one *bundle*, and ends. Not a process.
+→ [gregoreo/define/README.md](../gregoreo/define/README.md),
+[ADR 0090](adr/0090-checks-are-defined-with-a-command.md)
 
 **Cause (today none; planned: the `cause` object in answers).** What
 caused a *fact*: one *signature* tag from the closed list its kind
@@ -601,7 +615,7 @@ and calls the `compose.run` of `deliver` and of `gateway`. Not a port and not an
 
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
-place of today's raise-on-first-error loading. Static (syntax, types,
+place of the first error alone, as `compile_check` gives it for a *check file*. Static (syntax, types,
 cycles, the state budget; fast enough for CI) and data-aware (matchers
 that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
@@ -768,8 +782,7 @@ as an entry of that sample's EVENTS record, after the sample, so the two
 are durable together or not at all. It holds `BACK`, the series, the
 moved phases or alert states (explicit codes), the window for a phase
 change, the check's name and version, and the group for an alert change.
-A drop's closings and a definition's announcements are not entries (until
-checks are submitted as facts, ADR 0067).
+A drop's closings are not entries.
 → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
@@ -798,12 +811,13 @@ and the definition changes nothing: no version ran. → `query/domain/check_live
 **Defined checks (`DefinedChecks`; `UNDEFINED`, `DEFINED`).** The aggregate that holds which
 definition of each check's name is in force, and the name's lifecycle. A `CheckDefined`
 makes a name `DEFINED` or replaces its definition, a `CheckRemoved` makes it `UNDEFINED`
-again. It refuses a removal of what is not in force (`NotDefined`) and the name over
-100,000 (`TooManyChecks`, `MAX_CHECKS`), and no fact of a log that it would not have decided
-(`IllegalFact`). A *quarantined* check is `DEFINED`. The store asks it which facts a start
-writes (`changes`), and *reported* gives it every definition and removal, live and on replay.
+again. *Entities* asks it, as the `Lifecycle` of a check, what is *in force*, which event a
+*bundle fact* becomes (`event`) and whether there is *room* (`room`), and gives it every definition
+and removal, live and on replay. It refuses a fact of a log that `ingest` never writes
+(`IllegalFact`). A *quarantined* check is `DEFINED`.
 → `ingest/domain/defined_checks.py`,
-[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Definition in force.** The *canonical definition* of a check that runs at
 an LSN: that of the last `CheckDefined` of its name, unless a `CheckRemoved` ended it since.
@@ -919,21 +933,23 @@ check and every read at the drop's LSN; alerts it held open close with
 cause `dropped series`. Its samples stay in their segments until those are
 deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 
-**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It hands
-the fact to the lifecycle of its *entity* (`Lifecycle`, today *defined checks* alone) and moves the
-*newest end*. It refuses an end that is not after the newest one (`IllegalFact`).
-→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+**Entities (`Entities`).** The aggregate that every *bundle fact* passes, live and on replay. It
+*judges* a bundle that a client reports, hands each fact written to the lifecycle of its *entity*
+(`Lifecycle`, today *defined checks* alone) and moves the *newest end*. It refuses an end that is not
+after the newest one (`IllegalFact`).
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
-**Entity (`BundleFactTraits.entity`).** What a decision in a *bundle* is about, and what has a lifecycle: a
-check, by its name; planned, a schedule by its name and an alert. At most one fact is *in force*
-for an entity. Not the `subject` of an open problem.
+**Entity (`Bundle.FactTraits.entity`).** What a decision in a *bundle*, as a *report* and as a fact,
+is about, and what has a lifecycle: a check, by its name; planned, a schedule by its name and an
+alert. At most one fact is *in force* for an entity. Not the `subject` of an open problem.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
 the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop`, `defined` or `removed`), addressed by (check,
-`group_key`, opening LSN). A definition of another version while it is open
-continues it, if the new version announces firing at that definition's LSN.
+`group_key`, opening LSN). It has one definition, the one in force where it opened, kept by the LSN of
+its *check defined* (`Episode.definition`): a definition of another version closes it.
 `group_key` is the first 16 hex digits of the sha256 of the group's labels. It
 carries its `opening`, the firing that opened it, from the moment it is made.
 → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -942,7 +958,7 @@ carries its `opening`, the firing that opened it, from the moment it is made.
 its episode's facts in audit order (`#episode-timeline`), each row with
 its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>-<index>`, the
 Fact id), beside the
-definitions of the versions the episode ran under. What the shard
+definition the episode opened under. What the shard
 timeline is to the status page, this is to one episode. Headed "timeline"
 on the alert page, where "episode" says nothing the page does not. →
 `query/application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -966,8 +982,9 @@ by *`WallClockTicked`* facts, never by a timer. → [ADR 0059](adr/0059-notifica
 what the *series phase machine* (`SeriesPhaseMachine.evaluate`) decides, 1 today. It
 is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
-that decides differently for some input, it gives every check a new
-identity instead of a `DecisionMismatch`; kept by one that decides the
+that decides differently for some input: the release then runs no check of the
+number before, until a client defines it anew, under a new identity, and none meets a
+`DecisionMismatch`. Kept by one that decides the
 same. Bumped too if `check_of` is to refuse a definition it accepted
 ([ADR 0085](adr/0085-a-checks-definition-is-a-fact.md)). Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
 [`check.py`](../gregoreo/facts/domain/checks/check.py)
@@ -975,7 +992,7 @@ same. Bumped too if `check_of` is to refuse a definition it accepted
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
 `inputs`), every fact joined to it with its *relation* and position, its
-deliveries, the `definitions` of every identity it names, and its
+deliveries, the `definition` it opened under, with the LSN of its fact, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
 operator's facts must read as. Typed as `EvidenceAnswer`, a `TypedDict`
@@ -1023,13 +1040,13 @@ objects: the canonical form of a definition, and what is hashed into the
 check's identity. A text syntax, if one comes, compiles to it.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 7
 
-**Fact (domain fact).** A domain event written to the WAL: something that
-happened and stays true, which replay must find, such as a sample,
-a *decision entry*, `RetentionForced`, `SegmentCompacted`,
-`CheckQuarantined`, `CheckDefined`, `CheckRemoved`. Everything in the WAL is a fact, and its identity is
-its LSN, never reused and kept by a `.col`. A fact names what caused it
-(its *cause*), so facts form a causal graph. Not an alert transition:
-those are derived, not written. Every fact but raw data is also audited.
+**Fact (domain fact).** A domain event written to the WAL. Nothing is a fact before it is there:
+what a client sends is a *report*. A fact is something that happened and stays true, which replay
+must find, such as a sample, a *decision entry*, `RetentionForced`, `SegmentCompacted`,
+`CheckQuarantined`, `CheckDefined`, `CheckRemoved`. Everything in the WAL is a fact, and its
+identity is its LSN, never reused and kept by a `.col`. A fact names what caused it (its *cause*),
+so facts form a causal graph. Not an alert transition: those are derived, not written. Every fact
+but raw data is also audited.
 → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0038](adr/0038-problems-are-facts.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
@@ -1083,11 +1100,12 @@ The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Frame (of the port, `port.Frame`).** Consecutive facts of one kind sent
-together through the *ingest port*, or one message of `ingest` back. Not one
-atomic write: after a crash, a first part of it may be in the WAL. Not a *build
-frame*, nor `COL_FRAME`.
-→ [`port.md`](../gregoreo/facts/docs/port.md), [`port_codec.py`](../gregoreo/facts/infrastructure/port_codec.py)
+**Frame (of the port, `port.Frame`).** Consecutive *reports* sent together through the *ingest
+port*, of one kind or a *bundle*, or one message of `ingest` back. Not one atomic write, unless it
+is a bundle: after a crash, a first part of it may be in the WAL. Not a *build frame*, nor
+`COL_FRAME`.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[`port_codec.py`](../gregoreo/facts/infrastructure/port_codec.py)
 
 **Framing (of a `COL_BLOCK` record, `framed_blocks`).** Reading a block
 record as blocks head to head that fill it exactly, by their 12-byte heads,
@@ -1136,8 +1154,8 @@ samples plus one per series.
 → [ADR 0042](adr/0042-local-recovery.md)
 
 **Hot tail.** The active segment and the newest closed one, always plain
-`.seg` (`hot_tail_start()` is the newest closed segment's start). Checks
-and plain projections warm up from it, a local start reads only it, and
+`.seg` (`hot_tail_start()` is the newest closed segment's start). Plain
+projections warm up from it, a local start reads only it, and
 memory holds only its samples (plus each series' newest). Defined by
 position (which segments), not by time.
 → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"; [ADR 0042](adr/0042-local-recovery.md)
@@ -1187,12 +1205,12 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
-**Ingest port (`PortServer`, `listen`).** `ingest`'s
-one inbound port and the only way in, on a Unix domain socket (`--socket`): clients report facts,
-which `ingest` writes to the WAL or refuses. A connection is a *stream* of
-*frames*, and each frame becomes one call of the store. It takes samples and
-*reported deliveries* today. Planned: the other kinds (check definitions, wall-clock ticks, TTL
-drops), each validated its own way. Its client for the senders' HTTP is the *gateway*.
+**Ingest port (`PortServer`, `listen`).** `ingest`'s one inbound port and the only way in, on a Unix
+domain socket (`--socket`): clients send *reports*, and `ingest` writes a fact for each, or refuses
+it, or answers that it is so already. A connection is a *stream* of *frames*, and each frame becomes
+one call of the store. It takes samples, *reported deliveries* and *bundles* of checks' definitions and removals today. Planned: the other kinds
+(wall-clock ticks, TTL drops), each validated its own way. Its client for the
+senders' HTTP is the *gateway*, and for a person's checks the *checks command*.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`port_server.py`](../gregoreo/ingest/adapters/port/port_server.py),
 [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
@@ -1240,6 +1258,21 @@ a series (all its labels), or the values of a list of label names after
 an aggregation. The series phase machine runs once per key of a check's final
 stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
+**Judged (`Entities.judge`, `bundles.judge`, `Judged`).** Of a *bundle* that a client reports: every *report* was
+held to the rules of the *ingest port*, against the log as it was before the bundle. One that passes
+says what is to be written, with what each fact will cite, and which reports are so already
+(`known`); any other gets its *refusals*. Last, and by the store alone, whether one record has room
+for what is to be written (`TOO_LARGE`). Judging writes nothing and changes nothing.
+→ `ingest/domain/entities.py`, `ingest/application/bundles.py`, [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
+**Judged samples (`judged_samples`, `JudgedSamples`).** On an alert's page, the samples of the
+series drawn that its check judged by the alert's definition: written from that definition on, before
+the first fact that ended its judging (another definition, the removal, or the fact it raised on), in
+the life of the series that opened the alert. The chart shows the others too, a *marble diagram* none
+of them. → `query/application/judged_samples.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice (`DuplicateLabelName`), or no `__name__` (`NoMetricName`), is
@@ -1272,6 +1305,14 @@ the start completes the deletion (`TimeSeriesStore.__init__`'s
 `_delete_up_to`), unread. Anything else
 on the medium that the manifest doesn't list is corruption.
 → [ADR 0042](adr/0042-local-recovery.md), "Every deletion is a fact"
+
+**Life (of a check) (`Lives`).** The time from a `CheckDefined` to the fact that ends that definition:
+a `CheckRemoved`, or the `CheckDefined` of another version. A check judges the samples written in its life
+and no other. The same bytes defined again are a second life of the same *identity*, which knows
+nothing of the first. Not the life of a check's *name*, which `query` folds (`CheckLives`): that goes
+on through the versions of the name, until a removal.
+→ [`ingest/application/lives.py`](../gregoreo/ingest/application/lives.py),
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Lineage (`Lineage`).** The rule of a series' life, held as the log is
 read: defined once, under an ID never handed out before, then its samples,
@@ -1316,6 +1357,14 @@ beside no whole segment, even one that holds nothing: a creation writes
 generation 0 only.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`";
 [ADR 0078](adr/0078-a-log-that-lost-data-is-refused.md)
+
+**Log id (`log_id`, LOG_ID).** 16 random bytes that a log gets when it is made, in the header of
+every segment, of the catalog and of the audit. A *bundle* carries the id of the log its client
+read, as an *LSN* means nothing in another log. One with another id is refused (`ANOTHER_LOG`), and so is
+one whose client had *read up to* beyond the end of this log: both say that this is not the log it read. A
+copy of a data directory keeps the id.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Log port (`EventLog[Encoded]`, `Log`, `ReadableLog`).** What the store holds
 of its log, in `ingest/application/ports.py`. `ReadableLog` recovers and
@@ -1384,8 +1433,8 @@ the diagram claims something the check does not do. →
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the `evaluate` of the
-check's version that made the decision, over the chart's samples
-(`query/application/marbles.py`), and ended where a definition changed the check;
+check's version that made the decision, over the *judged samples* alone
+(`query/application/marbles.py`);
 `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
@@ -1430,9 +1479,12 @@ page opens no stream. → `query/application/alert_page.py`,
 
 **Newest end (`Entities.newest_end`, `Snapshot.newest_end`).** The LSN of the last fact that ended an
 *entity*, today the last *check removed*; 0 if none ever did. A redefinition ends no entity. In every
-snapshot, as nothing else says that something ended once retention deleted the fact. Planned: what a
-client that reports a *bundle* read of the log is held to it.
-→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md)
+snapshot, as nothing else says that something ended once retention deleted the fact. A first
+definition in a *bundle* is refused if its client had *read up to* less (`ENDED_SINCE_READ`):
+the entity may have been defined and ended since. One number for all entities, so an end of another
+one refuses it too.
+→ `ingest/domain/entities.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
@@ -1495,10 +1547,9 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
-**Number (of a reported fact).** Its place in its *stream*, from 1. Not sent: both
-sides count, and an *acknowledgement* names the last one *settled*
-(`Acknowledged.up_to`). Not its LSN, nor its place in the *frame*, which a
-*refusal* gives.
+**Number (of a *report*).** Its place in its *stream*, from 1. Not sent: both sides count, and an
+*acknowledgement* names the last one *settled* (`Acknowledged.up_to`). Not its LSN, nor its place in
+the *frame*, which a *refusal* gives.
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Out-of-order sample (`OutOfOrderSample`).** A sample not after its
@@ -1546,6 +1597,14 @@ its own, but reports one alert: firing when its first series fires,
 ok again when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md), [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md)
+
+**Open alerts (`OpenAlerts`).** What `ingest` holds of each alert: the state
+it was last decided to be in, and that decision's LSN. An alert is open while that state is
+not `ok`, and only under a definition in force: what was decided or delivered below that
+definition's LSN, or of an identity not in force, does not count, and nothing is held of a
+check that ended. A snapshot has it whole (`OpenAlertsState`), the alerts that are `ok` included. It says
+how many alerts a quarantined check holds open.
+→ [`open_alerts.py`](../gregoreo/facts/domain/open_alerts.py), [ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Open log (`OpenLog`).** A log's files held open: the catalog, the audit
 and the *retained segments*, found on the medium by `OpenLog.open` (which
@@ -1625,8 +1684,7 @@ each one Python draws with is in `svg_parts.py` too, name for name (`TEXT`
 is `--text`), and `--link` and the banners' tints are the stylesheet's
 alone.
 Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
-semantic hues one lightness and one chroma, the definition versions' hues
-(`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
+semantic hues one lightness and one chroma, a banner's ground and border tints of its
 state's hue at a neutral's lightness; every pair used meets WCAG AA, and
 no colour is written in the stylesheet outside `:root`. A state is
 filled where settled, hatched where on its way, a muted outline where past.
@@ -1679,8 +1737,7 @@ compaction. → [ADR 0040](adr/0040-compacted-segments.md)
 a drop, a delivery) drawn on a data-time axis, with a dashed tick, and
 "placed …" in its title next to its own time and clock. What closed the alert,
 or a quarantine on no sample, is placed at its group's last sample before it in
-the log, or at the data-time fact before it when that is later; a definition
-that left the alert on, at its own transition; a delivery, at its decision; any
+the log and from the alert's opening on, or at the data-time fact before it when that is later; a delivery, at its decision; any
 other, at the data-time fact before it. A quarantine on a sample is placed at
 that sample's time, or at the place before it when that is later (never back
 along the axis), and its title names the sample.
@@ -1756,6 +1813,13 @@ it reads only the index and the blocks the index picks. Not a replay
 (`RetainedSegments.replay`, every event from a segment's start in log order).
 → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
+**Read up to (`Bundle.read_up_to`, READ_UP_TO).** The LSN of the last audit entry a client had
+read when it decided the *bundle* it reports, 0 for none. A first definition is refused if the
+*newest end* is after it (`ENDED_SINCE_READ`), and any bundle of reports if it is beyond the end of the
+log (`ANOTHER_LOG`). Never taken from the answer to a bundle.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
 **Read-only (`DiskMedium`, `WriteAheadLog`, `read_only=True`).** The mode every
 process but `ingest` opens its files in: the
 medium takes no lock, syncs nothing, creates nothing and refuses
@@ -1814,14 +1878,24 @@ one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/facts/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Refusal (`port.Refusal`, `port.RefusalCode`).** What a client of the *ingest port* is told of a
-*reported fact* that `ingest` will not accept as sent: its place in the *frame*, a code and a
-text. Clients act on the code only. Permanent, except for a dropped series' id, and for a failed
-delivery too large for the log, which is accepted while a *delivery problem* is open; a client
-does not repeat it. Not a *bad frame*. Inside `ingest` a refused fact is an error with a type of
-its own, and `refusal_code` gives the code of each: what the log cannot hold is `LabelTooLong`,
-`TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog`, and a delivery of what is not *owed* is
-`NotOwed`.
+**Refused with its bundle.** Of a *report* without a fault of its own, in a *bundle* that another
+one refuses. It is *settled* and not written, and may be sent again in another bundle. The
+*refusals* do not name it: they name each report with a fault, or, if none has one, the first with
+no *room*.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
+**Refusal (`port.Refusal`, `port.RefusalCode`; of a *bundle* `BundleRefusal`).** What a client of
+the *ingest port* is told of a *report* that `ingest` will not accept as sent: its place in the
+*frame*, a code and a text. Clients act on the code only. Permanent for a sample or a delivery,
+except for a dropped series' id, and for a failed delivery too large for the log, which is accepted
+while a *delivery problem* is open; a client does not repeat it. One refusal in a *bundle* refuses
+the whole bundle, and may name the LSN of the fact *in force* or of the *newest end*; the bundle's
+reports without a fault are *refused with it*. Not a *bad frame*. Inside `ingest` a refused report
+is an error with a type of its own, and `refusal_code` gives the code of each: what the log cannot
+hold is `LabelTooLong`, `TooManyLabels`, `TimeOutOfRange` or `TooLargeForTheLog` (also the labels of a
+series over 61,440 bytes, `MAX_LABELS_BYTES`), and a delivery of
+what is not *owed* is `NotOwed`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
@@ -1898,6 +1972,13 @@ that would cross a UTC month's start moves back before it. Not the
 anonymization's shift, which moved the committed corpora to a fixed epoch
 once. → [ADR 0041](adr/0041-codec-corpus.md)
 
+**Replaces (`Bundle.Report.replaces`, REPLACES).** Of a *report* in a *bundle*: the LSN of the fact
+*in force* that it replaces or ends, 0 for none. If another one is in force the report is refused
+(`ANOTHER_IN_FORCE`), so a report sent twice undoes nothing. In the log it is the *role* `replaced`
+or `defined`.
+→ [`port.md`](../gregoreo/facts/docs/port.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
 **Reported delivery (`ReportedDelivery`, `ReportedFailure`).** What a sender tells the
 store of one *notification*: that it went out, with the *receipts*, or that sending it
 failed. `report_delivered` and `report_delivery_failed` take them, write the facts and
@@ -1907,16 +1988,21 @@ DELIVERED (`ReportedDelivered`) or DELIVERY_FAILED (`ReportedDeliveryFailed`). `
 reports them, through its port `Reports` (`PortReports`); `ingest` sends nothing itself.
 → [`delivery.py`](../gregoreo/facts/domain/delivery.py), [ADR 0082](adr/0082-delivered-names-its-notifications.md)
 
+**Report (`Bundle.Report`, `ReportedDelivery`, `ReportedFailure`).** What a client sends through the
+*ingest port*. It is no *fact* yet: `ingest` writes a fact for it, or refuses it (a *refusal*), or
+answers that it is so already. A report has a *number* and a place in its *frame*, a fact has an
+*LSN*. The fact written for one is a *reported fact*.
+→ [`port.md`](../gregoreo/facts/docs/port.md), `facts/domain/bundle.py`,
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+
 **Reports (`Reports`, `PortReports`).** `deliver`'s outbound port to `ingest`: `settle` reports
 one *frame* of *reported deliveries* or failures in one try, and says whether `ingest` has
 *settled* it, whatever it refused. Implemented by `PortReports`, a *stream* on the *ingest port*.
 → [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0083](adr/0083-deliver-goes-on-from-what-is-owed.md)
 
-**Reported fact.** A *fact* a client reports through the *ingest port*, as against
-one `ingest` derives while it applies another. `ingest` writes it or refuses it (a
-*refusal*). It has no *trigger*, only *context*, and cites nothing of its own
-record. Samples and deliveries come that way today. *Bundle facts* are reported by a
-start, from the config, and will be by a client through the port (planned). Planned too:
+**Reported fact.** A *fact* in the WAL that a client reported, as against one `ingest` derived while
+it applied another. Before it is written it is a *report*. It has no *trigger*, only *context*, and
+cites nothing of its own record. Samples, deliveries and *bundle facts* come that way today. Planned:
 ticks, drops, acknowledgements of alerts.
 → `facts/domain/bundle.py`, [ADR 0087](adr/0087-a-bundle-of-reported-facts-is-one-record.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md), [ADR 0079](adr/0079-the-ingest-port-is-a-stream-of-facts.md)
@@ -1970,6 +2056,14 @@ role (`ingest`, `query`, …).
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Room (`DefinedChecks.room`, `NO_ROOM`).** What the limits of a shard leave for more: at most
+100,000 checks (`MAX_CHECKS`), and 33,554,432 bytes of all their definitions (`MAX_DEFINITIONS_BYTES`).
+Asked of the state that a *bundle* would leave, and never on replay. Not whether the bundle fits one
+record of the log (`Log.fits`).
+→ `ingest/domain/defined_checks.py`,
+[ADR 0086](adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md),
+[ADR 0088](adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
 
 **Root fact.** A *fact* whose *signature* is empty: it names no cause. A
 sample is one. Which kinds are roots is not a closed list; each kind
@@ -2062,10 +2156,10 @@ already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments
 is always `.seg`; older segments become `.col`.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
-**Settled (`Acknowledged.up_to`).** Of a reported fact: durable in the WAL, or
-needing no write, or *refused*. It never has to be sent again. What is settled of
-a *stream* is always a prefix of it. A request at the *gateway* is settled when all its
-samples are (*unsettled*).
+**Settled (`Acknowledged.up_to`, `Accepted.up_to`, `Refused.up_to`).** Of a *report*: durable in the
+WAL, or needing no write, or *refused*, alone or *with its bundle*. It never has to be sent again.
+What is settled of a *stream* is always a prefix of it. A request at the *gateway* is settled when
+all its samples are (*unsettled*).
 → [`port.md`](../gregoreo/facts/docs/port.md)
 
 **Severity (of a check, planned).** What a check's alert does beyond
@@ -2217,7 +2311,7 @@ elsewhere today `Cause`, `closed_by`, the answers' string
 closed list of them in one table, which sits on its state machine's
 transition rows; a fact carries exactly one tag, and the tag fixes the
 count, and whether the first role is a *trigger*. The `Cause` enum
-(`Cause.SAMPLE`, `Cause.CHECK_DEFINED`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
+(`Cause.SAMPLE`, `Cause.SERIES_DROPPED`) and `closed_by` are today's
 signature tags, under their kept code names; the answers' string
 `cause` key carries the tag until those answers next change, when it
 becomes `cause.signature`. The page reads "closed by <signature>" from
@@ -2250,7 +2344,7 @@ segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
 segment: check states, the notifications *owed*, each
 series' newest time and newest sample, the *scrapers' config*, the scraping leaders, open
 problems, the manifest of closed segments, the *newest end* and the *definitions in force*
-(codec version 10).
+(codec version 11).
 `TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
@@ -2258,7 +2352,7 @@ sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.m
 
 **Snapshot section.** One check identity's part of a snapshot: the bytes of
 its state, from its type's codec. A check with a section is restored from
-it; one without warms up from the hot tail.
+it. One in force without a section, and with no quarantine that says why, is damage.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [`snapshot.py`](../gregoreo/facts/domain/snapshot.py)
 
@@ -2336,11 +2430,10 @@ one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Stream (of the port, `Stream`; `port.StreamEnded` ends one).** The facts of one
-connection to the *ingest port*, in the order sent. It ends with the
-connection and is never resumed; *series ids* and replica numbers told in it
-hold until it ends. No order holds between two streams. The *gateway*'s side of one is
-`IngestStream.Stream`.
+**Stream (of the port, `Stream`; `port.StreamEnded` ends one).** The *reports* of one connection to
+the *ingest port*, in the order sent. It ends with the connection and is never resumed; *series ids*
+and replica numbers told in it hold until it ends. No order holds between two streams. The
+*gateway*'s side of one is `IngestStream.Stream`.
 → [`port.md`](../gregoreo/facts/docs/port.md),
 [`ingest/application/stream.py`](../gregoreo/ingest/application/stream.py),
 [`ingest_stream.py`](../gregoreo/gateway/application/ingest_stream.py)
@@ -2408,8 +2501,7 @@ lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
 
 **Time strip (`strips.episode_strip`).** An episode's lanes
-under its chart, on the chart's data-time axis: versions (neutral hues,
-hatched when the definition is not recorded), state (ok green, firing red,
+under its chart, on the chart's data-time axis: state (ok green, firing red,
 quarantined yellow; pending and resolving hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
 tick). No legend: each segment and each event icon is an image of its own
@@ -2493,17 +2585,16 @@ series in use was dropped. The sender sends the whole request again, which write
 twice. Not *refused*, and not *blamed*. → [ADR 0080](adr/0080-the-gateway.md)
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
-a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
-reads every retained segment as a full read, read-only, beside `ingest`.
+a local start skips: `python -m gregoreo verify --data DIR`
+reads every retained segment as a full read, then the hot tail as a *local start* does, read-only,
+beside `ingest`.
 Its code is the read-only tool `gregoreo/verify/`.
-`verify_log(medium, config)` returns `VerifyReport(segments, start, end,
-sections_restored)` or raises `WALCorrupted` naming the segment and the
+`verify_log(medium)` returns `VerifyReport(segments, start, end, …)` or raises `WALCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`LogReader.gone`) is
 accepted when the manifest, read again, says a fact deleted or retired
 it, without reading again; a pass the log moved under in another way is
-read again (at most 3), and `LogKeptMoving` after that. Without
-`--config` the check sections are checked at the codec level only
-(`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 75 (the
+read again (at most 3), and `LogKeptMoving` after that. The checks'
+*snapshot sections* are restored too, by the definitions in the log. Exits 0, 65 (a mismatch), 75 (the
 log kept changing under it: run it again), 2 (bad arguments, an
 unreadable segment, no log), 70 (another disk error), 1 (a bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
@@ -2513,13 +2604,10 @@ snapshots, the catalog, the audit, `.col` files) is derived from it or is
 it in another form. Today the segments in `wal/`.
 → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md)
 
-**Warm-up.** A check that starts without a snapshot section (a new
-identity, a subscribe, a restart with no section for it) replays the hot
-tail's samples to build its state. Decisions made during warm-up are
-discarded, not delivered; the check's definition then announces where it
-ended, and a check only subscribed announces nothing.
-→ [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
-[ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
+**Warm-up.** What a *plain projection* is given as it comes to a store: the events of the *hot
+tail*. Of plain projections only. A check has none: it judges from its definition on (see *life*).
+→ [ADR 0042](adr/0042-local-recovery.md),
+[ADR 0089](adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)
 
 **Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per

@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 
+from gregoreo.facts.domain.checks import canonical
 from tests.containers.test_compose_guard_real import ROOT, needs_compose
+from tests.given_checks import check_from
 from tests.ingest_process import series, status, write
 from tests.test_end_to_end import CHECK, HEALTHY, SERIES
 from tests.test_query_http import get
@@ -30,13 +32,34 @@ BUILD, WAIT = 1_200, 120
 
 type Compose = Callable[..., str]
 
+# What defines a check in the `ingest` container, whose image has gregoreo and no tests: a
+# client that has read of a log with no check yet, given the data directory, the socket and
+# the definition.
+DEFINE = """
+import sys
+from pathlib import Path
+from gregoreo.facts.domain.bundle import Accepted, Bundle, Refused
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.port_connection import connect
+from gregoreo.facts.infrastructure.segments import base_of
+
+data, port, definition = sys.argv[1:]
+with DiskMedium(data, base_of, read_only=True) as medium:
+    _, _, header = next(medium.open("audit.log").follow(0))
+report = Bundle.Report(Bundle.FactKind.CHECK_DEFINED, 0, definition.encode())
+connection = connect(Path(port), 10.0)
+connection.send(Bundle(header[1:], 0, (report,)))
+while not isinstance(answer := connection.receive(), Accepted | Refused | None):
+    pass
+assert isinstance(answer, Accepted), answer
+"""
+
 
 @pytest.fixture
 def compose(tmp_path: Path) -> Iterator[Compose]:
     needs_compose()
     config = tmp_path / "config"
-    (config / "checks").mkdir(parents=True)
-    (config / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    config.mkdir()
     override = tmp_path / "override.yaml"
     # `!override` replaces the ports of compose.yaml; without it compose would add to them.
     override.write_text(f"""
@@ -119,6 +142,10 @@ def test_a_sample_goes_through_the_stack_before_and_after_ingest_is_made_anew(
     def nothing_owed() -> bool | None:
         return status(gateway) == (200, HEALTHY) or None
 
+    _until(nothing_owed, "ingest to answer")
+    where = "/data", "/run/gregoreo/port"
+    definition = canonical(check_from(CHECK)).decode()
+    compose("exec", "-T", "ingest", "python", "-c", DEFINE, *where, definition)
     sent(start, 0.95)
     opened = shown("opened")["opened"]
     _until(nothing_owed, "the alert to be delivered")

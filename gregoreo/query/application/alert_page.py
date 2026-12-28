@@ -3,7 +3,7 @@ answering "why did it happen, and who knows?" (docs/adr/0045, the status
 board). Its state as badges, its cards (alert_cards.py), a chart fitted to
 the episode (`fitted`) in a wide and a phone layout, its time strip, the
 series phase machine around each edge as a marble diagram (marbles.py), and its
-episode timeline beside its versions' definitions.
+episode timeline beside its definition.
 
 Why a module of its own, apart from pages.py's check page: the two pages
 share only their parts (page_parts.py, alert_cards.py), and together they
@@ -13,22 +13,22 @@ check page, and `episode_page` and the chart sizes are imported from
 here.
 """
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 
 from gregoreo.query.application.alert_cards import (
     episode_badges,
     episode_timeline,
+    judged,
     opening_threshold,
     status,
-    versions,
     who_knows,
     why,
 )
-from gregoreo.query.application.chart import ChartAnswer, Point
-from gregoreo.query.application.definitions import interpreted
-from gregoreo.query.application.evidence import EvidenceAnswer
+from gregoreo.query.application.chart import ChartAnswer
+from gregoreo.query.application.evidence import EvidenceAnswer, judged_by
 from gregoreo.query.application.fact_text import title, words
 from gregoreo.query.application.fragments import stream_url
+from gregoreo.query.application.judged_samples import JudgedSamples
 from gregoreo.query.application.marbles import Decision, diagrams
 from gregoreo.query.application.page_parts import (
     BARE,
@@ -43,8 +43,8 @@ from gregoreo.query.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.query.application.placing import place_at, placed, version_changes
-from gregoreo.query.application.strips import episode_strip, version_spans
+from gregoreo.query.application.placing import place_at, placed
+from gregoreo.query.application.strips import episode_strip
 from gregoreo.query.application.svg import chart_svg, defs, esc
 
 CHART_WIDTH = 800
@@ -80,16 +80,18 @@ def fitted(
         return chart["start"], chart["end"]
     now = chart["end"] - 1 if newest is None else newest
     until = now if closed is None else closed["at"]
-    lasted = until - opened
+    # The series that closed the alert may have a clock behind the one that opened it.
+    first, last = min(opened, until), max(opened, until)
+    lasted = last - first
     threshold = opening_threshold(evidence)
     waits = [
         t
         for t, v in chart["points"]
         if t < opened and isinstance(v, int | float) and threshold is not None and v <= threshold
     ]
-    lead = max([lasted // 2, 1_000] + [opened - t for t in waits[-1:]])
-    end = now + 1 if closed is None else min(until + max(lasted // 2, 1_000), chart["end"])
-    return max(opened - lead, chart["start"]), end
+    start = min([first - max(lasted // 2, 1_000), *waits[-1:]])
+    end = last + 1 if closed is None else min(last + max(lasted // 2, 1_000), chart["end"])
+    return max(start, chart["start"]), end
 
 
 def episode_page(
@@ -100,7 +102,7 @@ def episode_page(
     decisions: Mapping[int, Decision] = {},
     unsent: Collection[int],
     newest: int | None = None,
-    lead: Sequence[Point] = (),
+    samples: JudgedSamples,
     places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
@@ -112,10 +114,9 @@ def episode_page(
     (`LiveShard.AlertPage`), its other episodes' too, each marked so;
     `newest`, the newest sample time the log holds, where an
     open episode's chart ends (left out: the chart answer's own end, which
-    may reach past the log's newest sample, `fitted`); `lead`, the series'
-    samples before the chart's window (chart.py's `lead_window`), where a
-    diagram's wait may begin. Left out, a diagram that needs them is not
-    drawn (marbles.py, the honesty guard). `places`: where the group's samples put the
+    may reach past the log's newest sample, `fitted`); `samples`, those
+    that the diagrams fold (judged_samples.py): no default, as the chart's
+    are not all judged. `places`: where the group's samples put the
     wall-time facts (placing.py, `sample_places`). `stream`: the stream position
     (an event id) as of the evidence, from which an open episode's page
     listens for newer facts; left out, it opens no stream.
@@ -133,17 +134,10 @@ def episode_page(
     goes stale without a word). A closed episode's facts are all in: its
     page opens no stream."""
 
-    def _changed_inside() -> bool:
-        """Whether a definition changed the episode's version inside [start, end): the
-        only case its strip draws a version lane. Two definitions known is not
-        enough (one may be the identity before the window)."""
-        return any(start <= t < end for t, _ in version_changes(evidence, facts))
-
     def _strips() -> str:
         """The time strip under each layout of the chart, on its plot's edges: the
         wide one under the wide chart, the phone's (its text 11 px on a phone)
         under the phone's."""
-        versions = _changed_inside()
         # The hatches once, in an SVG of their own that both layouts use: each
         # strip writing its own gave the page every hatch's id twice, and one
         # layout's is `display: none`, where a browser may not resolve a pattern.
@@ -153,7 +147,6 @@ def episode_page(
                 start,
                 end,
                 w,
-                versions=versions,
                 ident=ident,
                 hatches=False,
                 places=places,
@@ -211,16 +204,16 @@ def episode_page(
         dict[int, str],
         tuple[int, int],
     ]:
-        """The chart's threshold lines (per version band, when its definition
-        is recorded and interpreted), its decision dots (inputs with a finite value) and, by
+        """The chart's threshold line (when the definition is recorded and
+        interpreted), its decision dots (inputs with a finite value) and, by
         each dot's time, what the readout's label says of its decision."""
+        since, closed = evidence["opened"]["at"], evidence["closed"]
+        until = end if closed is None else place_at(closed["lsn"], facts, places)
         thresholds: list[tuple[int, int, float, str]] = []
-        for band in version_spans(evidence, facts, end, places):
-            entry = evidence["definitions"].get(band.kind)
-            definition = interpreted(None if entry is None else entry["definition"])
-            if definition is not None:
-                value = definition["threshold"]
-                thresholds.append((band.start, band.end, value, f"{band.kind}: threshold {value}"))
+        if (definition := judged_by(evidence)) is not None:
+            value = definition["threshold"]
+            said = f"{evidence['identity']}: threshold {value}"
+            thresholds.append((since, until, value, said))
         decided = [
             (s, row)
             for _, row in facts
@@ -238,9 +231,7 @@ def episode_page(
             s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
             for s, row in decided
         }
-        closed = evidence["closed"]
-        until = end if closed is None else place_at(closed["lsn"], facts, places)
-        return thresholds, markers, readouts, (evidence["opened"]["at"], until)
+        return thresholds, markers, readouts, (since, until)
 
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     # The path is the heading: status, the check, the group, then the h1,
@@ -292,6 +283,14 @@ def episode_page(
     # follower) or this.
     listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
+    points, whole, lsns = samples
+    marbles = (
+        # Said here, as only the page knows where its chart ends (judged_samples.py).
+        '<p class="none" data-empty="">no diagram: none of the samples that the check judged'
+        " is in this chart</p>"
+        if points and points[0][0] >= chart["end"]
+        else diagrams(evidence, points, decisions, unsent, whole=whole, lsns=lsns)
+    )
     facts = placed(evidence, places)
     body = (
         as_of_header(assets, evidence["lsn"], newer)
@@ -305,9 +304,9 @@ def episode_page(
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, [*lead, *chart['points']], decisions, unsent)}</section>"
+        f"{marbles}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
-        f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
+        f'<div class="column">{judged(evidence)}</div></div></main>{listener}'
     )
     # `stream is not None` again: `live` implies it, but mypy does not carry
     # a narrowing through a boolean variable.

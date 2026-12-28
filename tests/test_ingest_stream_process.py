@@ -4,7 +4,6 @@ What the tests on one thread cannot show: a blocking send of frames larger than 
 holds while the other side reads, and a stream that finds a killed `ingest` again.
 """
 
-import json
 import time
 from collections.abc import Iterator
 from functools import partial
@@ -15,6 +14,7 @@ import pytest
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure.port_connection import connect
 from gregoreo.gateway.application.ingest_stream import Accepted, IngestStream, Unknown, Unsettled
+from tests.given_checks import give
 from tests.ingest_process import IngestProcess
 from tests.port_client import socket_directory
 from tests.stores import disk_events
@@ -36,9 +36,9 @@ def test_large_requests_and_a_killed_ingest_lose_and_repeat_nothing(
     tmp_path: Path, path: Path
 ) -> None:
     config, data = tmp_path / "config", tmp_path / "data"
-    (config / "checks").mkdir(parents=True)
-    (config / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    config.mkdir()
     data.mkdir()
+    give(config, data, CHECK)
     start = int(time.time() * 1000) - 60_000  # inside the retention
     requests = [
         [(LABELS, start + n, 0.5) for n in range(first, first + COUNT)]

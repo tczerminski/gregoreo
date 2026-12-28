@@ -62,10 +62,11 @@ second as a rule, so an answer like this one says that it does not run, or that 
    others may. Look up the fact with that LSN in the audit. It names the check, unless one sample
    made several checks decide: they share the LSN, and the one that is stuck is among them. If the
    entry was lost from the audit, nothing there names it, and `deliver` does not know of it either.
-   Remove the check from the config and restart `ingest`: the closing of the old version
+   Remove the check through the ingest port: the closing of the old version
    supersedes all that is owed of it, and goes out in its place
-   ([owed.md](../facts/docs/owed.md)). A change of the check does the same, and one that then
-   fires announces its alert again, as a new notification. But if the name is too large for a
+   ([owed.md](../facts/docs/owed.md)). A change of the check does the same, and
+   if its series is still over the threshold, a new alert opens at a later sample, as a new
+   notification. But if the name is too large for a
    record, a change that keeps the grouping gets stuck again: group by fewer labels.
 
 Exit codes: 0 after SIGTERM or SIGINT, once the request in hand is answered; 2 for unusable

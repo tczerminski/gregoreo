@@ -98,9 +98,11 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noq
 from gregoreo.facts.infrastructure.segments import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from tests.background import in_background  # noqa: E402
+from tests.given_checks import give  # noqa: E402
 from tests.ingest_process import GREGOREO, Gateway, IngestProcess, ingest_over  # noqa: E402
 from tests.kill_rule import (  # noqa: E402
     ANSWER_S,
+    CHECK,
     check,
     owed_and_well,
     recovered,
@@ -349,6 +351,7 @@ def run(seed: int, cuts: int, gateway: Gateway) -> int:
             data = lazyfs.mount / "data"
             if cut == 0:
                 data.mkdir()
+                give(config, data, CHECK)
             else:
                 now = int(time.time() * 1000)
                 found = recovered(data)

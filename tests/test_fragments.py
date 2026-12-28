@@ -44,6 +44,7 @@ from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView
+from tests.alert_diagrams import every
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -205,20 +206,6 @@ def test_a_doubt_says_retrying_and_why_never_stopped(
     assert "retrying" not in tree(reader_event(READER)).text()
 
 
-def test_a_subscribed_check_is_removed(tmp_path: Path) -> None:
-    """A check added with `subscribe` (test-only): no version of it runs."""
-    data = tmp_path / "data"
-    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        store.subscribe(hot())
-        store.append(A, 1_000, 0.95)
-    with explored(data) as explorer:
-        model = page_model(explorer.view)
-    [row] = model["checks"]
-    assert (row["name"], row["section"]) == ("hot", "removed")
-    [shown_row] = tree(status_page(model, READER, "1-0")).having("data-check", "hot")
-    assert shown_row.attrs["data-state"] == "removed"
-
-
 # From a real store's audit.
 
 
@@ -239,7 +226,15 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
             episode = view.episode(*address)
             assert found is not None
             assert episode is not None
-            pages.append(episode_page(found, CHART, unsent=view.unsent(episode), places={}))
+            pages.append(
+                episode_page(
+                    found,
+                    CHART,
+                    samples=every(CHART["points"]),
+                    unsent=view.unsent(episode),
+                    places={},
+                )
+            )
         checks: list[str] = []
         for name in ("hot", "nanny"):
             answer = check(view, name, explorer.definition)
@@ -269,13 +264,16 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     assert all(re.search(r'class="strip\b', c) for c in checks)
 
 
-def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: Path) -> None:
+def test_an_episode_page_draws_the_threshold_of_the_definition_it_opened_under(
+    tmp_path: Path,
+) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
-    assert opened is not None
-    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        assert opened is not None
         store.append(A, 2_000, 0.5)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+        pass
     with explored(data, shard_config(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
@@ -286,13 +284,13 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
         "end": 400_000,
         "note": None,
     }
-    html = episode_page(found, chart, unsent=(), places={})
+    html = episode_page(found, chart, samples=every(chart["points"]), unsent=(), places={})
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
-        assert sum("threshold" in c for c in groups) == 2
+        assert sum("threshold" in c for c in groups) == 1
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
     assert "threshold 0.9" in html
-    assert "threshold 0.8" in html
+    assert "threshold 0.8" not in html
     # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -318,7 +316,7 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     assert found is not None
     assert found["closed"] is not None
-    html = episode_page(found, CHART, unsent=(), places={})
+    html = episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={})
     page = tree(html)
     [h1] = page.tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -343,7 +341,11 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    page = tree(episode_page(found, CHART, unsent=[found["opened"]["lsn"]], places={}))
+    page = tree(
+        episode_page(
+            found, CHART, samples=every(CHART["points"]), unsent=[found["opened"]["lsn"]], places={}
+        )
+    )
     assert page.having("data-legend") == []
     pending = 0
     for strip in strips(page.by_id("strip")):
@@ -455,7 +457,15 @@ def all_pages(data: Path) -> list[str]:
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
                 assert found is not None
                 chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
-                out.append(episode_page(found, chart, unsent=view.unsent(e), places={}))
+                out.append(
+                    episode_page(
+                        found,
+                        chart,
+                        samples=every(chart["points"]),
+                        unsent=view.unsent(e),
+                        places={},
+                    )
+                )
     return out
 
 

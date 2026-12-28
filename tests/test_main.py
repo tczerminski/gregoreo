@@ -44,9 +44,10 @@ from tests.background import in_background
 from tests.check_facts import AT, UP, UP_IDENTITY
 from tests.definitions_in_force import Gone, InForce, append_fact
 from tests.definitions_kept import up
+from tests.given_checks import check_from, give
 from tests.ingest_process import ROOT, Gateway, IngestProcess, line_said, run_ingest, series
 from tests.log_tools import delete_first, recovered
-from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
+from tests.port_client import NO_REPORTS, PortClient, labelled, socket_directory
 from tests.small_logs import without_record
 from tests.stores import disk_events, log_of, open_disk_store
 
@@ -55,10 +56,9 @@ CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "t
 
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
-    """A config directory with one check, as `load_config` reads it."""
+    """A config directory with every setting at its default."""
     directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    directory.mkdir()
     return directory
 
 
@@ -169,37 +169,10 @@ def test_config_that_is_a_file_exits_2_and_creates_nothing(
 def test_invalid_config_exits_2_and_creates_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
-    (config / "checks" / "typo.json").write_text(
-        '{"type": "threshold", "name": "x", "treshold": 1}'
-    )
+    (config / "shard.json").write_text('{"retentoin": "90d"}')
     before = tree(tmp_path)
     err = refused(capsys, ingest_argv(config, data))
-    assert str(config / "checks" / "typo.json") in err
-    assert tree(tmp_path) == before
-
-
-def test_a_check_s_name_too_long_for_the_port_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
-) -> None:
-    long = {"type": "threshold", "name": "n" * 256, "matcher": {"a": "b"}, "threshold": 1}
-    (config / "checks" / "long.json").write_text(json.dumps(long))
-    before = tree(tmp_path)
-    err = refused(capsys, ingest_argv(config, data))
-    assert str(config / "checks" / "long.json") in err
-    assert "has 256" in err
-    assert tree(tmp_path) == before
-
-
-def test_a_check_s_name_that_is_not_unicode_text_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
-) -> None:
-    # JSON can spell half of a surrogate pair, and UTF-8 cannot. Taken, such a name got as
-    # far as the first record that names the check: a traceback, with a log already made.
-    half = {"type": "threshold", "name": "a\ud800", "matcher": {"a": "b"}, "threshold": 1}
-    (config / "checks" / "half.json").write_text(json.dumps(half))
-    before = tree(tmp_path)
-    err = refused(capsys, ingest_argv(config, data))
-    assert str(config / "checks" / "half.json") in err
+    assert str(config / "shard.json") in err
     assert tree(tmp_path) == before
 
 
@@ -479,7 +452,7 @@ def test_ingest_refuses_the_settings_file_s_former_name_and_keeps_what_its_ttl_k
     day = 24 * 3600 * 1000
     first = int(time.time() * 1000) - 60 * day
     settings = {"retention": "90d", "segment_size": 1024}
-    ninety_days = Config(Retention(90 * day), 1024, ())
+    ninety_days = Config(Retention(90 * day), 1024)
     sent = [(first + i, i / 100) for i in range(100)]
     with (
         DiskMedium(data, base_of) as medium,
@@ -553,19 +526,6 @@ def test_ingest_exits_65_on_a_catalog_that_lost_an_older_segment_s_drop(
     assert contents(data) == before
 
 
-def test_verify_refuses_the_settings_file_s_former_name_as_ingest_does(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
-) -> None:
-    _written(data)
-    before, listed = contents(data), tree(data)
-    former = config / "tenant.json"
-    former.write_text("{}")
-    err = refused(capsys, ["verify", "--config", str(config), "--data", str(data)])
-    assert err == f"config directory {config}: {former}: was renamed, use 'shard.json'\n"
-    assert contents(data) == before
-    assert tree(data) == listed
-
-
 def test_ingest_refuses_a_config_directory_it_can_t_search_and_changes_nothing(
     capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
@@ -598,29 +558,23 @@ def _written(data: Path, segments: int = 5) -> list[int]:
 
 
 def test_verify_exits_0_and_prints_the_range(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     starts = _written(data)
     before = contents(data)
     end = starts[-1] + (data / "wal" / f"{starts[-1]:020d}.seg").stat().st_size
-    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    assert main(["verify", "--data", str(data)]) == 0
     out, err = capsys.readouterr()
     line = f"verified {len(starts)} segments, LSN [{starts[0]}, {end})"
     assert (out, err) == (f"{line}\n", "")
-    # The config is optional, and its absence said: no check decoded its
-    # section, so the sections were checked by the codec alone. Still one line.
-    assert main(["verify", "--data", str(data)]) == 0
-    out, err = capsys.readouterr()
-    note = "; check sections checked at the codec level only (no --config)"
-    assert (out, err) == (f"{line}{note}\n", "")
     assert contents(data) == before
 
 
 def test_verify_reports_each_quarantine_its_replay_finds(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     # The log was written by a check of hot's identity that never moves at
-    # 0.95, so it records nothing there; the configured hot fires there.
+    # 0.95, so it records nothing there; the hot that the log defines fires there.
     # verify's read-only replay quarantines hot at that sample and says so,
     # one line per check after the range: identity, LSN, error type and
     # message. It writes nothing, and exits 0: a check that does not
@@ -634,7 +588,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
         def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
             return current if sample.value == 0.95 else super().evaluate(current, sample)
 
-    [configured] = load_config(config).checks
+    configured = check_from(CHECK)
     numb = Numb("hot", {"__name__": "temp"}, 0.9)
     assert numb.identity == configured.identity
     with open_disk_store(data, [numb]) as store:
@@ -646,7 +600,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
         "hot", configured.version, SeriesId(1), SeriesPhase.OK, SeriesPhase.FIRING,
         Window(2, 1),
     )  # fmt: skip
-    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    assert main(["verify", "--data", str(data)]) == 0
     out, err = capsys.readouterr()
     first, *rest = out.splitlines()
     assert first.startswith("verified 1 segments, LSN [0, ")
@@ -659,7 +613,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
 
 
 def test_verify_reports_a_quarantine_its_facts_say_too(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     # A check of hot's identity that raised live on 0.5: its CheckQuarantined
     # is in the log, the replay obeys it, and verify reports it the same way.
@@ -673,11 +627,11 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
                 raise ZeroDivisionError("bug in hot")
             super().apply(entry)
 
-    [configured] = load_config(config).checks
+    configured = check_from(CHECK)
     with open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]) as store:
         store.append({"__name__": "temp"}, 1, 0.1)
         failed = store.append({"__name__": "temp"}, 2, 0.5)
-    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    assert main(["verify", "--data", str(data)]) == 0
     out, _ = capsys.readouterr()
     assert out.splitlines()[1:] == [
         f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot"
@@ -685,10 +639,10 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
 
 
 def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     # Retention deleted the segment of a definition whose check is removed later: the cause
-    # cannot be looked up, which is no damage, and is said whether a config is given or not.
+    # cannot be looked up, which is no damage.
     with DiskMedium(data, base_of) as medium:
         log, live = recovered(medium, 1), InForce()
         definition = append_fact(log, live, (UP, AT))
@@ -699,23 +653,22 @@ def test_verify_says_which_definition_is_beyond_retention_and_exits_0(
         removal = append_fact(log, live, Gone("up", AT + 2))
         log.close()
     before = contents(data)
-    for given in ([], ["--config", str(config)]):
-        assert main(["verify", "--data", str(data), *given]) == 0
-        out, err = capsys.readouterr()
-        first, *rest = out.splitlines()
-        assert first.startswith("verified 2 segments, LSN [")
-        assert rest == [
-            f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
-            f"its definition at LSN {definition.lsn} is beyond retention"
-        ]
-        assert err == ""
+    assert main(["verify", "--data", str(data)]) == 0
+    out, err = capsys.readouterr()
+    first, *rest = out.splitlines()
+    assert first.startswith("verified 2 segments, LSN [")
+    assert rest == [
+        f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
+        f"its definition at LSN {definition.lsn} is beyond retention"
+    ]
+    assert err == ""
     assert contents(data) == before
 
 
 def test_verify_says_what_is_beyond_retention_before_what_is_quarantined(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
-    # What the log says of itself, then what the replay of the given checks found. Not by
+    # What the log says of itself, then what the replay of its checks found. Not by
     # LSN: here the quarantine is the earlier of the two.
     from gregoreo.facts.domain import SampleAppended
     from gregoreo.facts.domain.checks import Check
@@ -745,9 +698,9 @@ def test_verify_says_what_is_beyond_retention_before_what_is_quarantined(
     assert failed is not None
     assert failed < removal.lsn
 
-    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    assert main(["verify", "--data", str(data)]) == 0
     out, _ = capsys.readouterr()
-    [configured] = load_config(config).checks
+    configured = check_from(CHECK)
     assert out.splitlines()[1:] == [
         f"{UP_IDENTITY} removed at LSN {removal.lsn}: "
         f"its definition at LSN {definition.lsn} is beyond retention",
@@ -870,16 +823,18 @@ def test_verify_lets_an_unexpected_error_through(
         main(["verify", "--data", str(data)])
 
 
-def test_verify_with_a_bad_config_exits_2(
+def test_verify_takes_no_config(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
+    # The log says which checks there are, and with which bytes.
     _written(data)
-    (config / "checks" / "bad.json").write_text("{")
     before = tree(tmp_path)
-    err = refused(capsys, ["verify", "--data", str(data), "--config", str(config)])
-    assert err.startswith(f"config directory {config}: ")
-    err = refused(capsys, ["verify", "--data", str(data), "--config", str(tmp_path / "nowhere")])
-    assert str(tmp_path / "nowhere") in err
+    with pytest.raises(SystemExit) as refused_with:
+        main(["verify", "--config", str(config), "--data", str(data)])
+    assert refused_with.value.code == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "unrecognized arguments: --config" in err
     assert tree(tmp_path) == before
 
 
@@ -1192,6 +1147,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     number: signal.Signals,
 ) -> None:
     signals, path = Signals(), short / "port"
+    give(config, data, CHECK)
     argv = ingest_argv(config, data, path)
     serving = in_background(main, argv, on_signal=signals)
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
@@ -1206,7 +1162,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
         assert client.report(hot).refused == ()
         # Nobody delivers yet: the alert is owed, which is told before the next
         # acknowledgement at the latest. That is no problem until somebody reports one.
-        client.report(NO_FACTS)
+        client.report(NO_REPORTS)
         assert client.owed is not None
         assert client.owed.count == 1
         assert client.problems == {}
@@ -1277,6 +1233,7 @@ def test_ingest_end_to_end(config: Path, data: Path, gateway: Gateway) -> None:
     204'd sample is in the log."""
     now = int(time.time() * 1000)
     sent = [({"__name__": "temp", "host": f"h{i}"}, now + i, 0.5 + i / 10) for i in range(6)]
+    give(config, data, CHECK)
     first = IngestProcess(config, data, gateway.path)
     try:
         for labels, timestamp, value in sent:

@@ -197,8 +197,8 @@ def test_a_closing_supersedes_all_that_was_owed_of_its_identity() -> None:
     owed.decided(closing(40), "closed")
     assert list(owed) == [(closing(40), "closed")]
     assert owed.summary() == Owed.Summary(1, 40)
-    # Announced again, the identity starts afresh; closed again, one closing is enough.
-    owed.decided(cpu(50), "announced")
+    # Defined again, the identity starts afresh; closed again, one closing is enough.
+    owed.decided(cpu(50), "decided again")
     assert owed.summary() == Owed.Summary(2, 40)
     owed.decided(closing(60), "closed again")
     assert list(owed) == [(closing(60), "closed again")]
@@ -215,9 +215,9 @@ def test_a_closing_leaves_other_checks_and_other_versions_owed() -> None:
     assert owed.summary() == Owed.Summary(4, 10)
 
 
-def test_a_changed_check_closes_the_old_version_and_announces_the_new_at_one_lsn() -> None:
-    owed = owing(cpu(10), closing(40), cpu(40, A, "a2"))
-    assert names(owed) == [closing(40), cpu(40, A, "a2")]
+def test_a_closing_leaves_what_the_next_version_decides_owed() -> None:
+    owed = owing(cpu(10), closing(40), cpu(50, A, "a2"))
+    assert names(owed) == [closing(40), cpu(50, A, "a2")]
 
 
 def test_a_closing_supersedes_what_came_before_it_at_its_own_lsn() -> None:
@@ -294,8 +294,8 @@ def test_a_closing_decided_after_a_quarantine_is_owed_and_supersedes_what_was_le
     owed.quarantined("cpu", "a1", 20)
     owed.decided(closing(40), "closed")
     assert list(owed) == [(closing(40), "closed")]
-    # Announced again, at an LSN past the failed one: the quarantine was of what was owed then.
-    owed.decided(cpu(50), "announced")
+    # Decided again, at an LSN past the failed one: the quarantine was of what was owed then.
+    owed.decided(cpu(50), "decided again")
     assert owed.summary() == Owed.Summary(2, 40)
 
 
@@ -480,19 +480,21 @@ def test_a_summary_is_a_value() -> None:
 
 
 def test_the_audit_folded_entry_by_entry() -> None:
-    disk = NotificationName("disk", version_of("disk"), EMPTY, 9)
-    mem = NotificationName("mem", version_of("mem"), EMPTY, 10)
+    disk = NotificationName("disk", version_of("disk"), EMPTY, 11)
+    mem = NotificationName("mem", version_of("mem"), EMPTY, 12)
     steps: list[tuple[AuditEntry, list[NotificationName]]] = [
         (running(9, "disk"), []),
-        (firing(9, "disk", None, EMPTY, Cause.CHECK_DEFINED), [disk]),
-        (running(10, "mem"), [disk]),
-        (firing(10, "mem", None, EMPTY, Cause.CHECK_DEFINED), [disk, mem]),
+        (running(10, "mem"), []),
+        (phase(11, "disk", None, EMPTY), []),
+        (firing(11, "disk", None, EMPTY), [disk]),
+        (phase(12, "mem", None, EMPTY), [disk]),
+        (firing(12, "mem", None, EMPTY), [disk, mem]),
         (phase(20, "cpu", "a1", A), [disk, mem]),
         (firing(20, "cpu", "a1", A), [disk, mem, cpu(20)]),
         (
             # Two people were told: one notification, delivered. Only its name says so,
             # and disk, decided before it, stays owed.
-            delivered(21, delivery(10, "mem", None, EMPTY, ("alice", "bob"))),
+            delivered(21, delivery(12, "mem", None, EMPTY, ("alice", "bob"))),
             [disk, cpu(20)],
         ),
         (removed(30, "cpu", "a1"), [disk, closing(30)]),
@@ -592,7 +594,7 @@ def test_a_leading_part_in_the_audit_delivers_nothing_and_the_last_one_does() ->
 # EVERY_KIND, which is about the rows of a page.
 _PASSED_OVER: dict[type, AuditEntry] = {
     type(entry): entry
-    for entry in (*EVERY_KIND, phase(20))
+    for entry in (*EVERY_KIND, phase(22))
     if not isinstance(
         entry, TransitionEntry | CheckRemovedEntry | DeliveredEntry | CheckQuarantinedEntry
     )

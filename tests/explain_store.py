@@ -13,8 +13,9 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
-from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.config import Retention
 from tests.delivering import Receiver, Unreachable
+from tests.stores import Config
 
 WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
 TEMP = {"__name__": "temp"}

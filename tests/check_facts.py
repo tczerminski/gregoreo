@@ -33,6 +33,24 @@ HOT_70 = (
     b'"resolve_debounce":null,"semantics":1,"threshold":70.0,"type":"threshold"}'
 )
 HOT_70_IDENTITY = "hot@8b45e6bb84fe1ea6"
+# `HOT_60` of a release with other semantics: a check that this one cannot run.
+HOT_60_SEMANTICS_2 = (
+    b'{"debounce":null,"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":2,"threshold":60.0,"type":"threshold"}'
+)
+HOT_60_SEMANTICS_2_IDENTITY = "hot@dde0e67c987c0e27"
+
+# 158 bytes each: `HOT_60` with a debounce, of 3 samples and of 10 minutes.
+HOT_60_3S = (
+    b'{"debounce":{"samples":3},"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":60.0,"type":"threshold"}'
+)
+HOT_60_3S_IDENTITY = "hot@853231efa533231e"
+HOT_60_10M = (
+    b'{"debounce":{"ms":600000},"matcher":{"__name__":"temp"},"max_gap":null,"name":"hot",'
+    b'"resolve_debounce":null,"semantics":1,"threshold":60.0,"type":"threshold"}'
+)
+HOT_60_10M_IDENTITY = "hot@6dd83277cba5ed5e"
 
 # 148 bytes.
 NEW = (

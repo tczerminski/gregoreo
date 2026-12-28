@@ -21,7 +21,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 
 
@@ -90,7 +90,7 @@ class ReadableLog(Protocol):
     def hot_tail_start(self) -> int:
         """The newest closed segment's start (the active one's if none is closed).
 
-        Asked of every log, not only one with segments: a check warming up
+        Asked of every log, not only one with segments: a plain projection warming up
         gets no sample below it (subscribe, and recovery once every event
         `recover` gave was read). A log without segments is all hot tail: 0."""
         ...
@@ -123,9 +123,9 @@ class Log(ReadableLog, Protocol):
         """Write a fact the store records on its own (`EventLog`)."""
         ...
 
-    def fits(self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+    def fits(self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         """How many of these facts, from the first, one `append_bundle` has room for; None if
-        for all. Asked by a start, whose facts may be more than one record holds.
+        for all. Asked of a client's bundle, which is refused if one record cannot hold it.
 
         Options were to let `append_bundle` divide them (a bundle is whole or refused, and its
         caller would not learn where one record ends), the bound in the domain (it is the
@@ -133,8 +133,8 @@ class Log(ReadableLog, Protocol):
         ...
 
     def append_bundle(
-        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
-    ) -> list[Recorded[BundleFact]]:
+        self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[Bundle.Fact]]:
         """Write these facts together, all or none after a crash (docs/adr/0087), and return
         them as recorded, in this order. Each comes with the LSNs of the facts it cites, a
         role each (docs/adr/0067), and `at`, the time of all of them, is in each.
@@ -144,6 +144,12 @@ class Log(ReadableLog, Protocol):
         time past an i64, and LSNs that are not one per role, each before the record.
         Whether a definition begins at an LSN cited is not asked: the caller took it from the
         definitions in force."""
+        ...
+
+    def end(self) -> int:
+        """The LSN where the next record will begin: what a client's bundle is judged against
+        (docs/adr/0088), as it cannot have read further. Not the end of `segments()[-1]`, asked
+        by the caller: a log with no segments has an end too."""
         ...
 
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:

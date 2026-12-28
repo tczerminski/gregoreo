@@ -1,0 +1,83 @@
+{
+  "name": "a first definition after an end is refused with 19",
+  "given": {
+    "log_id": "a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af",
+    "defined": "11 11 00 00 00 00 00 00",
+    "removed": "22 22 00 00 00 00 00 00",
+    "defined_again": "33 33 00 00 00 00 00 00"
+  },
+  "steps": [
+    {
+      "says": "The check is defined. OWED comes first, as before the first answer of any stream.",
+      "client": [
+        {
+          "kind": "OPENING",
+          "bytes": "47 52 45 47 01 00 00 00"
+        },
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "kind": "ACCEPTED",
+          "bytes": "18 00 00 00 85 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 11 11 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "The check is removed. Its closing is owed from then on.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "29 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 11 11 00 00 00 00 00 00 01 00 00 00 02 11 11 00 00 00 00 00 00 02 00 75 70 00 00 00 00 00 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 01 00 00 00 00 00 00 00 22 22 00 00 00 00 00 00"
+        },
+        {
+          "kind": "ACCEPTED",
+          "bytes": "18 00 00 00 85 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 22 22 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "The first bundle again, from a client that has not read of the removal: it would bring the check back. The LSN is that of the newest end.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "REFUSED",
+          "bytes": "41 00 00 00 86 00 00 00 03 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 13 00 22 22 00 00 00 00 00 00 25 00 73 6f 6d 65 74 68 69 6e 67 20 65 6e 64 65 64 20 73 69 6e 63 65 20 74 68 65 20 63 6c 69 65 6e 74 20 72 65 61 64 00 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "From a client that has read of the removal it is a new decision, and is written.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 22 22 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACCEPTED",
+          "bytes": "18 00 00 00 85 00 00 00 04 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 33 33 00 00 00 00 00 00"
+        }
+      ]
+    }
+  ]
+}

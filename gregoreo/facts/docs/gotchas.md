@@ -37,7 +37,7 @@ root [gotchas](../../../docs/gotchas.md).
   - **a changed scrape interval**: the same file fires sooner or later.
 - **Also:** `"debounce": 1` (`Samples(1)`) behaves exactly like no debounce:
   both fire on the first sample above. It is a different definition, so a
-  different check identity. `0` is refused: omit the key instead.
+  different check identity. `0` is refused: no debounce is null.
 - **NaN:** a NaN sample neither counts nor breaks a count. `▲ NaN ▲ ▲`
   with `"debounce": 3` fires on the last sample. A gap longer than `max_gap`
   restarts the count at 1.
@@ -52,53 +52,34 @@ root [gotchas](../../../docs/gotchas.md).
   [`checks/series_phase_machine.py`](../domain/checks/series_phase_machine.py) (`_held`),
   ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
-### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
+### A check knows nothing older than its definition
 
-- **You might expect:** an old check file with `"for_duration": 30000` is
-  fixed by renaming the key: `"debounce": 30000`.
-- **What happens:** the old keys held milliseconds as a bare integer; a
-  bare integer in `debounce` is now a **count of samples**. The renamed
-  file loads without an error and waits for 30,000 samples in a row: over
-  5 days at a 15 s scrape, so in practice the check never fires.
-- **Why it is not refused:** 30,000 is a valid count, and a loader can't
-  tell a migrated value from an intended one. The old keys themselves are
-  refused, and their message says that an integer is now a count of
-  samples, not milliseconds.
-- **What to do:** write the old value as a duration string:
-  `"debounce": "30s"` (or `"30000ms"`).
-- **Where:** `_RENAMED_KEYS` and `parse_debounce` in
-  [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
+- **You might expect:** a check defined while a series is over its threshold to fire at once, and one
+  with a debounce to count the samples that are in the log already.
+- **What happens:** it is given only samples written after its definition. With no debounce it fires at
+  the series' next sample. With `debounce = "10m"` it fires after ten more minutes of data, though the
+  series may have been over the threshold for an hour. A series that gets no more samples opens
+  nothing.
+- **Consequence:** a threshold changed under an open alert closes that alert at the definition. The new
+  version opens its own at the next sample, or after its debounce: a second page.
+- **Why:** reading the hot tail back stops `ingest` for up to 17.7 s, and what it holds depends on
+  how much the other series wrote.
+- **Where:** `Lives` in `gregoreo/ingest/application/lives.py`, ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md),
+  `tests/test_a_check_judges_from_its_definition.py`.
 
-### A check warms up from the hot tail only, not from all retained data
-
-- **You might expect:** a check added at runtime, or one restarted without
-  saved memory, replays everything the log still holds.
-- **What happens:** it replays only the samples from the start of the newest
-  closed segment onward (the "hot tail"), on subscribe and on restart alike.
-  Older samples are still stored and readable; they just don't reach checks.
-  Series definitions and drops below the hot tail come from the catalog,
-  scraping leaders from the hot tail's snapshot, and both then from the hot tail
-  itself. A check restored from a snapshot keeps its saved memory.
-- **Consequence:** a check with a long window (say a `debounce` longer than a
-  segment's span) may start without the history that would let it fire at
-  once. It fires once enough new samples arrive.
-- **Why:** checks work on fresh data, and compacted history (`.col`) never has
-  to be decoded for alerting.
-- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"), which narrows ADR
-  [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md); [0042](../../../docs/adr/0042-local-recovery.md)
-  (a start reads only the hot tail).
-
-### A plain projection warms up from the hot tail too
+### A plain projection warms up from the hot tail only
 
 - **You might expect:** a projection that isn't a check (one you `subscribe`
   in a test or an embedding) sees every retained event when it starts.
-- **What happens:** like a check, it gets the hot tail: the catalog's
+- **What happens:** it gets the hot tail: the catalog's
   definitions and drops below it, then every event from the newest closed
   segment on. The same on `subscribe` and after a restart.
 - **What to do:** a projection that needs the whole retained log reads it
   through `read_series`.
 - **Why:** a restart replays only the hot tail, and live must not see more
-  than a restart would. Production subscribes only checks.
+  than a restart would. Production subscribes nothing; a check is refused
+  (`ValueError`), as only a definition begins one.
 - **Watch out (tests):** a full-read store (its log read by a
   `LogReader(full_read=True)`) replays the whole log into a plain projection,
   so it is no oracle for how one warms up.
@@ -110,7 +91,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** re-adding a check with the same identity resumes where
   it left off.
 - **What happens:** removing it closes the identity (`CheckClosing`). Added back,
-  it starts fresh and warms up from the hot tail, even if the newest snapshot
+  it starts fresh, with nothing seen, even if the newest snapshot
   still holds the memory of the old one.
 - **Why:** that memory would reach back across a period when the check didn't
   exist.
@@ -122,12 +103,13 @@ root [gotchas](../../../docs/gotchas.md).
 
 ### Where the hot tail starts depends on where segments rolled
 
-- **You might expect:** two stores fed the same samples warm a check up from the
-  same samples.
+- **You might expect:** two stores fed the same samples warm a plain projection up
+  from the same samples.
 - **What happens:** the hot tail is defined by position (the newest closed
   segment), not by time. Facts take space in the log too: a store that
   compacted wrote `SegmentCompacted` facts, so its segments can roll at other
-  samples, and its checks warm up from a slightly different first sample.
+  samples, and a plain projection warms up from a slightly different first
+  sample. A check is not concerned: it begins at its definition, wherever that is.
 - **Why:** a position rule needs no clock and is the same on subscribe and on
   restart. A time rule would need a definition of "now".
 - **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail").
@@ -246,55 +228,58 @@ root [gotchas](../../../docs/gotchas.md).
   `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
   fact. If only `apply` hit it, replay reproduces the record and nothing
   is written.
-- **A new check that raised as it warmed up** has its quarantine written right after its
+- **A new check that raised as it was given its series** has its quarantine written right after its
   definition. If the power is cut between the two and the error does not come back, the next start
-  finds the check well: it runs, its firing alerts are announced, and nothing says that it raised.
+  finds the check well: it runs, and nothing says that it raised.
 - **Where:** ADR [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md),
   `tests/test_quarantine_as_a_check_comes.py`.
 
-### A check coming back is held to the record only from its definition on
+### An alert decided at the sample where a replay differs is owed by nobody
 
-- **You might expect:** every applied identity's replayed decisions are
-  compared with the recorded ones.
-- **What happens:** an identity that a fact ended (its removal, or another
-  definition of its name) and a later definition brought back warms up over
-  the hot tail and may decide where the record holds nothing of it. Its
-  decisions are compared only past the last fact that ended it. A check warming up, held until its
-  snapshot, before the hot tail or quarantined is not compared at all.
-- **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
+- **You might expect:** a recorded alert to be owed until it is delivered, whatever becomes of its
+  check.
+- **What happens:** a check that decides otherwise on replay than its record at a sample is quarantined
+  at that sample (`DecisionMismatch`). The alert recorded there stays in the log and in the audit, but
+  neither `ingest` nor a reader of the audit owes it. If it had not gone out yet, it never will.
+- **Why:** a quarantine supersedes what its check decided from the failed LSN on, that LSN included
+  ([owed.md](owed.md), "A quarantine"). The problem itself is a fact, seen at `/status`.
+- **Where:** `Owed.quarantined` in `gregoreo/facts/domain/owed.py`,
+  `tests/test_owed_in_the_audit.py`.
 
 ### The replay comparison sees the active segment only, and a quarantine has no re-arm
 
 - **You might expect:** a start, or `gregoreo verify`'s full read, to hold
   the whole retained log's decisions to what the checks decide again.
-- **What happens:** only the decisions from the newest snapshot on are
-  compared. A check with a snapshot section sits out until it; any other
-  check is not applied before it. A changed `evaluate` that differs only
+- **What happens:** a check in force at the newest snapshot takes its
+  section there, so its decisions are compared from that snapshot on. One
+  whose life ended before is compared over the hot tail, but a mismatch in it
+  writes nothing: it is no problem of today. A changed `evaluate` that differs only
   on samples behind the newest snapshot is never seen, and after the next
   roll nothing can see it. A check that was quarantined stays so when the
-  fixed release starts: there is no re-arm. The way back is to remove it
-  from the config and restart, then add it back and restart. Its alerts
-  are closed by `CheckClosing`, it warms up over the hot tail as a new
-  check, and its firing alerts are announced again.
+  fixed release starts: there is no re-arm. The way back is a client that removes it
+  and defines it again. Its alerts
+  are closed by `CheckClosing`, and it begins as a new check, with nothing
+  seen.
 - **Why:** a start trusts the snapshot and replays the hot tail (ADR
   0042); the comparison runs where replay runs. The release test is the
   suite's own: every fixture log replayed, none quarantined.
-- **Where:** `DecisionLedger` and `compared` in
+- **Where:** `DecisionLedger` in
   `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A release that bumps `EVALUATION_SEMANTICS` announces every firing alert again
+### A release that bumps `EVALUATION_SEMANTICS` quarantines every check until a client defines it anew
 
-- **You might expect:** a release that changes no config to leave every
-  check's identity as it was.
+- **You might expect:** a release to run the checks that the log defines, as the one before did.
 - **What happens:** `"semantics"` is part of every check's
-  definition, so a bump gives every check a new identity. The start
-  writes a `CheckDefined` for each: it ends the old one (its alerts closed by
-  `CheckClosing`) and begins the new, which warms up over the hot tail, and
-  its firing alerts are announced again. Nothing is quarantined.
-- **Why:** the other way, every check would meet its own recorded
-  decisions, decided by the old code, and be quarantined for a
-  `DecisionMismatch`: the whole fleet at once, with no re-arm.
+  definition, and this release runs its own number alone. The start quarantines each check at
+  its definition, and its open alerts stay open. A client that defines it under the new
+  number gives it a new identity, which ends the old one (its alerts closed by `CheckClosing`) and
+  knows nothing older. An alert opens again at the next sample of its series, or after its debounce.
+- **What to do:** define the checks again right after the start of such a release.
+- **Why:** a start changes no check (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+  Run by the new code, each check would meet its own recorded decisions, decided by the old one,
+  and be quarantined for a `DecisionMismatch`, which says less.
 - **Where:** `EVALUATION_SEMANTICS` in
   `gregoreo/facts/domain/checks/check.py`, ADR
   [0056](../../../docs/adr/0056-evaluation-semantics-number.md).
@@ -309,7 +294,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **Why:** the number belongs to the release and never changes within a
   process. Hashing the definition at every read (a JSON dump and a
   SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
-  configured and R routed.
+  defined and R routed.
 - **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
 
@@ -333,34 +318,18 @@ root [gotchas](../../../docs/gotchas.md).
   [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
   (amended 2026-12-21).
 
-### A check that can be built in code can be refused as a file
+### A check that can be built in code can be refused as a definition
 
-- **You might expect:** a check file to load whenever `Check` takes its
+- **You might expect:** a definition to be taken whenever `Check` takes its
   values.
-- **What happens:** the file is refused, by its name, for an empty `"name"`, for
+- **What happens:** `check_of` refuses it for an empty `"name"`, for
   more than 8 names in `"independent_by"` (or one over 255 bytes), for
   `"threshold": -0.0`, for half of a surrogate pair in the matcher or in
   `"independent_by"`, and for a definition of over 16,384 bytes. `Check(...)`
   takes all of these. Half of a pair in the name it refuses itself, with a
   `UnicodeEncodeError`, as it counts the name's bytes.
-- **Why:** a file has to give a definition the log may hold, so
-  `load_config` returns what `check_of` makes of the check's canonical bytes,
-  and `check_of` is the stricter one.
-- **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`,
-  `load_config` in `gregoreo/ingest/application/config.py`, ADR
-  [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
-
-### `"threshold": -0` loads, `-0.0` is refused
-
-- **You might expect:** both spellings of a negative zero to be treated alike.
-- **What happens:** in a check file `-0` loads as `0.0`, while `-0.0` (and a
-  number that rounds to it, `-1e-999`) is refused. In the bytes of a
-  canonical definition both are refused.
-- **Why:** `-0` has no fraction and no exponent, so it is read as an integer,
-  and integers have one zero. `-0.0` is a float, and a float keeps the sign:
-  it decides as `0.0` does and is hashed as other bytes, so one check would have
-  two identities. Canonical bytes have one spelling for each value, and `-0` is
-  not how `0.0` is written.
+- **Why:** `check_of` says what the log may hold, for every reader of it, and `Check` only what it
+  can run.
 - **Where:** `check_of` in `gregoreo/facts/domain/checks/definition.py`, ADR
   [0085](../../../docs/adr/0085-a-checks-definition-is-a-fact.md).
 
@@ -545,7 +514,8 @@ root [gotchas](../../../docs/gotchas.md).
 - **What to do:** bring `audit.log` back from the newest copy of the same log, but
   only if the copy holds more entries than the file it replaces. A start adds to
   it only what follows its last entry and is in the hot tail, so an older copy
-  can lose more than it brings back.
+  can lose more than it brings back. It can also stop the start that is to add to it, and
+  `gregoreo verify` does not say so beforehand: it writes nothing, so it does not try.
 - **Why:** a crash leaves the audit behind by the last write at most, and that is
   what a start makes good. What could close it is `verify` deriving the audit
   again over its full read.
@@ -574,7 +544,9 @@ root [gotchas](../../../docs/gotchas.md).
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)) the snapshot is
   version 9 and the audit format 5. Since a definition says which one it replaced (ADR
   [0087](../../../docs/adr/0087-a-bundle-of-reported-facts-is-one-record.md)) the snapshot is
-  version 10, with the newest end too, and the audit format 6. Where the
+  version 10, with the newest end too, and the audit format 6. Since no alert is caused by a definition (ADR
+  [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md))
+  the snapshot is version 11 and the audit format 7. Where the
   audit's number is an older one too, the start names that and not the snapshot's, as it reads
   it first ("An older data directory is refused by the audit's format number", above).
 - **What to do:** start such a shard from an empty data directory.
@@ -857,6 +829,38 @@ root [gotchas](../../../docs/gotchas.md).
 - **What to do:** give `decode` exactly `Head.length + Head.padding` bytes.
 - **Where:** `gregoreo/facts/infrastructure/port_codec.py`, the comment in
   `Connection.read` (`gregoreo/ingest/adapters/port/port_server.py`).
+
+### A data directory made again refuses every bundle decided on the one before
+
+- **You might expect:** a check defined in an emptied data directory by a client that kept what it
+  had read, as the log is empty and nothing is in the way.
+- **What happens:** the bundle is refused with code 20. The new log has another id, and the bundle
+  carries the id of the log its client read.
+- **Why:** LSNs are places in one log, and the new one gives the same ones again: the same checks
+  defined in the same order stand at the same LSNs. An old REPLACES would then name another fact
+  by accident, and an old first definition would bring back a check that was removed since.
+- **What to do:** read the audit of the new log and decide anew. Keep no LSN over a change of the
+  data directory.
+- **Where:** [port.md](port.md#how-ingest-judges-a-bundle), ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md) ("A bundle
+  names its log").
+
+### A data directory put back from a copy can take an old bundle
+
+- **You might expect:** the same protection as in a directory made again.
+- **What happens:** the copy keeps its log's id, so LOG_ID sees nothing. What refuses a bundle
+  decided on the log as it was before is READ_UP_TO alone (code 20 too), where it is beyond the end of the
+  log, and only until the log has grown past it. After that the bundle is judged like any other, though
+  the LSNs above the copy's end now belong to other facts.
+- **Example:** a client read up to 5000, and the copy ends at 3000. A first definition by that
+  client is refused while the log ends below 5000. At 6000 it passes if nothing ended above 5000,
+  also when the check was removed at 4000, in the log as it is now.
+- **What to do:** after a copy was put back, have every client read the audit again before it
+  reports anything from before, a bundle that it got no answer to included.
+- **Why it is left:** nothing in the copy says that it is one.
+- **Where:** [port.md](port.md#how-ingest-judges-a-bundle), ADR
+  [0088](../../../docs/adr/0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md)
+  (Consequences).
 
 ## Testing
 

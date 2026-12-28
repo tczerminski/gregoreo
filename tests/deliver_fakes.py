@@ -148,8 +148,8 @@ type Answer = Sequence[Refusal] | Blamed | None
 
 def reported(frame: Report) -> list[NotificationName]:
     """The names `frame` tells of, in its order."""
-    facts = frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures
-    return [fact.name for fact in facts]
+    reports = frame.deliveries if isinstance(frame, ReportedDelivered) else frame.failures
+    return [report.name for report in reports]
 
 
 class MemoryReports:

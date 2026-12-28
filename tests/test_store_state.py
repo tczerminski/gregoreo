@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, Check, CheckClosing, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
@@ -35,7 +36,7 @@ from tests import medium_tools, restart_tools
 from tests.bundle_bytes import FIRST
 from tests.definitions_kept import Kept, cpu, up
 from tests.medium_tools import segment_start, segments
-from tests.stores import copied, holds, log_of, memory_events, open_test_store, written
+from tests.stores import copied, holds, log_of, memory_events, open_test_store, store_over, written
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -133,7 +134,7 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     hot, held = _checks()
     a, b = Labels.of({"host": "a"}), Labels.of({"host": "b"})
     assert taken.lsn == 12_345
-    assert list(taken.checks) == [hot.identity, held.identity]
+    assert sorted(taken.checks) == sorted([hot.identity, held.identity])
     assert taken.owed == store.owed
     assert len(taken.owed) == 1
     assert {(i, g, s) for i, g, _, s in taken.open_alerts.decided} == {
@@ -183,9 +184,9 @@ def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium
 
 def test_the_snapshot_s_definitions_are_those_in_force_by_name(m: MemoryMedium) -> None:
     hot, held = _checks()
-    with TimeSeriesStore(LogWriter(m), [hot], clock=lambda: 41):
+    with store_over(LogWriter(m), [hot], clock=lambda: 41):
         pass
-    with TimeSeriesStore(LogWriter(m), [hot, held], clock=lambda: 42) as store:
+    with store_over(LogWriter(m), [hot, held], clock=lambda: 42) as store:
         taken = store.snapshot(0)
     assert [(name, d.event.identity, d.event.at) for name, d in taken.definitions.items()] == [
         ("held", held.identity, 42),
@@ -203,16 +204,14 @@ def test_the_snapshot_keeps_a_resolved_alert_as_ok_at_its_resolve(m: MemoryMediu
         assert resolve.lsn == resolved
         alerts = store.snapshot(0).open_alerts
     assert alerts.decided == ((hot.identity, Labels.of({"host": "a"}), resolved, Alert.State.OK),)
-    assert alerts.closed == ()
 
 
-def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -> None:
-    hot, held = checks = _checks()
-    with open_test_store(m, checks, restart_tools.Receiver()) as store:
+def test_the_snapshot_keeps_nothing_of_a_removed_check(m: MemoryMedium) -> None:
+    with open_test_store(m, _checks(), restart_tools.Receiver()) as store:
         written(store, A, 1, 0.95)  # "hot" fires, and is open when it goes
     receiver = restart_tools.Receiver()
-    # Full at once, so the next `roll_and_retain` rolls: the last start reads the closings
-    # from a snapshot.
+    # Full at once, so the next `roll_and_retain` rolls: the last start takes its state from a
+    # snapshot after the removals.
     with open_test_store(m, [], receiver, segment_size=32) as store:
         removed = store.snapshot(0).open_alerts
         store.roll_and_retain()
@@ -225,9 +224,8 @@ def test_the_snapshot_keeps_the_closing_of_each_removed_check(m: MemoryMedium) -
         (CheckClosing, "held", first),
         (CheckClosing, "hot", second),
     ]
-    assert removed.closed == ((held.identity, first), (hot.identity, second))
-    assert removed.decided == ()  # its FIRING is covered by the closing
-    assert restarted == removed
+    # Nor the FIRING of the one that went with its alert open.
+    assert removed == restarted == OpenAlertsState(())
 
 
 def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(

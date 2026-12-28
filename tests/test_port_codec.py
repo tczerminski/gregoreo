@@ -3,9 +3,11 @@
 The bytes come from the page, never from gregoreo: the vectors in
 `tests/vectors/port/` (its README says how to read one) are shared with every
 other implementation, and what they are too small to hold (a full frame, each
-bound) is built here by hand, and for DELIVERED and DELIVERY_FAILED in
-tests/test_port_delivery_frames.py. The random frames and the damaged ones are in
-tests/test_fuzz_decoders.py.
+bound) is built here by hand, for DELIVERED and DELIVERY_FAILED in
+tests/test_port_delivery_frames.py, and for BUNDLE, ACCEPTED and REFUSED in
+tests/test_port_bundle_frames.py. The random frames and the damaged ones are in
+tests/test_fuzz_decoders.py, and every vector damaged at every place in
+tests/test_port_reference.py.
 
 A frame is read as a stream is: `head` of its first 8 bytes, then `decode` of
 the rest. `head` reads as `ingest` does; `from_ingest=True` reads as a client.
@@ -22,11 +24,11 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import ErrorValue, Labels, QuarantineCause, port
+from gregoreo.facts.domain import ErrorValue, Labels, QuarantineCause, bundle, port
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure import port_codec
-from tests import port_deliveries
+from tests import port_bundles, port_deliveries
 
 VECTORS = Path(__file__).parent / "vectors" / "port"
 
@@ -36,14 +38,17 @@ KINDS = {
     "DELIVERED": 2,
     "DELIVERY_FAILED": 3,
     "LABELLED_SAMPLES": 4,
+    "BUNDLE": 5,
     "ACKNOWLEDGED": 128,
     "STREAM_ENDED": 129,
     "PROBLEM_OPEN": 130,
     "PROBLEM_CLOSED": 131,
     "OWED": 132,
+    "ACCEPTED": 133,
+    "REFUSED": 134,
 }
 # The kinds a client sends.
-REPORTED = ("SAMPLES", "DELIVERED", "DELIVERY_FAILED", "LABELLED_SAMPLES")
+REPORTED = ("SAMPLES", "DELIVERED", "DELIVERY_FAILED", "LABELLED_SAMPLES", "BUNDLE")
 LIMIT = 262_144
 
 type Vector = dict[str, Any]
@@ -155,6 +160,8 @@ def meant(means: Vector) -> port.Frame:
             return Owed.Summary(means["count"], means["oldest"])
         case "DELIVERED" | "DELIVERY_FAILED":
             return port_deliveries.meant(means)
+        case "BUNDLE" | "ACCEPTED" | "REFUSED":
+            return port_bundles.meant(means)
         case kind:
             raise AssertionError(f"no such kind on the page: {kind}")
 
@@ -216,7 +223,8 @@ def test_the_vectors_cover_the_page() -> None:
     assert {v["ends_with"] for v in ALL.values() if "ends_with" in v} == {1, 2, 3, 4}
     refused_kinds = {bytes.fromhex(v["bytes"])[4] for v in ALL.values() if v.get("ends_with") == 2}
     assert refused_kinds >= {KINDS[k] for k in KINDS if k not in REPORTED}
-    assert refused_kinds.isdisjoint(KINDS[k] for k in REPORTED)
+    # A BUNDLE too, for a kind of fact in it that nobody knows.
+    assert refused_kinds & {KINDS[k] for k in REPORTED} == {KINDS["BUNDLE"]}
 
 
 def test_the_codes_are_the_pages() -> None:
@@ -241,6 +249,12 @@ def test_the_codes_are_the_pages() -> None:
         "TOO_LARGE": 12,
         "NOT_OWED": 13,
         "SERIES_DROPPED": 14,
+        "ANOTHER_IN_FORCE": 15,
+        "INVALID_CONTENT": 16,
+        "ENTITY_TWICE": 17,
+        "NO_ROOM": 18,
+        "ENDED_SINCE_READ": 19,
+        "ANOTHER_LOG": 20,
     }
 
 
@@ -276,6 +290,11 @@ def test_a_frame_never_changes() -> None:
         port.ProblemOpen,
         port.ProblemClosed,
         Owed.Summary,
+        bundle.Bundle,
+        bundle.Bundle.Report,
+        bundle.Accepted,
+        bundle.Refused,
+        bundle.BundleRefusal,
     }
     for value in seen.values():
         assert not hasattr(value, "__dict__")
@@ -300,12 +319,14 @@ def test_a_head_says_how_much_to_read(length: int) -> None:
         (struct.pack("<IB3s", LIMIT + 1, 1, b"\0\0\0"), port.EndCode.TOO_LONG),
         (struct.pack("<IB3s", LIMIT + 1, 99, b"\1\0\0"), port.EndCode.TOO_LONG),
         (struct.pack("<IB3s", LIMIT, 99, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
-        (struct.pack("<IB3s", LIMIT, 5, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
+        (struct.pack("<IB3s", LIMIT, 6, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
         (struct.pack("<IB3s", LIMIT, 128, b"\1\0\0"), port.EndCode.UNKNOWN_KIND),
         (struct.pack("<IB3s", LIMIT, 1, b"\0\0\1"), port.EndCode.BAD_BODY),
         (struct.pack("<IB3s", LIMIT + 1, 2, b"\1\0\0"), port.EndCode.TOO_LONG),
         (struct.pack("<IB3s", LIMIT, 2, b"\1\0\0"), port.EndCode.BAD_BODY),
         (struct.pack("<IB3s", LIMIT, 3, b"\0\1\0"), port.EndCode.BAD_BODY),
+        (struct.pack("<IB3s", LIMIT + 1, 5, b"\1\0\0"), port.EndCode.TOO_LONG),
+        (struct.pack("<IB3s", LIMIT, 5, b"\1\0\0"), port.EndCode.BAD_BODY),
     ],
 )
 def test_a_head_is_refused_before_its_body_is_read(first: bytes, code: port.EndCode) -> None:
@@ -448,13 +469,33 @@ def test_a_text_is_cut_at_256_bytes_between_characters(text: str, sent: str) -> 
 
 
 def test_the_101st_refusal_has_no_text() -> None:
-    # By its place in the list, not in the frame: the first refused fact may be
+    # By its place in the list, not in the frame: the first refused report may be
     # the frame's thousandth.
     late = tuple(port.Refusal(1000 + i, port.RefusalCode.TOO_OLD, "late") for i in range(101))
     decoded = read(port_codec.encode(port.Acknowledged(1101, (), late)), from_ingest=True)
     assert isinstance(decoded, port.Acknowledged)
     assert [r.text for r in decoded.refused] == ["late"] * 100 + [""]
     assert [r.place for r in decoded.refused] == [r.place for r in late]
+
+
+def test_the_places_of_refused_samples_rise_from_1() -> None:
+    """A place given twice, or one of no report, leaves a client to guess which of its samples
+    are not in the log."""
+
+    def told(*places: int) -> bytes:
+        refused = b"".join(struct.pack("<IHH", place, 7, 0) for place in places)
+        # With a series learnt, whose number is no place.
+        return framed(128, struct.pack("<QIIII", 9, 1, len(places), 5, 0) + refused)
+
+    rising: list[tuple[int, ...]] = [(), (1,), (9,), (1, 2), (3, 7, 9), (1, 2**32 - 1)]
+    for places in rising:
+        frame = read(told(*places), from_ingest=True)
+        assert isinstance(frame, port.Acknowledged)
+        assert tuple(refusal.place for refusal in frame.refused) == places
+    for places in ((0,), (0, 1), (2, 1), (2, 2), (1, 3, 2), (1, 3, 3), (1, 2, 1)):
+        with pytest.raises(port.BadFrame) as refused:
+            read(told(*places), from_ingest=True)
+        assert refused.value.code is port.EndCode.BAD_BODY
 
 
 def test_a_text_on_the_101st_refusal_is_a_bad_body() -> None:
@@ -639,7 +680,7 @@ def test_a_frame_of_ingest_is_no_reported_one(name: str) -> None:
     assert bad.value.code == port.EndCode.UNKNOWN_KIND
 
 
-def test_any_kind_but_the_four_a_client_sends_is_unknown_whatever_its_body() -> None:
+def test_any_kind_but_the_five_a_client_sends_is_unknown_whatever_its_body() -> None:
     for kind in set(range(256)) - {KINDS[name] for name in REPORTED}:
         for body in (bytes(16), b"\xff" * 16):
             with pytest.raises(port.BadFrame) as bad:
@@ -658,7 +699,9 @@ def test_a_told_frame_is_read_as_any_other(name: str) -> None:
     assert bits(told) == bits(meant(GOOD[name]["means"]))
 
 
-@pytest.mark.parametrize("kind", ["ACKNOWLEDGED", "STREAM_ENDED", "PROBLEM_OPEN", "OWED"])
+@pytest.mark.parametrize(
+    "kind", ["ACKNOWLEDGED", "STREAM_ENDED", "PROBLEM_OPEN", "OWED", "ACCEPTED", "REFUSED"]
+)
 def test_a_bad_told_frame_is_not_skipped(kind: str) -> None:
     with pytest.raises(port.BadFrame) as bad:
         port_codec.decode_told(port_codec.Head(KINDS[kind], 1), bytes(8))
@@ -666,7 +709,6 @@ def test_a_bad_told_frame_is_not_skipped(kind: str) -> None:
 
 
 def test_a_client_skips_its_own_kinds_and_the_unknown_whatever_their_body() -> None:
-    named = {"ACKNOWLEDGED", "STREAM_ENDED", "PROBLEM_OPEN", "PROBLEM_CLOSED", "OWED"}
-    for kind in set(range(256)) - {KINDS[name] for name in named}:
+    for kind in set(range(256)) - {KINDS[name] for name in KINDS.keys() - set(REPORTED)}:
         for body in (b"", bytes(16), b"\xff" * 16):
             assert port_codec.decode_told(port_codec.Head(kind, len(body)), body) is None, kind

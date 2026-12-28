@@ -1,0 +1,6 @@
+{
+  "name": "accepted four bytes after the count that are not 0",
+  "from": "ingest",
+  "bytes": "18 00 00 00 85 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 01 84 03 00 00 00 00 00 00",
+  "ends_with": 4
+}

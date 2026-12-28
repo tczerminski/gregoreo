@@ -21,9 +21,9 @@ from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.delivering import delivering
+from tests.stores import open_memory_store
 
 POISON = 666.0
 # 2026-12-11T14:02:11Z, in wall ms.

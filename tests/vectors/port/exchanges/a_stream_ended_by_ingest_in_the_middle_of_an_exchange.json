@@ -1,0 +1,60 @@
+{
+  "name": "a stream ended by ingest in the middle of an exchange",
+  "given": {
+    "alert_of_a": "11 11 00 00 00 00 00 00",
+    "alert_of_b": "22 22 00 00 00 00 00 00",
+    "check_version": "30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66"
+  },
+  "steps": [
+    {
+      "says": "A delivery, settled as any other.",
+      "client": [
+        {
+          "kind": "OPENING",
+          "bytes": "47 52 45 47 01 00 00 00"
+        },
+        {
+          "kind": "DELIVERED",
+          "bytes": "5b 00 00 00 02 00 00 00 01 00 00 00 00 11 11 00 00 00 00 00 00 03 00 63 70 75 10 00 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66 01 00 00 00 04 00 68 6f 73 74 01 00 61 00 68 e5 cf 8b 01 00 00 01 00 00 00 05 00 61 6c 69 63 65 05 00 73 6c 61 63 6b 07 00 23 6f 6e 63 61 6c 6c 05 00 6d 73 67 2d 31 00 00 00 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 01 00 00 00 00 00 00 00 22 22 00 00 00 00 00 00"
+        },
+        {
+          "kind": "ACKNOWLEDGED",
+          "bytes": "10 00 00 00 80 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "Three frames sent at once. The first has no reports and is acknowledged. The second holds a good report and one whose ABOUT is 2: it ends the stream with code 4, and its good report is not written either. The third is good and is never read. The alert of b stays owed.",
+      "client": [
+        {
+          "kind": "DELIVERED",
+          "bytes": "04 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "kind": "DELIVERED",
+          "bytes": "94 00 00 00 02 00 00 00 02 00 00 00 00 22 22 00 00 00 00 00 00 03 00 63 70 75 10 00 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66 01 00 00 00 04 00 68 6f 73 74 01 00 62 00 68 e5 cf 8b 01 00 00 01 00 00 00 05 00 61 6c 69 63 65 05 00 73 6c 61 63 6b 07 00 23 6f 6e 63 61 6c 6c 05 00 6d 73 67 2d 31 02 22 22 00 00 00 00 00 00 03 00 63 70 75 10 00 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66 01 00 00 00 04 00 68 6f 73 74 01 00 62 00 68 e5 cf 8b 01 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "kind": "DELIVERED",
+          "bytes": "5b 00 00 00 02 00 00 00 01 00 00 00 00 22 22 00 00 00 00 00 00 03 00 63 70 75 10 00 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66 01 00 00 00 04 00 68 6f 73 74 01 00 62 00 68 e5 cf 8b 01 00 00 01 00 00 00 05 00 61 6c 69 63 65 05 00 73 6c 61 63 6b 07 00 23 6f 6e 63 61 6c 6c 05 00 6d 73 67 2d 31 00 00 00 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACKNOWLEDGED",
+          "bytes": "10 00 00 00 80 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "kind": "STREAM_ENDED",
+          "bytes": "11 00 00 00 81 00 00 00 04 00 0d 00 61 6e 20 41 42 4f 55 54 20 6f 66 20 32 00 00 00 00 00 00 00"
+        }
+      ]
+    }
+  ]
+}

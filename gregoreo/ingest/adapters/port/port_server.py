@@ -147,7 +147,7 @@ class PortServer:
         class Event(Enum):
             OPENED = auto()  # the opening is as the page says
             FRAME_BEGUN = auto()  # its head is as the page says
-            FRAME_TAKEN = auto()  # it is whole, and its facts are settled
+            FRAME_TAKEN = auto()  # it is whole, and its reports are settled
             REFUSED = auto()  # bytes that do not follow the page
             ANSWER_SENT = auto()  # all of it; to refused bytes the answer is STREAM_ENDED
             GONE = auto()  # the client closed its side, or the connection broke
@@ -273,7 +273,7 @@ class PortServer:
             except BlockingIOError:
                 return
             except OSError:
-                # A broken pipe or a reset. The facts stay settled.
+                # A broken pipe or a reset. The reports stay settled.
                 self._state = self._after(self.Event.GONE)
                 return
             self._unsent = self._unsent[sent:]

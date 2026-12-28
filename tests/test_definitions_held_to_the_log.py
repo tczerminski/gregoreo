@@ -29,7 +29,7 @@ from tests.definitions_in_force import (
     Gone,
     InForce,
     append_fact,
-    snapshot_at,
+    rolled_at,
     state_of,
 )
 from tests.definitions_section import identity_of
@@ -66,7 +66,7 @@ def _write(lie: Lie, lied: Collection[int]) -> Written:
             append_fact(log, live, fact)
         said: Definitions | None = lie(live.said()) if number in lied else live.said()
         assert said is not None
-        assert log.roll(partial(snapshot_at, said=said))
+        assert log.roll(partial(rolled_at, said=said))
     starts = [s.start for s in log.segments()]
     log.close()
     return Written(m, starts, live.said())
@@ -82,7 +82,7 @@ def test_the_log_without_a_lie_is_read() -> None:
     assert len(starts) == 5
     assert state_of(m) == state_of(m, full_read=True) == truth
     before = files(m)
-    verify_log(m, None)
+    verify_log(m)
     recovered(copied(m), full_read=True).close()
     recovered(copied(m)).close()
     assert files(m) == before
@@ -108,7 +108,7 @@ def test_the_refusal_names_the_check_that_differs(lie: Lie, name: str) -> None:
     """And no other."""
     m, starts, truth = _write(lie, (4,))
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     said = str(refusal.value)
     assert [one for one in (*truth, ESCAPED_NAME) if repr(one) in said] == [name]
 
@@ -131,7 +131,7 @@ def test_the_refusal_tells_which_lsn_is_in_the_snapshot_and_which_in_the_log(
     lsn = truth[name].lsn
     lied = "none" if by is None else lsn + by
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     sides = rf"\b{lied}\b.* in the snapshot\b.*\b{lsn}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
@@ -142,7 +142,7 @@ def test_the_refusal_tells_what_was_replaced_by_each_side() -> None:
     m, starts, truth = _write(LIES["what a definition replaced a byte lower"], (4,))
     [cited] = truth["cpu_high"].context
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     sides = rf"\b{cited - 1}\b.* in the snapshot\b.*\b{cited}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
@@ -151,7 +151,7 @@ def test_the_refusal_tells_when_each_side_was_written() -> None:
     m, starts, truth = _write(LIES["another time"], (4,))
     at = next(iter(truth.values())).event.at
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     sides = rf"\b{at ^ 1}\b.* in the snapshot\b.*\b{at}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
@@ -166,7 +166,7 @@ def test_the_refusal_tells_the_version_of_each_side() -> None:
     ]
     assert in_snapshot != in_log
     with pytest.raises(WALCorrupted, match=_names(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     sides = rf"\b{in_snapshot}\b.* in the snapshot\b.*\b{in_log}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
@@ -227,7 +227,7 @@ def test_the_oldest_retained_snapshot_is_taken_at_its_word(lie: str) -> None:
     delete_first(log, starts[0])
     log.close()
     before = files(m)
-    verify_log(m, None)
+    verify_log(m)
     assert files(m) == before
     assert state_of(m, full_read=True) == state_of(m) == LIES[lie](truth) != truth
 
@@ -261,7 +261,7 @@ def test_a_snapshot_that_missed_the_last_fact_before_it_is_refused(last: Fact) -
     append_fact(log, live, last)
     sound = copied(m)
     # The newest end is right, so that the definitions alone are behind.
-    assert log.roll(partial(snapshot_at, said=behind, newest_end=live.newest_end))
+    assert log.roll(partial(rolled_at, said=behind, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
@@ -270,7 +270,7 @@ def test_a_snapshot_that_missed_the_last_fact_before_it_is_refused(last: Fact) -
     log = recovered(sound, 1)
     assert log.roll(live.snapshot)
     log.close()
-    verify_log(sound, None)
+    verify_log(sound)
     assert state_of(sound) == state_of(sound, full_read=True) == live.said()
 
 
@@ -282,7 +282,7 @@ def test_a_snapshot_that_keeps_a_removed_check_is_refused_wherever_the_log_rolle
     assert log.roll(live.snapshot)
     before = live.said()
     append_fact(log, live, Gone("up", AT + 1))
-    assert log.roll(partial(snapshot_at, said=before, newest_end=live.newest_end))
+    assert log.roll(partial(rolled_at, said=before, newest_end=live.newest_end))
     active = log.segments()[-1].start
     log.close()
     verify_refuses(m, _names(active))
@@ -318,7 +318,7 @@ def _write_ends(
         for fact in facts:
             append_fact(log, live, fact)
         end = lie(live.newest_end) if number in lied else live.newest_end
-        assert log.roll(partial(snapshot_at, said=live.said(), newest_end=end))
+        assert log.roll(partial(rolled_at, said=live.said(), newest_end=end))
     starts = [s.start for s in log.segments()]
     log.close()
     assert starts[1] < live.newest_end < starts[2]
@@ -351,7 +351,7 @@ def test_a_newest_end_before_anything_ended_is_found() -> None:
 def test_the_refusal_tells_which_newest_end_is_in_the_snapshot_and_which_in_the_log() -> None:
     m, starts, end = _write_ends(ENDS["a byte lower"], (4,))
     with pytest.raises(WALCorrupted, match=_names_end(starts[4])) as refusal:
-        verify_log(m, None)
+        verify_log(m)
     sides = rf"\b{end - 1}\b.* in the snapshot\b.*\b{end}\b.* in the log\b"
     assert re.search(sides, str(refusal.value)), refusal.value
 
@@ -364,7 +364,7 @@ def test_the_newest_end_of_the_oldest_retained_snapshot_is_taken_at_its_word() -
         delete_first(log, start)
         log.audit([])  # as `ingest` leaves it, or the next segment is not deleted
     log.close()
-    verify_log(m, None)
+    verify_log(m)
     log = recovered(m, full_read=True)
     assert log.first_snapshot().newest_end == end - 1
     log.close()

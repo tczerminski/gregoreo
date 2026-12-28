@@ -1,7 +1,7 @@
 """DELIVERED and DELIVERY_FAILED as gregoreo/facts/docs/port.md lays them out.
 
 The bytes are put together here field by field, from the page and never by gregoreo's
-encoder, so a test can say what a fact must look like, or damage one field and keep the
+encoder, so a test can say what a report must look like, or damage one field and keep the
 rest. `meant` reads what the shared vectors say of these two kinds.
 """
 
@@ -50,7 +50,7 @@ def notification(
 def delivered(
     name: bytes, receipts: Receipts = (), *, at: int = AT, count: int | None = None
 ) -> bytes:
-    """One fact of DELIVERED."""
+    """One report of DELIVERED."""
     count = len(receipts) if count is None else count
     fields = b"".join(text(field) for receipt in receipts for field in receipt)
     return name + struct.pack("<qI", at, count) + fields
@@ -63,13 +63,13 @@ def failed(
     *,
     at: int = AT,
 ) -> bytes:
-    """One fact of DELIVERY_FAILED."""
+    """One report of DELIVERY_FAILED."""
     return name + struct.pack("<q", at) + text(error_type) + text(error_message)
 
 
-def body(*facts: bytes, count: int | None = None) -> bytes:
+def body(*reports: bytes, count: int | None = None) -> bytes:
     """The BODY of either kind."""
-    return struct.pack("<I", len(facts) if count is None else count) + b"".join(facts)
+    return struct.pack("<I", len(reports) if count is None else count) + b"".join(reports)
 
 
 def named(name: NotificationName) -> bytes:
@@ -98,7 +98,7 @@ def meant(means: dict[str, Any]) -> port.Frame:
                 ReportedDelivery(
                     name(told["notification"]), told["at"], tuple(map(receipt, told["receipts"]))
                 )
-                for told in means["facts"]
+                for told in means["reports"]
             )
         )
     return port.ReportedDeliveryFailed(
@@ -108,6 +108,6 @@ def meant(means: dict[str, Any]) -> port.Frame:
                 told["at"],
                 ErrorValue(told["error_type"], told["error_message"]),
             )
-            for told in means["facts"]
+            for told in means["reports"]
         )
     )

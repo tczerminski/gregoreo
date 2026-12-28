@@ -39,7 +39,7 @@ def _snapshot(*defined: str, sections: tuple[str, ...]) -> Snapshot:
         4_096,
         {identity: b"state" for identity in sections},
         (),
-        OpenAlertsState((), ()),
+        OpenAlertsState(()),
         {},
         definitions={name: DEFINED[name] for name in defined},
     )
@@ -110,14 +110,13 @@ def test_a_roll_without_a_definition_is_refused_before_it_writes() -> None:
 
 
 def test_every_roll_of_a_store_passes_the_rule() -> None:
-    # The store's own snapshots, whatever was added to it: a check subscribed at run time has
-    # no definition, so it has no section either, and warms up again after a restart.
+    # The store's own snapshots: a section of every check that a definition in force names.
     medium = MemoryMedium()
-    with open_test_store(medium, [up()], None, lambda: AT, segment_size=1) as store:
-        store.subscribe(cpu(90.0))
+    checks = [up(), cpu(90.0)]
+    with open_test_store(medium, checks, None, lambda: AT, segment_size=1) as store:
         store.append({"__name__": "up"}, 1, 0.1)
         store.append({"__name__": "up"}, 2, 0.1)
         snapshot = store.snapshot(1 << 40)
         store.roll_and_retain()  # refused, were a section without its definition
-    assert set(snapshot.checks) == {UP_IDENTITY}
-    assert list(snapshot.definitions) == ["up"]
+    assert set(snapshot.checks) == {CPU_90_IDENTITY, UP_IDENTITY}
+    assert list(snapshot.definitions) == ["cpu_high", "up"]

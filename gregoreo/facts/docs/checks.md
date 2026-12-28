@@ -10,7 +10,7 @@ page:
 
 1. **Evaluation, per series.** Is *this* series breaking the rule? Every
    series has its own state (`ok`, `pend`, `FIRE`), its own window for
-   `debounce` / `resolve_debounce`, its own warm-up.
+   `debounce` / `resolve_debounce`.
 2. **The alert, per check.** What the check tells the world. By default a
    check is **one alert**: it fires once, when its first series fires, and
    resolves once, when its last firing series returns to `ok`. With
@@ -97,7 +97,7 @@ place the transitions live; a move not in it is refused.
 ### Reading the marble diagrams
 
 One line is one row, one column is one sample. The check is written in
-the words of a check file: an integer debounce is a count of samples, a
+short: an integer debounce is a count of samples, a
 string with a unit (`30s`) is a duration.
 
 | Row | Meaning |
@@ -413,8 +413,8 @@ cluster=y: firing         0     0     0     0     0     1     1     0
   that label is empty, the way Prometheus treats a missing label.
 
 `independent_by` is part of the check's definition, so changing it changes
-the check's identity (see below): the old alerts are closed, the new ones
-announced.
+the check's identity (see below): the old alerts are closed, and the
+new ones open at the next samples.
 
 ## Why evaluation stays per series
 
@@ -450,9 +450,9 @@ the instances into one notification.
 ## A removed or changed check
 
 A check's identity is its name and a hash of its definition,
-`cpu_high@3f2a…` (ADR 0026). When the config read at a start no longer
-has a check, gregoreo writes `CheckRemoved` to the log (LSN `C`), and when it
-has another version of it, `CheckDefined` (ADR 0086). Either
+`cpu_high@3f2a…` (ADR 0026). When a client removes a check, gregoreo writes
+`CheckRemoved` to the log (LSN `C`), and when it reports another version of it,
+`CheckDefined` (ADR 0086). Either
 sends **one** closing for the identity that ended.
 
 A removal is no sample, so it is no column of a marble diagram. No sample
@@ -473,10 +473,6 @@ alert           ──────●━━━━━━━━━━━━━━�
 notified              FIRING                CheckClosing(cpu_high@3f2a…, lsn=C)
 ```
 
-A check added while the store runs (`subscribe`, a test tool) is defined by no
-fact, so none can end it: what it told receivers is not closed, unless the config
-has the check at a later start and its definition announces what is so.
-
 `CheckClosing` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and
 its matcher are gone, and a FIRING sent just before a crash may have no
@@ -488,35 +484,63 @@ A changed check is a new identity, so an edit while the problem is still
 happening reads downstream as close + fire:
 
 ```
-log (LSN →)       ──S────S────────────C─────────────
-cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckClosing at C
-cpu_high@9b1c…     ───────────────────●━━━━━━━━━━━━━━   FIRING at C (announced
-                                                         where warm-up ended)
+log (LSN →)       ──S────S────────────C────────S────
+cpu_high@3f2a…     ──────●━━━━━━━━━━━━○─────────────   CheckClosing at C
+cpu_high@9b1c…                        ─────────●━━━━   FIRING at the next sample
 ```
 
-What a definition announces is where its warm-up ended, on the samples of the
-hot tail. Under the threshold 0.9 these samples fire nothing:
+The old version, under the threshold 0.9:
 
 ```marble
 check:   threshold 0.9
-value:   0.5  0.85  0.85
-phase:   OK   OK    OK
-notify:  .    .     .
+value:   0.5  0.95
+phase:   OK   FIRE
+notify:  .    ●
 ```
 
-The definition that lowers it to 0.8 is decided on the same samples, and ends
-in `FIRE`:
+The definition that lowers it to 0.8 closes that alert, and opens none. The next
+sample does:
 
 ```marble
 check:   threshold 0.8
-value:   0.5  0.85  0.85
-phase:   OK   FIRE  FIRE
-notify:  .    ●     .
+value:   0.95
+phase:   FIRE
+notify:  ●
 ```
 
-That `●` lies in the past, so nobody is told of it. The alert is announced
-once, at the LSN of the definition, with the time of the newest sample. Had
-the warm-up ended in `OK` or `PEND`, a new check would announce nothing.
+With a debounce there is a gap as long as the debounce, in which nothing fires.
+
+## A check judges from its definition on
+
+A check knows nothing older than its definition (ADR
+[0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+Each series it follows begins in `OK` with nothing seen, however long it has been
+over the threshold. The columns below are the samples after the definition, of a series that
+stood at 0.95 for hours before it.
+
+With no debounce the alert opens at the first of them, not at the definition:
+
+```marble
+check:   threshold 0.9
+value:   0.95  0.95
+phase:   FIRE  FIRE
+notify:  ●     .
+```
+
+With `debounce = 3` the first is number one:
+
+```marble
+check:   threshold 0.9, debounce 3
+value:   0.95  0.95  0.95
+count:   1     2     .
+phase:   PEND  PEND  FIRE
+notify:  .     .     ●
+```
+
+A duration counts the same way, from the time of the first sample after the definition.
+A series with no sample after it opens nothing.
+
+## What the pages say
 
 The pages of `query` tell the first as "removed" and the edit as one definition with what it changed
 (`threshold 0.9 → 0.8`), not as a check that ended and another that began
@@ -562,8 +586,7 @@ can't resolve on its own any more (nothing will ever sample that series
 again), and left open it would page forever. Closing it silently is the
 Prometheus pitfall: when a series disappears, its alert resolves as if the
 problem were fixed, and a host that died at 100% CPU looks healthy. So the
-OK carries `cause`: `sample` (a sample moved the alert), `check_defined` (a new
-check, or a new version, announcing where its alert stands) or `series_dropped`.
+OK carries `cause`: `sample` (a sample moved the alert) or `series_dropped`.
 
 ## At least once: duplicates are normal
 
@@ -606,9 +629,8 @@ The record is the audit log (`audit.log`, ADR 0031), next to the WAL on
 the same medium, which gregoreo never deletes:
 
 - every FIRING and OK with what decided it: the sample (its series'
-  labels and value), the drop (its reason, the operator's note and the
-  dropped series' labels), or the
-  definition (a new check announcing where its alert stands);
+  labels and value), or the drop (its reason, the operator's note and the
+  dropped series' labels);
 - every definition of a check and every removal, every drop (an operator's with
   the labels of every series, a TTL sweep as a count and an ID range),
   every segment deleted early for the disk limit, and every delivery: to

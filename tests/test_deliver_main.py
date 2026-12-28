@@ -96,7 +96,7 @@ def test_deliver_journals_what_a_real_log_holds_and_exits_0(
     assert code == 0
     assert sorted(signals.installed) == sorted([signal.SIGTERM, signal.SIGINT])
     assert capsys.readouterr().out == ""
-    assert_journaled(journal, config, fired, resolved)
+    assert_journaled(journal, fired, resolved)
     assert open_files(data, journal) == []
     assert final_states(kept) == [Deliverer.State.STOPPED]
     assert tree(data) == before  # read-only (ADR 0065)
@@ -243,7 +243,7 @@ def test_deliver_polls_again_until_a_stop_arrives(
     assert peer.timeouts == [10.0]  # seconds `ingest` has for a report; one stream for both
     assert polls == 2
     assert timeouts == [0.2]
-    assert_journaled(journal, config, fired, *resolved)
+    assert_journaled(journal, fired, *resolved)
 
 
 def test_a_stop_asked_in_the_wait_is_followed_by_one_last_poll(
@@ -264,7 +264,7 @@ def test_a_stop_asked_in_the_wait_is_followed_by_one_last_poll(
     with AnsweringPort(port, Said(NEWS, ack(1)), Said(ack(2))) as peer:
         monkeypatch.setattr("gregoreo.deliver.compose.connect", peer.connect)
         assert main(arguments(data, journal, port), on_signal=handlers.__setitem__) == 0
-    assert_journaled(journal, config, *fired, *resolved)
+    assert_journaled(journal, *fired, *resolved)
 
 
 def test_a_file_this_writer_did_not_write_is_appended_to(
@@ -277,7 +277,7 @@ def test_a_file_this_writer_did_not_write_is_appended_to(
     assert deliver(data, journal, port)[0] == 0
     ours = tmp_path / "ours.jsonl"
     ours.write_bytes(journal.read_bytes().removeprefix(b"{}\nno journal\n"))
-    assert_journaled(ours, config, fired, resolved)
+    assert_journaled(ours, fired, resolved)
 
 
 def journaled(data: Path, journal: Path) -> None:
@@ -393,4 +393,4 @@ def test_a_socket_that_is_not_there_yet_is_waited_for(
     fired, resolved = written(config, data)
     journal = tmp_path / "journal.jsonl"
     assert deliver(data, journal, port)[0] == 0
-    assert_journaled(journal, config, fired, resolved)
+    assert_journaled(journal, fired, resolved)

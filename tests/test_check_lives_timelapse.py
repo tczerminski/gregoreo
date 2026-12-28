@@ -209,7 +209,7 @@ class Life:
         with DiskMedium(self.data, base_of) as medium:
             kept = Kept.of(medium)
         with DiskMedium(self.data, base_of, read_only=True) as medium:
-            report = verify_log(medium, None)
+            report = verify_log(medium)
             names = in_audit(medium)
             assert owed == names
             assert handed_on(medium) == names
@@ -268,8 +268,9 @@ class Life:
             identity = check_of(name, self.checks[name]).identity if name in self.checks else None
             assert answer["live_identity"] == identity
             rules = {
-                one: its["definition"]["threshold"] for one, its in answer["definitions"].items()
+                its["identity"]: its["definition"]["threshold"] for its in answer["definitions"]
             }
+            assert len(rules) == len(answer["definitions"])
             assert rules == {
                 one: rule for one, rule in self.rules.items() if one.startswith(f"{name}@")
             }

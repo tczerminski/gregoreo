@@ -28,7 +28,6 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import override
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     DomainEvent,
     Labels,
@@ -57,7 +56,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.log_writer import LogWriter
 from tests.disk_faults import Unsynced
 from tests.hypothesis_profiles import examples
-from tests.stores import locked_reader, read_segment, with_log, writer_of
+from tests.stores import locked_reader, open_store_over, read_segment, with_log, writer_of
 
 HOSTS = "abcde"
 EVER = 2**62
@@ -379,7 +378,7 @@ class History:
             new_reader=locked_reader(full_read=full_read),
         )
         try:
-            store = ingest.open_store_over(
+            store = open_store_over(
                 log,
                 (),
                 lambda: self.model.now,

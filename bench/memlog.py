@@ -14,8 +14,9 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.infrastructure.event_log import LOG_ID_SIZE
 from gregoreo.ingest.application.ports import EventLog, Segment
 
 
@@ -54,14 +55,18 @@ class MemoryEventLog(EventLog[int]):
         return [Recorded(self._next(), event)]
 
     @override
-    def fits(self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]]) -> int | None:
+    def fits(self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]]) -> int | None:
         return None  # no records, so all fit
 
     @override
     def append_bundle(
-        self, facts: Sequence[tuple[BundleFact, tuple[int, ...]]], at: int
-    ) -> list[Recorded[BundleFact]]:
+        self, facts: Sequence[tuple[Bundle.Fact, tuple[int, ...]]], at: int
+    ) -> list[Recorded[Bundle.Fact]]:
         return [Recorded(self._next(), event, context=cited) for event, cited in facts]
+
+    @override
+    def end(self) -> int:
+        return self._lsn + 1
 
     @override
     def check_fits(self, event: Delivered | DeliveryFailed) -> None:
@@ -89,7 +94,7 @@ class MemoryEventLog(EventLog[int]):
 
     @override
     def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
-        # A warm-up reads the log (subscribe, from the hot tail: 0 here)
+        # A plain projection's warm-up reads the log (subscribe, from the hot tail: 0 here)
         # before anything is written: then there is no history to keep, and
         # nothing is the true answer. After a write, history is what this
         # log leaves out. Recovery never calls it: no replay starts.
@@ -159,7 +164,7 @@ class MemoryEventLog(EventLog[int]):
     @property
     @override
     def log_id(self) -> bytes:
-        raise NotImplementedError("the memory log has no segments to build a .col of")
+        return bytes(LOG_ID_SIZE)  # any: a bundle must name the log it is for
 
     @override
     def delete_segment(self, start: int) -> None:

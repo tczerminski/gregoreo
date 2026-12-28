@@ -1,7 +1,7 @@
 """`Stream` over DELIVERED and DELIVERY_FAILED (gregoreo/facts/docs/port.md).
 
 Whoever sends notifications reports here which went out and which failed. A stream holds
-each fact to what the store owes, and answers with what changed in the store's state and
+each report to what the store owes, and answers with what changed in the store's state and
 one acknowledgement. The facts written are read back from the log.
 
 Beside every store here stands a receiver that is down (tests/delivering.py), so it owes all
@@ -42,7 +42,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.stream import Stream
 from tests.medium_tools import PortSpy, files, segments
-from tests.port_client import NO_FACTS
+from tests.port_client import NO_REPORTS
 from tests.restart_tools import down
 from tests.stores import copied, holds, memory_events, open_test_store, whole_records
 from tests.test_reported_deliveries import (
@@ -60,9 +60,9 @@ from tests.test_reported_deliveries import (
     mem,
     names,
     opened,
+    owed_wide,
     owing,
     sent,
-    to_announce,
 )
 from tests.test_stream import POISON, Buggy
 
@@ -131,12 +131,12 @@ def medium() -> MemoryMedium:
 # --- delivered ----------------------------------------------------------------------------
 
 
-def test_facts_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> None:
+def test_reports_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b, c = owing(store, "a", "b", "c")
         stream = Stream(store)
         problem = outage(medium)
-        assert stream.take(NO_FACTS)[:-1] == [problem, Owed.Summary(3, a.lsn)]
+        assert stream.take(NO_REPORTS)[:-1] == [problem, Owed.Summary(3, a.lsn)]
         before = len(facts(medium))
         stranger = firing("a", c.lsn)  # its group and its LSN are those of two others
         answer = stream.take(
@@ -154,7 +154,7 @@ def test_facts_taken_and_refused_stand_side_by_side(medium: MemoryMedium) -> Non
 
 @pytest.mark.parametrize("owed", list(product([True, False], repeat=4)))
 @pytest.mark.parametrize("kind", ["delivered", "failed"])
-def test_every_refusal_has_the_place_of_its_fact(
+def test_every_refusal_has_the_place_of_its_report(
     medium: MemoryMedium, kind: str, owed: Sequence[bool]
 ) -> None:
     with opened(medium) as store:
@@ -200,7 +200,7 @@ def test_a_notification_named_twice_in_a_frame(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         a, b = owing_and_well(store, "a", "b")
         stream = Stream(store)
-        # A failure leaves it owed, so both facts are about something owed.
+        # A failure leaves it owed, so both reports are about something owed.
         ack = stream.take(failures(failed(a), failed(a)))[-1]
         assert refused(ack) == []
         # Delivered once, it is owed no more, and the second is a repetition.
@@ -245,7 +245,7 @@ def test_the_first_failure_opens_the_problem_and_a_delivery_closes_it(
     with opened(medium) as store:
         a, b = owing_and_well(store, "a", "b")
         stream = Stream(store)
-        assert stream.take(NO_FACTS)[:-1] == [Owed.Summary(2, a.lsn)]
+        assert stream.take(NO_REPORTS)[:-1] == [Owed.Summary(2, a.lsn)]
         answer = stream.take(failures(failed(b, at=601)))
         # What is owed did not change, so nothing is said of it.
         assert answer == [outage(medium, GONE, 601), Acknowledged(1, (), ())]
@@ -294,7 +294,7 @@ def test_of_the_failures_of_a_frame_the_first_owed_one_is_told(medium: MemoryMed
 # --- numbers, and frames of nothing ---------------------------------------------------------
 
 
-def test_a_frame_of_no_facts_says_the_state_and_writes_nothing(medium: MemoryMedium) -> None:
+def test_a_frame_of_no_reports_says_the_state_and_writes_nothing(medium: MemoryMedium) -> None:
     with opened(medium) as store:
         [a] = owing(store, "a")
         before = files(medium)
@@ -344,7 +344,7 @@ def test_a_problem_opens_before_another_closes_and_what_is_owed_comes_last(
         sender, gateway = Stream(store), Stream(store)
         gateway.take(samples(("a", 1, 1.0), ("b", 1, 1.0)))
         a, b = names(store)
-        sender.take(NO_FACTS)
+        sender.take(NO_REPORTS)
         gateway.take(samples(("a", 2, POISON)))
         assert names(store) == [a, b]
         *_, entry = [r for r in memory_events(copied(medium)) if holds(r, CheckQuarantined)]
@@ -377,7 +377,7 @@ def test_another_stream_hears_of_it_with_its_next_frame(medium: MemoryMedium) ->
         [a] = names(store)
         problem = outage(medium)
         assert sender.take(delivered(sent(a))) == [NOTHING_OWED, Acknowledged(1, (), ())]
-        assert gateway.take(NO_FACTS) == [
+        assert gateway.take(NO_REPORTS) == [
             ProblemClosed(problem.problem.id),
             NOTHING_OWED,
             Acknowledged(1, (), ()),
@@ -387,7 +387,7 @@ def test_another_stream_hears_of_it_with_its_next_frame(medium: MemoryMedium) ->
 # --- what a frame writes ------------------------------------------------------------------------
 
 
-def test_a_frame_is_one_write_however_many_facts_it_has() -> None:
+def test_a_frame_is_one_write_however_many_reports_it_has() -> None:
     spy = PortSpy(MemoryMedium())
     with open_test_store(spy, [cpu()], down(), lambda: CLOCK) as store:
         owed = owing_and_well(store, *(f"h{i:03}" for i in range(300)))
@@ -432,7 +432,7 @@ def test_a_delivery_over_a_record_is_taken_as_one_fact(medium: MemoryMedium) -> 
 
 # --- a delivery no record can hold ----------------------------------------------------------------
 
-# Each letter is one fact. `W` and `V` are two alerts whose names leave no room for the
+# Each letter is one report. `W` and `V` are two alerts whose names leave no room for the
 # receipt they come with; `w` is the first of them with a small one. `a` and `b` fit, and
 # `-` is owed by nobody. The digits are the answers: 0 is taken.
 FRAMES = [
@@ -460,7 +460,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
 ) -> None:
     # The page allows it, so it ends neither the stream nor `ingest`. Code 13 would say that
     # it is not owed: the sender would be done, and nothing would say that it went out.
-    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    medium = owed_wide(medium, wide=["W", "V"], narrow=["a", "b", "first"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         # The first turn found the receiver down: this ends that outage.
@@ -475,7 +475,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
             "-": sent(firing("nobody", 1), large),
         }
         stream = Stream(store)
-        stream.take(failures(failed(name["a"])) if in_outage else NO_FACTS)
+        stream.take(failures(failed(name["a"])) if in_outage else NO_REPORTS)
         problems, before, written = store.problems(), files(medium), len(facts(medium))
         assert len(problems) == in_outage
         answer = stream.take(delivered(*(reports[letter] for letter in frame)))
@@ -491,7 +491,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
             return
         assert answer[:-1] == [
             *(ProblemClosed(problem.id) for problem in problems),
-            Owed.Summary(4 - len(told), name["a"].lsn),
+            Owed.Summary(4 - len(told), min(one.lsn for one in {*name.values()} - told)),
         ]
         fact, *restored = facts(medium)[written:]
         assert [(one.name, one.receipts) for one in fact.deliveries] == [
@@ -503,7 +503,7 @@ def test_a_delivery_too_large_for_the_log_is_refused_alone(
 def test_a_delivery_too_large_is_refused_again_and_stays_owed_over_a_restart(
     medium: MemoryMedium,
 ) -> None:
-    medium = to_announce(medium, wide=["w"], narrow=["a"])
+    medium = owed_wide(medium, wide=["w"], narrow=["a"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         large = Receipt(*["x" * 1_024] * 4)
@@ -552,7 +552,7 @@ FAILURES = [
 def test_a_failure_too_large_for_the_log_leaves_the_next_to_open_the_problem(
     medium: MemoryMedium, frame: str, answers: list[int]
 ) -> None:
-    medium = to_announce(medium, wide=["W", "V"], narrow=["a", "b", "first"])
+    medium = owed_wide(medium, wide=["W", "V"], narrow=["a", "b", "first"])
     with opened(medium, [grouped()]) as store:
         name = by_host(store)
         assert store.report_delivered([sent(name.pop("first"))]) == []
@@ -563,7 +563,7 @@ def test_a_failure_too_large_for_the_log_leaves_the_next_to_open_the_problem(
             for at, letter in enumerate(frame)
         ]
         stream = Stream(store)
-        stream.take(NO_FACTS)
+        stream.take(NO_REPORTS)
         before, written = files(medium), len(facts(medium))
         *news, ack = stream.take(failures(*reports))
         assert refused(ack) == [(p, code) for p, code in enumerate(answers, 1) if code]

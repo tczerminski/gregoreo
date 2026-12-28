@@ -23,7 +23,6 @@ from gregoreo.ingest.application.config import Retention
 from tests.alert_diagrams import (
     KEY,
     alerts_of,
-    assert_no_sample_opened_it,
     columns_in,
     drawn_in,
     withheld_in,
@@ -33,6 +32,7 @@ from tests.explain_store import TEMP, WALL, A, B, Receipts, hot, shard_config
 from tests.hypothesis_profiles import examples
 from tests.readers import explained
 from tests.stores import open_disk_store
+from tests.test_live_shard import wait_until
 from tests.test_query_http import get, serving
 
 MINUTE = Retention(60_000)
@@ -84,6 +84,35 @@ def test_an_alert_whose_opening_is_past_retention_has_a_page(tmp_path: Path, sto
         assert re.search("retained|retention", why)
 
 
+def test_with_every_sample_past_retention_the_page_says_that_the_samples_are_missing(
+    tmp_path: Path,
+) -> None:
+    """The definition is recorded, and shown on the same page."""
+    now = [WALL]
+    with open_disk_store(
+        tmp_path / "data", [hot()], Receipts(), lambda: now[0], segment_size=512, retention=MINUTE
+    ) as store:
+        for i, value in enumerate([0.1, 0.95, 0.1, *[0.1] * 40]):
+            now[0] = WALL + i * STEP
+            store.append(A if i < 3 else B, now[0], value)
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert answer["definition"]["definition"]["threshold"] == hot().threshold
+    [why] = withheld_in(section)
+    assert "none of the samples that the check judged is retained" in why
+    assert "definition" not in why
+
+
+def test_samples_that_are_only_outside_the_chart_are_not_said_to_be_gone(tmp_path: Path) -> None:
+    """The alert closed at 8 s, and its chart ends 5 minutes later. The series went on for longer:
+    its last minute is retained, and the check judged that too."""
+    _kept_a_minute(tmp_path / "data", [0.1, 0.95, *[0.1] * 150])
+    [(section, answer)] = alerts_of(tmp_path / "data")
+    assert answer["closed"]["at"] == WALL + 2 * STEP
+    [why] = withheld_in(section)
+    assert "chart" in why
+    assert "retained" not in why
+
+
 def test_the_page_and_explain_of_an_alert_past_retention_are_served(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -92,8 +121,9 @@ def test_the_page_and_explain_of_an_alert_past_retention_are_served(
     [(_, answer)] = alerts_of(data)
     lsn = answer["opened"]["lsn"]
     with serving(data, shard_config(hot())) as (url, live):
-        while live.tick():
-            pass
+        # The server's own poller reads the audit: a tick here could come between its read and
+        # its fold, find nothing new, and say that all is read when nothing is folded yet.
+        wait_until(lambda: live.shard()["reader"]["caught_up"])
         status, _, body = get(url, f"/alerts/hot/{KEY}/{lsn}")
         assert (status, b"0.95 &gt; 0.9" in body) == (200, True)
     said = explained(capsys, data, "hot", "--group", "host=a", "--opened", str(lsn))
@@ -145,24 +175,6 @@ def test_the_series_that_closed_the_alert_it_opened_is_drawn(tmp_path: Path) -> 
     [(section, _)] = alerts_of(data)
     assert columns_in(section, "resolve") == "0.95 FIRE ● | 0.1 OK ○ | 0.2 OK ."
     assert withheld_in(section) == []
-
-
-def test_an_opening_that_a_change_made_for_another_series_is_not_drawn(tmp_path: Path) -> None:
-    """Lowered to 0.8, the check is on for core 0. Core 1, at 0.1 then, joins the alert and
-    closes it, so it is the one drawn: all its samples are there, and none of them opened it."""
-    data = tmp_path / "data"
-    for threshold, samples in (
-        (0.9, [(1, 0, 0.85), (1, 1, 0.1)]),
-        (0.8, [(2, 1, 0.95), (3, 0, 0.1), (4, 1, 0.2)]),
-    ):
-        check = Check("hot", TEMP, threshold, independent_by=["host"])
-        with open_disk_store(data, [check], Receipts(), lambda: WALL) as store:
-            for at, core, value in samples:
-                store.append(CORES[core], at * 1_000, value)
-    [(section, answer)] = alerts_of(data)
-    assert (answer["opened"]["cause"], answer["opened"]["at"]) == ("defined check", 1_000)
-    assert_no_sample_opened_it(section)
-    assert columns_in(section, "resolve") == "0.95 FIRE . | 0.2 OK ○"
 
 
 # --- any story ------------------------------------------------------------------------
@@ -314,8 +326,16 @@ def _marked(svg: Node) -> Node:
         Values(((0, 0.1),)),
     ]
 )
-# Opened by a change of the check, and closed by a sample.
-@example(steps=[Values(((0, 0.1),)), Values(((0, 0.85),)), Start(0.8), Values(((0, 0.1),), 2)])
+# On at a change of the check, that closes it, and opened again by a sample.
+@example(
+    steps=[
+        Values(((0, 0.1),)),
+        Values(((0, 0.95),)),
+        Start(0.8),
+        Values(((0, 0.85),)),
+        Values(((0, 0.1),), 2),
+    ]
+)
 # Dropped by an operator, and by the minute.
 @example(
     steps=[
@@ -345,8 +365,6 @@ def test_every_alert_has_a_page_and_every_mark_on_it_is_a_decision_of_the_audit(
         event(f"closed by {'nothing yet' if (end := answer['closed']) is None else end['cause']}")
         for why in withheld_in(section):
             event(f"withheld: {why[:60]}")
-        if answer["opened"]["cause"] == "defined check":
-            assert drawn_in(section, "open") is None
         for column in section.having("data-value"):
             if column.attrs["data-notify"] != ".":
                 told = (column.attrs["data-notify"], column.attrs["data-t"])

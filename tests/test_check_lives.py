@@ -20,12 +20,8 @@ from urllib.parse import quote
 
 import pytest
 
-from gregoreo.__main__ import main
-from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain import Labels, Recorded
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.checks.definition import CheckDefined
-from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.explorer import Explorer
@@ -45,17 +41,16 @@ from tests.check_lives import (
     unrecorded,
     why_opened,
 )
-from tests.explain_store import WALL, Receipts, shard_config
+from tests.explain_store import WALL, Receipts
 from tests.readers import (
     GivenAudit,
     answer_of,
     caught_up,
     explained,
-    open_live_shard,
     page_of,
     query_of,
 )
-from tests.stores import audit_writes, disk_events, holds, open_disk_store
+from tests.stores import audit_writes, disk_events, open_disk_store
 
 KEY = group_key(Labels.of({"host": "a"}))
 
@@ -302,36 +297,7 @@ def test_a_change_of_one_check_is_no_row_of_another_and_none_of_the_shard_s_time
         assert answer_of(told.live, "/api/timeline")["facts"] == []
 
 
-# --- the alerts that a definition opens, keeps and closes ---------------------------------
-
-
-@forms
-def test_an_alert_opened_and_closed_by_a_definition(shard: Shard) -> None:
-    """The last sample, 0.82, is above 0.8 and not above 0.9 or 0.85."""
-    first = shard.define("hot", 0.9)
-    shard.samples(0.1, 0.82)
-    second = shard.define("hot", 0.8)
-    third = shard.define("hot", 0.85)
-    for told in _told(shard):
-        evidence, page = told.alert(0)
-        opened, closed = evidence["opened"], evidence["closed"]
-        assert (opened["cause"], opened["identity"]) == ("defined check", second)
-        assert (closed["cause"], closed["identity"]) == ("defined check", second)
-        assert (opened["at"], opened["clock"]) == (2 * MINUTE, "data")
-        assert (closed["at"], closed["clock"]) == (WALL + 3 * MINUTE, "wall")
-        # The definition stands before what it decided.
-        assert rows_of(page.by_id("episode-timeline")) == [
-            f"check defined {_cut(second)}; threshold 0.9 → 0.8",
-            f"{_cut(second)} ok → firing (defined check)",
-            f"check defined {_cut(third)}; threshold 0.8 → 0.85",
-        ]
-        why = [node.text() for node in _card(page, "why").having("class", "v")]
-        assert why == ["check defined", "threshold 0.9 → 0.8"]
-        [badge] = badges(_card(page, "status"))
-        assert (badge.attrs["data-badge"], badge.text()) == ("closed", "closed · defined check")
-        assert _first(page, "strip", "strip") == ["ok", "firing", "ok"]
-        # Each version that a row is of. The one before the first may be there too.
-        assert [i for i in evidence["definitions"] if i != first] == [second, third]
+# --- the alerts on either side of a definition --------------------------------------------
 
 
 def _first(page: Node, section: str, cls: str) -> list[str]:
@@ -341,58 +307,32 @@ def _first(page: Node, section: str, cls: str) -> list[str]:
 
 
 @forms
-def test_an_alert_open_across_two_definitions(shard: Shard) -> None:
-    first = shard.define("hot", 0.9)
-    shard.samples(0.1, 0.92, 0.94)
-    second = shard.define("hot", 0.8)
-    shard.samples(0.93)
-    third = shard.define("hot", 0.85)
-    shard.samples(0.95, 0.2)
-    for told in _told(shard):
-        [episode] = told.answer["episodes"]
-        assert (episode["opened"]["identity"], episode["identity"]) == (first, third)
-        evidence, page = told.alert(0)
-        assert evidence["closed"]["cause"] == "sample"
-        assert rows_of(page.by_id("episode-timeline")) == [
-            f'{_cut(first)} ok → firing (sample): temp{{host="a"}} = 0.92',
-            f"check defined {_cut(second)}; threshold 0.9 → 0.8",
-            f"{_cut(second)} ok → firing (defined check)",
-            f"check defined {_cut(third)}; threshold 0.8 → 0.85",
-            f"{_cut(third)} ok → firing (defined check)",
-            f'{_cut(third)} firing → ok (sample): temp{{host="a"}} = 0.2',
-        ]
-        # The threshold compared is that of the version that opened it.
-        why = [node.text() for node in _card(page, "why").having("class", "v")]
-        assert why == ["0.92 > 0.9"]
-        assert _first(page, "strip", "strip") == ["ok", "firing", "ok"]
-        assert list(evidence["definitions"]) == [first, second, third]
-
-
-@forms
-def test_an_alert_opened_by_a_check_defined_again(shard: Shard) -> None:
-    """The definition is the same bytes as before the removal, and it opens an alert: a mark,
-    a row and the reason, and nothing changed that could be said."""
+def test_an_alert_of_a_check_defined_again_is_its_own_and_so_is_the_one_before(
+    shard: Shard,
+) -> None:
+    """The definition is the same bytes as before the removal. It is a row of the check, and of
+    neither alert: it opened none and closed none."""
     identity = shard.define("hot", 0.9)
     shard.samples(0.1, 0.95)
     shard.remove("hot")
     shard.define("hot", 0.9)
-    shard.samples(0.2)
+    shard.samples(0.96, 0.2)
+    [(_, first, _), (_, second, _)] = shard.written()
     for told in _told(shard):
+        assert f"check defined {_cut(identity)}; defined again" in told.facts()
         assert len(told.answer["episodes"]) == 2
         evidence, page = told.alert(1)
-        assert evidence["opened"]["cause"] == "defined check"
+        assert evidence["definition"]["lsn"] == second
         assert rows_of(page.by_id("episode-timeline")) == [
-            f"check defined {_cut(identity)}; defined again",
-            f"{_cut(identity)} ok → firing (defined check)",
+            f'{_cut(identity)} ok → firing (sample): temp{{host="a"}} = 0.96',
             f'{_cut(identity)} firing → ok (sample): temp{{host="a"}} = 0.2',
         ]
         why = [node.text() for node in _card(page, "why").having("class", "v")]
-        assert why == ["check defined", "defined again"]
-        marks = [n for n in page.by_id("strip").tagged("title") if "check defined" in _text(n)]
-        assert len(marks) >= 2  # in the wide strip and in the phone's
-        # The alert before the removal is its own.
-        _, before = told.alert(0)
-        assert "defined again" not in before.text()
+        assert why == ["0.96 > 0.9"]
+        evidence, before = told.alert(0)
+        assert evidence["definition"]["lsn"] == first
+        for alert in (page, before):
+            assert "defined again" not in alert.text()
 
 
 def _text(node: Node) -> str:
@@ -411,35 +351,30 @@ def test_a_closing_by_a_removal_is_followed_by_no_state(shard: Shard) -> None:
         assert badge.text() == "closed · removed check"
 
 
-@forms
-def test_the_status_page_says_what_opened_an_alert_that_no_sample_did(shard: Shard) -> None:
-    shard.define("hot", 0.9)
-    shard.samples(0.1, 0.82)
-    shard.define("hot", 0.8)
-    for told in _told(shard):
-        [row] = tree(page_of(told.live, "/")).by_id("open-alerts").having("data-sent")
-        assert [node.text() for node in row.having("class", "value")] == ["check defined"]
-
-
 # What happens to `hot`, a threshold or None (a removal) or the values of a host, and what the
 # row of each host's open alert says of why it opened.
 type _Story = list[float | tuple[str, list[float]] | None]
 _OPENINGS: dict[str, tuple[_Story, dict[str, str]]] = {
-    "on over a higher threshold": ([50, ("a", [10, 55, 90]), 65], {"a": "55.0 > 50"}),
-    "on over a lower one": ([50, ("a", [10, 55]), 40], {"a": "55.0 > 50"}),
-    "on over two": ([50, ("a", [10, 55, 90]), 65, 70], {"a": "55.0 > 50"}),
-    "on over an edit undone": ([50, ("a", [10, 55, 90]), 65, 50], {"a": "55.0 > 50"}),
-    "closed by one, and opened again": ([50, ("a", [10, 55]), 65, ("a", [70])], {"a": "70.0 > 65"}),
-    "opened by a definition": ([90, ("a", [10, 82]), 80], {"a": "check defined"}),
-    "opened by one, on over another": ([90, ("a", [10, 82]), 80, 75], {"a": "check defined"}),
+    "raised, and no sample since": ([50, ("a", [10, 55, 90]), 65], {}),
+    "lowered, and no sample since": ([50, ("a", [10, 55]), 40], {}),
+    "raised, and a sample over it": ([50, ("a", [10, 55]), 65, ("a", [70])], {"a": "70.0 > 65"}),
+    "raised, and one between the two": ([50, ("a", [10, 55]), 65, ("a", [60])], {}),
+    "lowered, and one between the two": (
+        [50, ("a", [10, 55]), 40, ("a", [45, 90])],
+        {"a": "45.0 > 40"},
+    ),
+    "an edit undone": ([50, ("a", [10, 55, 90]), 65, 50, ("a", [52])], {"a": "52.0 > 50"}),
     "in the life after a removal": (
-        [50, ("a", [10, 55]), None, 65, ("a", [70, 90]), 80],
+        [50, ("a", [10, 55]), None, 65, ("a", [70, 90])],
         {"a": "70.0 > 65"},
     ),
-    "the same, opened by its definition": ([50, ("a", [10, 55]), None, 50], {"a": "check defined"}),
-    "each by its own version": (
-        [50, ("a", [10, 55, 90]), 65, ("b", [70]), 60],
-        {"a": "55.0 > 50", "b": "70.0 > 65"},
+    "the same, defined as before": (
+        [50, ("a", [10, 55]), None, 50, ("a", [60])],
+        {"a": "60.0 > 50"},
+    ),
+    "each of its own sample": (
+        [50, ("a", [10, 55, 90]), 65, ("b", [70]), ("a", [80])],
+        {"a": "80.0 > 65", "b": "70.0 > 65"},
     ),
 }
 
@@ -449,8 +384,7 @@ _OPENINGS: dict[str, tuple[_Story, dict[str, str]]] = {
 def test_the_row_of_an_open_alert_and_its_page_say_the_same_of_why_it_opened(
     shard: Shard, story: _Story, why: dict[str, str]
 ) -> None:
-    """By the version that opened it. An alert may go on under another, whose threshold the
-    first sample was never held to."""
+    """By the definition that judged the sample, which is the one in force there."""
     for step in story:
         match step:
             case None:
@@ -467,9 +401,8 @@ def test_the_row_of_an_open_alert_and_its_page_say_the_same_of_why_it_opened(
 def test_every_link_of_an_alert_s_page_lands_on_a_row(shard: Shard) -> None:
     """Also the evidence of a closing that is no row: the definition is what it rests on."""
     shard.define("hot", 0.9)
-    shard.samples(0.1, 0.82)
-    shard.define("hot", 0.8)
-    third = shard.define("hot", 0.85)
+    shard.samples(0.1, 0.95)
+    second = shard.define("hot", 0.8)
     for told in _told(shard):
         _, page = told.alert(0)
         ids = {node.attrs["id"]: node for node in page.having("id")}
@@ -480,8 +413,8 @@ def test_every_link_of_an_alert_s_page_lands_on_a_row(shard: Shard) -> None:
             assert where in ids, link.attrs["href"]
             landed.append(ids[where])
         why, status, _ = landed
-        assert "defined check" in why.text()
-        assert f"check defined {_cut(third)}" in status.text()
+        assert "ok → firing (sample)" in why.text()
+        assert f"check defined {_cut(second)}" in status.text()
 
 
 @forms
@@ -493,6 +426,15 @@ def test_a_removed_check_shows_the_rule_it_last_ran(shard: Shard, ends: str) -> 
         shard.remove("hot")
     for told in _told(shard):
         assert "> 0.8 on temp, per host" in [n.text() for n in told.page.having("class", "sub")]
+
+
+@forms
+def test_a_check_shows_the_rule_of_an_edit_undone(shard: Shard) -> None:
+    """The definition that runs is the oldest one's bytes, and the newest fact."""
+    for threshold in (0.9, 0.8, 0.9):
+        shard.define("hot", threshold)
+    for told in _told(shard):
+        assert "> 0.9 on temp, per host" in [n.text() for n in told.page.having("class", "sub")]
 
 
 # --- the words -------------------------------------------------------------------------
@@ -559,48 +501,42 @@ def test_a_diagram_of_a_removed_check_holds_no_sample_of_after_its_removal(shard
 
 
 @forms
-def test_explain_says_the_definitions_and_the_removal(
+def test_explain_says_the_definition_and_the_removal_that_closed_each_alert(
     shard: Shard, capsys: pytest.CaptureFixture[str]
 ) -> None:
     first = shard.define("hot", 0.9)
     shard.samples(0.1, 0.92)
     second = shard.define("hot", 0.8)
+    shard.samples(0.95)
     shard.remove("hot")
     listing = explained(capsys, shard.data, "hot").splitlines()
     assert listing[0].startswith("check hot (removed), audit read to LSN ")
-    [_, episode] = listing
-    assert "by sample, closed at LSN" in episode
-    assert episode.endswith(" by removed check")
-    text = explained(capsys, shard.data, "hot", "--group", "host=a")
+    [_, newest, oldest] = listing
+    assert "by sample, closed at LSN" in newest
+    assert newest.endswith(" by removed check")
+    assert "by sample, closed at LSN" in oldest
+    assert oldest.endswith(" by defined check")
+    answer = json.loads(explained(capsys, shard.data, "hot", "--json"))
+    for told in _told(shard):
+        assert answer == told.answer
+    before, after = (
+        explained(capsys, shard.data, "hot", "--group", "host=a", "--opened", str(lsn))
+        for lsn in sorted(episode["opened"]["lsn"] for episode in answer["episodes"])
+    )
     [_, (_, defined_at, _)] = shard.written()
-    [changed] = [line for line in text.splitlines() if "check defined" in line]
+    [changed] = [line for line in before.splitlines() if "check defined" in line]
     assert changed == (
         f"  LSN {defined_at}  check defined {second}, was {first} (cause)"
         "  wall time 2025-12-06T05:48:40.000Z  threshold 0.9 -> 0.8"
     )
-    [ended] = [line for line in text.splitlines() if "check removed" in line]
+    assert "check removed" not in before
+    assert "check defined" not in after
+    [ended] = [line for line in after.splitlines() if "check removed" in line]
     assert re.fullmatch(
         rf"  LSN \d+  check removed {second} \(cause\)  wall time 2025-12-06T05:49:40\.000Z", ended
     )
-    assert "check_removed" not in text
-    of_a_config = [line for line in text.splitlines() if "config" in line]
-    assert all("definition from the config" in line for line in of_a_config), of_a_config
-    answer = json.loads(explained(capsys, shard.data, "hot", "--json"))
-    for told in _told(shard):
-        assert answer == told.answer
-
-
-@forms
-def test_explain_says_a_check_is_defined_again(
-    shard: Shard, capsys: pytest.CaptureFixture[str]
-) -> None:
-    identity = shard.define("hot", 0.9)
-    shard.samples(0.95)
-    shard.remove("hot")
-    shard.define("hot", 0.9)
-    text = explained(capsys, shard.data, "hot", "--group", "host=a")
-    [line] = [line for line in text.splitlines() if "check defined" in line]
-    assert f"check defined {identity}, defined again (cause)" in line
+    for text in (before, after):
+        assert "check_removed" not in text
 
 
 @forms
@@ -622,8 +558,8 @@ def test_the_closing_of_a_version_is_told_and_never_a_row(shard: Shard) -> None:
 def test_a_change_that_nobody_was_told_of_is_not_sent_since_the_decision_it_made(
     tmp_path: Path,
 ) -> None:
-    """The definition, the closing and the alert that goes on stand at one LSN. What is not
-    sent is the alert's decision, in data time, and not the definition."""
+    """The definition and the closing stand at one LSN. What is not sent is the closing, at the
+    time of the definition that made it."""
     shard = Shard(tmp_path / "data", "by hand")
     shard.define("hot", 0.9)
     shard.samples(0.1, 0.95)
@@ -632,15 +568,15 @@ def test_a_change_that_nobody_was_told_of_is_not_sent_since_the_decision_it_made
     for told in _told(shard):
         _, page = told.alert(0)
         said = [node.text() for node in _card(page, "who-knows").having("class", "v no")]
-        assert said == ["not sent ✗ 00:02:00 UTC data"]
+        assert said == ["not sent ✗ 05:48:40 UTC wall"]
 
 
 # --- the two ways a shard is written -----------------------------------------------------------
 
 
 def test_a_store_writes_what_the_model_writes(tmp_path: Path) -> None:
-    """Every fact and decision, its LSN and its causes, and the audit of them: an alert that goes
-    on, one that a definition closes, a removal, and a check defined again."""
+    """Every fact and decision, its LSN and its causes, and the audit of them: alerts that a
+    definition closes, a removal, and a check defined again."""
 
     def _told_of(form: Form) -> tuple[list[Any], list[Any]]:
         shard = Shard(tmp_path / form, form)
@@ -661,35 +597,6 @@ def test_a_store_writes_what_the_model_writes(tmp_path: Path) -> None:
     assert by_ingest == by_hand
 
 
-@forms
-def test_the_time_of_a_version_that_is_not_recorded_is_not_the_one_s_before_it(
-    shard: Shard,
-) -> None:
-    """The alert goes on under a version that nobody can name the threshold of: the one before
-    it says its own time only, and the strip says what is missing."""
-    first = shard.define("hot", 0.9)
-    shard.samples(0.1, 0.95, 0.96)
-    second = shard.define("hot", 0.8)
-    shard.samples(*[0.97] * 6, 0.1)
-    with open_live_shard(shard.data, shard_config(check_of("hot", 0.9))) as live:
-        evidence, page = Told(live).alert(0)
-        assert evidence["identity"] == second
-        assert evidence["definitions"][second]["definition"] is None
-        drawn = [svg for svg in page.by_id("strip").tagged("svg") if "strip" in svg.classes()]
-        for strip in drawn:
-            bands = [
-                "".join(band.tagged("title")[0].children) for band in strip.having("class", "band")
-            ]
-            assert [title.partition(" · ")[0] for title in bands] == [first, second]
-            assert "definition not recorded" in bands[1]
-            assert [title.partition("data clock, ")[2] for title in bands] == [
-                "1970-01-01T00:02:00Z to 1970-01-01T00:03:00Z",
-                "1970-01-01T00:03:00Z to 1970-01-01T00:10:00Z",
-            ]
-            texts = [text.text() for text in strip.tagged("text")]
-            assert any(text == "?" or "definition not recorded" in text for text in texts), texts
-
-
 # --- a definition that the audit lost -------------------------------------------------------
 #
 # An audit does not notice that an entry is missing. The log has the definition still, but a
@@ -708,7 +615,7 @@ def test_an_alert_that_a_lost_definition_closed_is_told_as_closed_by_a_removal(
     with query_of(shard.data) as live:
         told = Told(live)
         assert told.facts() == [f"check defined {_cut(first)}", f"check removed {_cut(first)}"]
-        assert list(told.answer["definitions"]) == [first]
+        assert [entry["identity"] for entry in told.answer["definitions"]] == [first]
         evidence, page = told.alert(0)
     closed = evidence["closed"]
     assert (closed["cause"], closed["identity"]) == ("removed check", first)
@@ -733,58 +640,52 @@ def test_an_alert_under_a_lost_definition_says_that_it_is_not_recorded(
     unrecorded(shard.data, lost)
     with query_of(shard.data) as live:
         told = Told(live)
-        assert told.answer["definitions"][lost]["definition"] is None
+        [entry] = [one for one in told.answer["definitions"] if one["identity"] == lost]
+        assert (entry["lsn"], entry["definition"]) == (None, None)
+        assert entry["note"].startswith("definition not recorded")
         evidence, page = told.alert(0)
         board = tree(page_of(live, "/"))
     assert board.by_id("checks").having("data-check", "hot")
     assert (evidence["identity"], evidence["closed"]["identity"]) == (lost, lost)
     assert (evidence["opened"]["cause"], evidence["closed"]["cause"]) == ("sample", "sample")
-    assert list(evidence["definitions"]) == [lost]
-    entry = evidence["definitions"][lost]
-    assert (entry["definition"], entry["source"]) == (None, None)
-    assert entry["note"].startswith("definition not recorded")
+    assert evidence["definition"] is None
     for shown in (told.page, page):
         assert f"{_cut(lost)} definition not recorded" in shown.text()
+    # The title says where a definition is from, and this one is from nowhere.
+    [row] = page.by_id("definitions").having("data-identity", lost)
+    assert [one.attrs["title"] for one in row.having("title")] == [lost]
     text = explained(capsys, shard.data, "hot", "--group", "host=a")
     assert f"  {lost}  definition not recorded" in text
     assert text.count(f"under {lost}: definition not recorded") == 2  # opened, closed
 
 
-@forms
-def test_an_alert_that_a_lost_definition_left_open_is_damage(
-    shard: Shard, capsys: pytest.CaptureFixture[str]
+def test_a_removed_check_whose_last_definition_is_lost_is_not_said_to_watch_by_the_one_before(
+    tmp_path: Path,
 ) -> None:
-    """A definition announces the alert that it leaves open, and nothing else can have."""
-    first = shard.define("hot", 0.9)
-    shard.samples(0.1, 0.95)
+    """Its removal names the identity that ran, and what that one asked for is not recorded."""
+    shard = Shard(tmp_path / "data", "by ingest")
+    shard.define("hot", 0.9)
     lost = shard.define("hot", 0.8)
-    [announced] = [entry.lsn for entry in disk_events(shard.data) if holds(entry, CheckDefined)][1:]
+    shard.remove("hot")
     unrecorded(shard.data, lost)
-    refused = f"an audit decision at LSN {announced} without the record that caused it"
-    assert main(["explain", "hot", "--group", "host=a", "--data", str(shard.data)]) == 65
-    out, err = capsys.readouterr()
-    assert out == ""
-    assert err == f"data directory {shard.data}: audit.log can't be followed: {refused}\n"
     with query_of(shard.data) as live:
-        told = Told(live)
-        assert told.facts() == [f"check defined {_cut(first)}"]
-        assert told.answer["episodes"][0]["closed"] is None
-        assert refused in json.dumps(answer_of(live, "/api/shard")["reader"])
+        page = Told(live).page
+    assert [n.text() for n in page.having("class", "sub") if n.text().startswith(">")] == []
 
 
-# --- a check that raises as it warms up -----------------------------------------------------
+# --- a check that raises as it begins -------------------------------------------------------
 
 
 class _Raises(Check):
-    """Raises at every sample."""
+    """Raises at the first series it is told of: as it begins."""
 
     @override
-    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        raise ValueError("no sample is good enough")
+    def apply(self, entry: Recorded) -> None:
+        raise ValueError("no series is good enough")
 
 
 @pytest.mark.parametrize("before", [None, 0.9], ids=["the first one", "a later one"])
-def test_a_quarantine_found_in_a_warm_up_is_told_after_the_definition(
+def test_a_quarantine_of_a_check_as_it_begins_is_told_after_the_definition(
     tmp_path: Path, before: float | None
 ) -> None:
     data = tmp_path / "data"
@@ -834,7 +735,8 @@ def test_a_name_is_shown_as_its_text_wherever_a_definition_or_a_removal_is(
     said = [f"check defined {_cut(second)}; threshold 0.9 → 0.8", f"check removed {_cut(second)}"]
     rows = [row for row in reversed(rows_of(audit)) if not row.startswith("delivered")]
     assert rows == [f"check defined {_cut(first)}", *said]
-    assert [row for row in rows_of(timeline) if row.startswith("check ")] == said
+    # The alert was over before the removal.
+    assert [row for row in rows_of(timeline) if row.startswith("check ")] == said[:1]
 
 
 def test_a_removal_of_a_check_that_nothing_defined_is_a_row_and_no_life(tmp_path: Path) -> None:

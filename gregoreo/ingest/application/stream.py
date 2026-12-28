@@ -1,4 +1,4 @@
-"""A client's stream of reported facts: each frame becomes one call of the store.
+"""A client's stream of reports: each frame becomes one call of the store.
 
 gregoreo/facts/docs/port.md is the authority on what is refused, what ends a stream
 and what a client is told, and when.
@@ -6,6 +6,7 @@ and what a client is told, and when.
 
 from collections.abc import Iterator, Sequence
 
+from gregoreo.facts.domain.bundle import Accepted, Bundle, BundleRefusal, Refused
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
@@ -13,6 +14,7 @@ from gregoreo.facts.domain.port import (
     Block,
     EndCode,
     Frame,
+    FromClient,
     LabelledSamples,
     LabelledSeries,
     ProblemClosed,
@@ -34,18 +36,18 @@ from gregoreo.ingest.domain.label_rules import (
 # ID in ACKNOWLEDGED and SERIES in a block are u32; the store's own ids go further.
 _MAX_ID = 2**32 - 1
 
-# A fact as it goes on: the labels its sample is written with, or why it is refused
+# A report as it goes on: the labels its sample is written with, or why it is refused
 # before the store sees it; then the sample's time and value.
 type _Refused = tuple[RefusalCode, str]
-type _Fact = tuple[dict[str, str] | _Refused, int, float]
+type _Report = tuple[dict[str, str] | _Refused, int, float]
 
 
 class Stream:
-    """One connection's facts, from its first frame to its end.
+    """One connection's reports, from its first frame to its end.
 
     No I/O: it is given frames and returns the frames to send back, so who reads and
     writes the socket is the adapter's. It holds only what the page gives a stream: how
-    many facts were settled, the numbers of the scraper replicas it told of, and what
+    many reports were settled, the numbers of the scraper replicas it told of, and what
     it told this client of the store's state. All of it ends with the connection.
     """
 
@@ -60,11 +62,10 @@ class Stream:
         self._problems: dict[int, ProblemOpen] = {}
         self._owed: Owed.Summary | None = None
 
-    def take(
-        self, frame: Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed
-    ) -> list[Frame]:
-        """Settle the facts of `frame`; returns what changed in the store's state since
-        this client was last told, then the frame's one `Acknowledged`.
+    def take(self, frame: FromClient) -> list[Frame]:
+        """Settle the reports of `frame`; returns what changed in the store's state since
+        this client was last told, then the frame's one acknowledgement: `Accepted` or
+        `Refused` for a `Bundle`, `Acknowledged` for any other.
 
         BadFrame (code 4) for samples by id that no client using what it was told could
         send. Nothing of the frame is written then, and the stream is over.
@@ -72,7 +73,7 @@ class Stream:
 
         # The phases: the closures (the samples of a frame, by id or by labels; then
         # the two parts of the answer), then settle the frame, and answer.
-        def by_id(blocks: Sequence[Block]) -> Iterator[_Fact]:
+        def by_id(blocks: Sequence[Block]) -> Iterator[_Report]:
             config = self._store.scrapers
             # By REPLICA; 0 is none.
             replicas: list[tuple[str | None, str | None]] = [(None, None), *self._replicas]
@@ -113,7 +114,7 @@ class Stream:
                 for series_id, value in zip(block.series, block.values, strict=True):
                     yield named(series_id, block.replica), block.time, value
 
-        def by_labels(series: Sequence[LabelledSeries]) -> Iterator[_Fact]:
+        def by_labels(series: Sequence[LabelledSeries]) -> Iterator[_Report]:
             for one in series:
                 labels: dict[str, str] | _Refused
                 try:
@@ -169,10 +170,24 @@ class Stream:
             self._problems, self._owed = problems, view.owed
             return frames
 
+        if isinstance(frame, Bundle):
+            # Whole or not at all, so its answer has no part taken and part refused, as that of
+            # the other frames has. What a report is about is the store's to know.
+            #
+            # Nothing is caught: the record may be durable when an error comes, and memory
+            # behind it. `ingest` ends without an answer, and the client reports the same bundle
+            # again on a new stream, which writes nothing twice.
+            said = self._store.report_bundle(frame)
+            self._up_to += len(frame.reports)
+            refusals = tuple(one for one in said if isinstance(one, BundleRefusal))
+            lsns = tuple(one for one in said if isinstance(one, int))
+            answer = Refused(self._up_to, refusals) if refusals else Accepted(self._up_to, lsns)
+            return [*news(), answer]
+
         batch: dict[int, tuple[dict[str, str], int, float]] = {}  # samples, by place as `refused`
         refused: dict[int, _Refused] = {}
         told: tuple[tuple[int, int], ...] = ()
-        places: Sequence[int]  # of the facts the store was given, in its order
+        places: Sequence[int]  # of the reports the store was given, in its order
         rejected: Sequence[tuple[int, Exception]]
         if isinstance(frame, ReportedDelivered):
             places = range(1, len(frame.deliveries) + 1)
@@ -183,10 +198,10 @@ class Stream:
         else:
             # The whole frame is judged before any of it is written: a BadFrame in the last
             # block must leave the log as it was. A list, not the iterator, for that reason.
-            facts = list(
+            reports = list(
                 by_id(frame.blocks) if isinstance(frame, Samples) else by_labels(frame.series)
             )
-            for place, (labels, time, value) in enumerate(facts, 1):
+            for place, (labels, time, value) in enumerate(reports, 1):
                 if isinstance(labels, dict):
                     batch[place] = labels, time, value
                 else:
@@ -203,14 +218,14 @@ class Stream:
             # known: options were a second way in by id (no lookup by labels, but the rules
             # on order, leaders and checks written twice) or this, one admission for both.
             result = self._store.append_batch(batch.values())
-            places, count, rejected = list(batch), len(facts), result.rejected
+            places, count, rejected = list(batch), len(reports), result.rejected
             if isinstance(frame, LabelledSamples):
                 told = tuple(told_series(frame.series))
         # `refusal_code` raises TypeError for an error the page has no code for. The
         # rest of the batch is durable by then and stays so. The error is not caught:
         # `ingest` ends without an acknowledgement, and the client reports the frame
         # again on a new stream, which writes nothing twice. That is right for a bug:
-        # any code sent here would make the client drop a fact nobody judged. The
+        # any code sent here would make the client drop a report nobody judged. The
         # cost: a client that repeats such a frame ends `ingest` each time, loudly.
         for index, error in rejected:
             refused[places[index]] = refusal_code(error), str(error)

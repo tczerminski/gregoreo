@@ -40,8 +40,7 @@ encodes back to the same bytes (one encoding per fact). Two levels:
 `decode` checks one entry alone (the transition table, the window, the
 alert pair, the strings, the group); `CanonicalOrder` checks each
 decision's place in its record. Only decisions a sample caused are entries:
-a definition's announcements and a drop's closings are derived at their own
-record's LSN, never written here.
+a drop's closings are derived at the drop's LSN, never written here.
 
 The audit's entries for the same decisions (`PhaseEntry` and the
 `TransitionEntry` of a recorded alert change) are written by

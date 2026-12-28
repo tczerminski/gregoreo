@@ -18,7 +18,7 @@ from gregoreo.facts.domain.series import Sample
 # window never passes n (it fires at n), but a Duration window keeps counting
 # for as long as the value holds, so its count saturates here instead of
 # overflowing COUNT. The ceiling is debounce.MAX_SAMPLES, which Samples and
-# the config loader use too; the trade-off is written there.
+# `check_of` use too; the trade-off is written there.
 _COUNT_MAX = MAX_SAMPLES
 
 

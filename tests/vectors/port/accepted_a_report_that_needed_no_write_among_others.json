@@ -1,0 +1,14 @@
+{
+  "name": "accepted a report that needed no write among others",
+  "from": "ingest",
+  "bytes": "28 00 00 00 85 00 00 00 05 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 84 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 19 04 00 00 00 00 00 00",
+  "means": {
+    "kind": "ACCEPTED",
+    "up_to": 5,
+    "lsns": [
+      900,
+      0,
+      1049
+    ]
+  }
+}

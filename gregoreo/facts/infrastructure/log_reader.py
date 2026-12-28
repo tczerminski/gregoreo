@@ -23,7 +23,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.bundle import BundleFact
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -201,7 +201,7 @@ class LogReader:
         self._gone: dict[int, tuple[str, bool]] = {}
         # The facts whose cited definition lies below the first segment read. See
         # `beyond_retention`.
-        self._beyond: list[Recorded[BundleFact]] = []
+        self._beyond: list[Recorded[Bundle.Fact]] = []
         # What there is to take: set by the end of the read, or by a refusal of
         # a log not created yet; None before, and once taken. `_whole` is also
         # what this reader knows of the log (`_known`).
@@ -657,7 +657,7 @@ class LogReader:
         self.replayed_to()  # refused until the read is whole; a take-over changes nothing here
         return dict(self._gone)
 
-    def beyond_retention(self) -> tuple[Recorded[BundleFact], ...]:
+    def beyond_retention(self) -> tuple[Recorded[Bundle.Fact], ...]:
         """Once a full read was read whole: the facts whose cited definition's segment
         retention deleted, in LSN order. No damage, and nothing is left to check the LSN
         against. In a local start they are those of every segment it left unread."""

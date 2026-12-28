@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, override
 
 import pytest
 
-from gregoreo import ingest
 from gregoreo.facts.domain import (
     DropReason,
     Labels,
@@ -63,6 +62,7 @@ from tests.stores import (
     copied,
     delete_oldest,
     forget,
+    open_store_over,
     read_segment,
     with_log,
     writer_of,
@@ -130,7 +130,7 @@ def _store(
     medium: Medium, clock: Callable[[], int], retention: Retention | None = None
 ) -> TimeSeriesStore:
     log = LogWriter(medium, SIZE, new_log_id=lambda: LOG)
-    store = ingest.open_store_over(log, (), clock, retention=retention, scrapers=None)
+    store = open_store_over(log, (), clock, retention=retention, scrapers=None)
     return with_log(store, log, medium)
 
 
@@ -2049,6 +2049,6 @@ def test_a_damaged_log_read_again_and_again_holds_no_descriptor(
             with pytest.raises(LogRefused):
                 LogSeries(medium).layout()
             with pytest.raises(WALCorrupted):
-                verify_log(medium, None)
+                verify_log(medium)
         assert list(ops.open_paths.values()) == [str(tmp_path)]
     assert ops.open_paths == {}

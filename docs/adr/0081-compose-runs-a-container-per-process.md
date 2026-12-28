@@ -2,7 +2,10 @@
 
 - Status: Accepted; amended 2026-12-25 by
   [0083](0083-deliver-goes-on-from-what-is-owed.md): `deliver` mounts the socket and has 30 s
-  to stop, and a test starts the stack
+  to stop, and a test starts the stack; amended 2026-12-28 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md): a config has
+  no checks; amended 2026-12-28 by [0090](0090-checks-are-defined-with-a-command.md): the service
+  `define`
 - Date: 2026-12-25
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md) (`ingest` is the only
   writer), [0052](0052-linux-only.md) (Linux only),
@@ -62,11 +65,11 @@ the standard library only. It is for trying gregoreo on one host, not for produc
 ## Consequences
 
 - The first try off Linux is one command, and the data outlives the containers.
-- **Without `./config` there are no checks, and nobody says so.** Compose makes an empty
+- **Without `./config` the defaults hold, and nobody says so.** Compose makes an empty
   directory for a missing one, and `ingest` runs with the defaults. Started by hand, it refuses
   a missing directory for that very reason, but it cannot tell an empty one from one that was
   never there. The README and `compose.yaml` say to make it first. A refusal of a config with
-  neither `shard.json` nor `checks/` would hold it, and is a change of `ingest` of its own.
+  no `shard.json` would hold it, and is a change of `ingest` of its own.
 - The services have no profile, so a bare `docker compose up` means gregoreo. The gates keep
   the profile `dev`.
 - Not decided here: a tag for a published image, traffic for a demo, and a health check.
@@ -94,3 +97,10 @@ the standard library only. It is for trying gregoreo on one host, not for produc
 sends a sample to the gateway, and finds its alert in `query`'s answer and in `deliver`'s journal,
 before and after `ingest` is made anew. `tests/test_compose_services.py` holds the mounts, the
 socket's path, the time to stop and the missing `restart`, in the gate.
+
+## Amended 2026-12-28: a service for the command that defines checks
+
+`define` runs `gregoreo checks` (ADR [0090](0090-checks-are-defined-with-a-command.md)) from the one image,
+with the data, the socket and `./checks`, the files of checks, all read-only. It has no config: that is
+`ingest`'s, which refuses one with `checks` in it. It is no process, so it has the profile
+`tools`, and a bare `up` starts four containers as before.

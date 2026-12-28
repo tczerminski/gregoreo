@@ -340,7 +340,7 @@ SAMPLE_VALUES = st.one_of(
 STATES = st.sampled_from(Alert.State)
 
 
-KINDS = ("sample", "defined", "dropped", "removed", "unowed")
+KINDS = ("sample", "dropped", "removed", "unowed")
 
 
 @st.composite
@@ -356,11 +356,6 @@ def notifications(draw: st.DrawFn, kinds: Sequence[str] = KINDS) -> AuditEntry:
     group, to = draw(LABELS), draw(STATES)
     if kind == "sample":
         return transition(lsn, to, value=draw(SAMPLE_VALUES), series=draw(LABELS), group=group)
-    if kind == "defined":
-        other = Alert.State.OK if to is Alert.State.FIRING else Alert.State.FIRING
-        return TransitionEntry(
-            lsn, check, "v", group, other, to, lsn, Cause.CHECK_DEFINED, None, None
-        )
     reason = draw(st.sampled_from(DropReason))
     note = "" if reason is DropReason.TTL else draw(VALUES)
     drop = DropCause(reason, note, draw(LABELS))

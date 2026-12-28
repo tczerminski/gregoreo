@@ -5,7 +5,6 @@ waits for it; a signal comes in the middle of a request; the threads the running
 has. Samples go in by remote write or as text, and are read back from the log.
 """
 
-import json
 import signal
 import socket
 import subprocess
@@ -20,6 +19,7 @@ from gregoreo.facts.domain import SampleAppended
 from gregoreo.gateway.adapters.http.remote_write import TimeSeries
 from tests.background import in_background
 from tests.gateway_serving import TEXT, Reply, message
+from tests.given_checks import give
 from tests.ingest_process import IngestProcess, series, status, write
 from tests.port_client import socket_directory
 from tests.proc import WAIT, sockets, threads, until
@@ -44,9 +44,9 @@ class Pair:
 
     def __init__(self, directory: Path, path: Path) -> None:
         self.config, self.data = directory / "config", directory / "data"
-        (self.config / "checks").mkdir(parents=True)
-        (self.config / "checks" / "hot.json").write_text(json.dumps(CHECK))
+        self.config.mkdir(parents=True)
         self.data.mkdir()
+        give(self.config, self.data, CHECK)
         self._path = str(path)
         self.started: list[IngestProcess | subprocess.Popen[str]] = []
         self.ingest: IngestProcess

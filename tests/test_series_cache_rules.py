@@ -8,6 +8,7 @@ inside a read). The same answers on real stores: tests/test_series_cache.py.
 import copy
 import threading
 import time
+import tracemalloc
 from array import array
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
@@ -58,6 +59,7 @@ from gregoreo.query.application.single_flight import Flights
 from tests.audit_entries import delivery
 from tests.background import in_background
 from tests.test_broad_handlers import Dies
+from tests.traced_memory import tracing
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -324,6 +326,44 @@ def test_a_place_is_of_the_series_there_were_before_it() -> None:
     assert cache.last_sample(host_a, 121) is None
 
 
+def test_a_place_may_be_of_the_series_there_were_at_another_fact() -> None:
+    """At a drop its series is gone, and before that one it was there."""
+    script, cache = _placed()
+    script.queued = [
+        Recorded(120, SeriesDropped((SeriesId(0),), DropReason.OPERATOR, "gone", 0)),
+    ]
+    cache.poll()
+    host_a = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
+    assert cache.last_sample(host_a, 125, as_of=119) == 3
+    assert cache.last_sample(host_a, 125, as_of=120) is None
+    # From a fact after the drop on it has no sample, whenever it is asked of.
+    assert cache.last_sample(host_a, 125, 122, as_of=119) is None
+
+
+def test_the_life_of_a_series_is_from_its_definition_to_its_drop() -> None:
+    """Host a has three lives, the first defined in the catalog and all else in the hot tail. Host
+    b has one, all of it in the catalog. Host c has none."""
+    script, cache = _scripted()
+
+    def _dropped(lsn: int, series: int) -> Recorded:
+        return Recorded(lsn, SeriesDropped((SeriesId(series),), DropReason.OPERATOR, "gone", 0))
+
+    script.queued = [
+        Cataloged((), ((8, (1,)),), fresh=False),
+        *[_dropped(120, 0), _defined(130, 2, "a"), _dropped(135, 2), _defined(140, 3, "a")],
+    ]
+    cache.poll()
+    a, b, c = (Selector(Labels.of(labels)) for labels in (A, B, C))
+    assert cache.life(a, 110) == range(5, 120)
+    assert cache.life(a, 132) == range(130, 135)
+    last = cache.life(a, 150)
+    assert last.start == 140
+    assert 10**12 in last  # it goes on
+    assert cache.life(b, 7) == range(6, 8)
+    assert cache.life(b, 110) == range(6, 8)  # gone, and still the last one of its labels
+    assert not cache.life(c, 110)
+
+
 def test_a_place_is_not_said_while_the_log_is_in_doubt() -> None:
     """The last poll may have stopped before it: what is held then is not all that there was."""
     script, cache = _placed()
@@ -364,6 +404,31 @@ def test_a_place_that_could_not_be_read_is_read_again() -> None:
     with pytest.raises(LogMoved):
         cache.last_sample(ANY, 120)
     assert cache.last_sample(ANY, 120) == 3
+
+
+def test_a_place_from_a_fact_on_is_kept_as_one_time() -> None:
+    """A group may have thousands of series, and the time of each would be kept for each fact."""
+    script, cache = _placed()
+    several = 2_000
+    script.queued = [_defined(120 + i, 2 + i, f"h{i}") for i in range(several)]
+    cache.poll()
+    script.written[100] += [(120 + several + i, 2 + i, 4 + i) for i in range(several)]
+    end = 120 + 2 * several
+
+    def _asked(facts: Iterable[int]) -> None:
+        for n in facts:
+            assert cache.last_sample(ANY, end + n, end - 1 - n) == 3 + several
+
+    with tracing():
+        _asked([0])
+        before, _ = tracemalloc.get_traced_memory()
+        _asked(range(1, 11))
+        after, _ = tracemalloc.get_traced_memory()
+        assert after - before < 100_000  # a time for each series and fact: 1.5 MB
+        # And they are kept: nothing is read again.
+        calls = len(script.calls)
+        _asked(range(11))
+    assert len(script.calls) == calls
 
 
 def test_the_places_kept_are_bounded() -> None:

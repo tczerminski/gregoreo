@@ -14,6 +14,7 @@ import json
 import socket
 import struct
 import weakref
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NoReturn
@@ -22,23 +23,34 @@ import pytest
 from hypothesis import event, given
 from hypothesis import strategies as st
 
+from gregoreo.facts.domain import CheckDefined, CheckRemoved
+from gregoreo.facts.domain.bundle import Accepted, Bundle, Refused
 from gregoreo.facts.domain.checks import SeriesPhaseChanged
+from gregoreo.facts.domain.checks.decisions import AlertChanged
 from gregoreo.facts.domain.owed import Owed
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
     EndCode,
+    LabelledSamples,
+    LabelledSeries,
     Samples,
     StreamEnded,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.port_codec import OPENING, encode
+from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.store import TimeSeriesStore
 from tests import port_deliveries as reports
+from tests.bundling import in_force
+from tests.check_facts import HOT_60, HOT_65, NEW, UP
+from tests.definitions_kept import Kept
 from tests.faults import for_each_failure
 from tests.medium_tools import files
+from tests.port_bundles import BUNDLE, bundled, defined
 from tests.port_client import (
-    NO_FACTS,
+    NO_REPORTS,
+    Reported,
     StreamOver,
     by_id,
     labelled,
@@ -60,7 +72,8 @@ from tests.port_serving import (
     wide,
     written,
 )
-from tests.stores import events_from, log_of, open_test_store
+from tests.reported_kinds import define, remove
+from tests.stores import copied, events_from, log_of, open_test_store
 from tests.test_port_codec import framed
 from tests.test_stream import Buggy, Outbox
 
@@ -103,7 +116,7 @@ def test_a_half_closed_stream_ends_only_once_its_acknowledgements_are_read(path:
         assert loop.connections == 0
 
 
-@pytest.mark.parametrize("sent", [b"", OPENING, OPENING + encode(NO_FACTS)[:5]])
+@pytest.mark.parametrize("sent", [b"", OPENING, OPENING + encode(NO_REPORTS)[:5]])
 def test_a_client_that_leaves_without_a_whole_frame_leaves_nothing(path: Path, sent: bytes) -> None:
     medium = MemoryMedium()
     with port_store(medium) as store, Loop(store, path) as loop:
@@ -231,7 +244,7 @@ def test_the_last_word_reaches_a_client_that_takes_a_byte_at_a_time(path: Path) 
         [other_side] = loop.listener.accepted
         other_side.takes = a_byte_at_a_time()
         bad, code = DAMAGED["kind_127"]
-        client.sendall(OPENING + encode(NO_FACTS) + bad)
+        client.sendall(OPENING + encode(NO_REPORTS) + bad)
         answer, ended = heard(loop, client)
         *_, ack, last = frames_of(answer)
         assert isinstance(ack, Acknowledged)
@@ -239,11 +252,14 @@ def test_the_last_word_reaches_a_client_that_takes_a_byte_at_a_time(path: Path) 
         assert (last.code, ended, loop.connections) == (code, True, 0)
 
 
-@pytest.mark.parametrize("error", [BrokenPipeError(), ConnectionResetError()])
+_GONE = [BrokenPipeError(), ConnectionResetError()]
+
+
+@pytest.mark.parametrize("error", _GONE, ids=repr)
 def test_an_acknowledgement_that_cannot_be_sent_changes_nothing(path: Path, error: OSError) -> None:
     with port_store() as store, Loop(store, path) as loop:
         good = loop.client()
-        good.report(NO_FACTS)
+        good.report(NO_REPORTS)
         client = loop.raw(OPENING)
         loop.settle()
         client.sendall(encode(labelled(1, "gone")))
@@ -252,6 +268,29 @@ def test_an_acknowledgement_that_cannot_be_sent_changes_nothing(path: Path, erro
         assert written(store) == [("gone", 1, 1.0)]
         assert loop.connections == 1
         assert good.report(labelled(2, "gone")).refused == ()
+
+
+@pytest.mark.parametrize("error", _GONE, ids=repr)
+def test_an_answer_to_a_bundle_that_cannot_be_sent_changes_nothing(
+    path: Path, error: OSError
+) -> None:
+    """The bundle is in force, and its client gets the same LSNs when it asks again."""
+    medium = MemoryMedium()
+    with port_store(medium) as store, Loop(store, path) as loop:
+        good = loop.client()
+        good.report(NO_REPORTS)
+        client = loop.raw(OPENING)
+        loop.settle()
+        bundle = Bundle(store.log_id, 0, (define(HOT_60), define(UP)))
+        client.sendall(encode(bundle))
+        loop.listener.accepted[1].takes = lambda _offered: _raise(error)
+        loop.settle()
+        assert loop.connections == 1
+        held = in_force(store)
+        assert held.keys() == {"hot", "up"}
+        before = files(medium)
+        assert good.report_bundle(bundle) == Accepted(2, (held["hot"], held["up"]))
+        assert files(medium) == before
 
 
 def _raise(error: BaseException) -> NoReturn:
@@ -309,24 +348,29 @@ def test_an_accept_that_fails_ends_nothing(path: Path) -> None:
         assert loop.client().report(labelled(1, "a")).up_to == 1
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        OSError(errno.EIO, "Input/output error"),
-        OSError(errno.ENOSPC, "No space left on device"),
-        BlockingIOError(errno.EAGAIN, "a disk that would block"),
-        TypeError("a bug"),
-    ],
-    ids=repr,
-)
+_RAISED = [
+    OSError(errno.EIO, "Input/output error"),
+    OSError(errno.ENOSPC, "No space left on device"),
+    BlockingIOError(errno.EAGAIN, "a disk that would block"),
+    TypeError("a bug"),
+    ValueError("another bug"),
+]
+
+
+@pytest.mark.parametrize("command", ["append_batch", "report_bundle"])
+@pytest.mark.parametrize("error", _RAISED, ids=repr)
 def test_what_the_store_raises_leaves_the_server_and_nobody_is_told(
-    path: Path, error: Exception
+    path: Path, error: Exception, command: str
 ) -> None:
     # It ends the process (serving.log_failure_exits). An OSError of the log
     # must not pass for one of a socket, which costs its own connection only.
     with port_store() as store, Loop(store, path) as loop:
-        client = loop.raw(OPENING + encode(labelled(1, "a")))
-        vars(store)["append_batch"] = lambda _samples: _raise(error)
+        frames: dict[str, Any] = {
+            "append_batch": labelled(1, "a"),
+            "report_bundle": Bundle(store.log_id, 0, (define(UP),)),
+        }
+        client = loop.raw(OPENING + encode(frames[command]))
+        vars(store)[command] = lambda _given: _raise(error)
         with pytest.raises(type(error)) as raised:
             loop.settle()
         assert raised.value is error
@@ -336,7 +380,7 @@ def test_what_the_store_raises_leaves_the_server_and_nobody_is_told(
 
 def test_a_stopped_ingest_ends_its_streams_without_a_word(path: Path) -> None:
     with port_store() as store, Loop(store, path) as loop:
-        client = loop.raw(OPENING + encode(labelled(1, "a")) + encode(NO_FACTS)[:5])
+        client = loop.raw(OPENING + encode(labelled(1, "a")) + encode(NO_REPORTS)[:5])
         loop.settle()
         loop.server.close()
         answer, ended = received(client)
@@ -465,13 +509,175 @@ def test_killed_after_the_sync_and_before_the_acknowledgement(path: Path, last: 
     assert _facts(after.crash()) == expected
 
 
+# --- and of checks defined, replaced and removed --------------------------------------------------
+
+
+class _Operator:
+    """A client that changes the checks between its samples. What was not answered it reports
+    again on a new stream, as it was: it does not know how much of it `ingest` took."""
+
+    def __init__(self) -> None:
+        self.answers: list[Any] = []
+        self.unanswered: Reported | Bundle | None = None
+
+    def report(self, loop: Loop, store: TimeSeriesStore, upto: int = 7) -> None:
+        client = loop.client()
+        while len(self.answers) < upto:
+            if self.unanswered is None:
+                self.unanswered = self._next(store)
+            again = self.unanswered
+            if isinstance(again, Bundle):
+                answer = client.report_bundle(again)
+                assert isinstance(answer, Accepted), answer
+                self.answers.append(answer.lsns)
+            else:
+                ack = client.report(again)
+                assert ack.refused == ()
+                self.answers.append(ack.series)
+            self.unanswered = None
+
+    def _next(self, store: TimeSeriesStore) -> Reported | Bundle:
+        """Each frame from the answers before it, and up to where the audit goes by now."""
+
+        def bundle(*reports: Bundle.Report) -> Bundle:
+            read_up_to = max((entry.lsn for entry in store.audit()), default=0)
+            return Bundle(store.log_id, read_up_to, reports)
+
+        def temp(time: int, value: float) -> LabelledSamples:
+            return LabelledSamples((LabelledSeries((("__name__", "temp"),), ((time, value),)),))
+
+        match len(self.answers):
+            case 0:
+                return bundle(define(HOT_60), define(UP))
+            case 1:
+                return temp(1, 62.0)  # fires
+            case 2:
+                return bundle(define(HOT_65, self.answers[0][0]), define(NEW))
+            case 3:
+                return temp(2, 66.0)
+            case 4:
+                [(hot, _), (_, up)] = self.answers[2], self.answers[0]
+                return bundle(remove("up", up), remove("hot", hot))
+            case 5:
+                return temp(3, 70.0)
+            case _:
+                return bundle(define(HOT_60))  # anew
+
+
+def _served(medium: MemoryMedium, size: int) -> TimeSeriesStore:
+    """A start that is told of no check: those of the log stay as they are."""
+    return open_memory_store(medium, clock=lambda: AT, segment_size=size)
+
+
+# Segments that never fill, and some that roll at every batch of samples.
+_SIZES = [64 << 20, 300]
+
+
+def _operated(path: Path, size: int) -> tuple[list[Any], list[Any]]:
+    """The answers, and every fact of the log, when nothing goes wrong."""
+    medium, operator = MemoryMedium(), _Operator()
+    with _served(medium, size) as store, Loop(store, path) as loop:
+        operator.report(loop, store)
+    facts = Kept.of(medium).events
+    decided = [entry.event for entry in facts if isinstance(entry.event, AlertChanged)]
+    assert len(decided) == 3  # each version of `hot`, and `new`
+    return operator.answers, facts
+
+
+@pytest.mark.parametrize("size", _SIZES, ids=["one segment", "a roll at every batch"])
+def test_a_crash_at_any_write_of_a_stream_of_bundles(path: Path, size: int) -> None:
+    """What was answered is there, what was not is there whole or not at all, and once all is
+    answered the log and the answers are those of a stream that nothing befell."""
+
+    def numbered(answers: list[Any], events: list[Any]) -> tuple[list[Any], list[Any]]:
+        """Each LSN by which of the definitions and removals it is, 0 for none: a roll that a
+        crash prevented comes later, and moves the LSNs after it."""
+        changed = [e.lsn for e in events if isinstance(e.event, (CheckDefined, CheckRemoved))]
+        order = {0: 0} | {lsn: n for n, lsn in enumerate(changed, 1)}
+        lsns = [
+            tuple(map(order.__getitem__, one)) if n % 2 == 0 else one
+            for n, one in enumerate(answers)
+        ]
+        return lsns, [entry.event for entry in events]
+
+    answers, facts = numbered(*_operated(path, size))
+    assert [answers[n] for n in (0, 2, 4, 6)] == [(1, 2), (3, 4), (5, 6), (7,)]
+    operator = _Operator()
+    whole = Counter[str]()
+
+    def scenario(medium: MemoryMedium) -> None:
+        nonlocal operator
+        operator = _Operator()
+        with _served(medium, size) as store, Loop(store, path) as loop:
+            operator.report(loop, store)
+
+    def check(medium: MemoryMedium) -> None:
+        with _served(medium, size) as store, Loop(store, path) as loop:
+            there = {fact.lsn for fact in Kept.of(medium).facts}
+            answered = {lsn for n in (0, 2, 4, 6) for lsn in _lsns(operator.answers, n) if lsn}
+            assert answered <= there, "an accepted fact is gone"
+            expected = list(answers)
+            if isinstance(operator.unanswered, Bundle):
+                more = len(there - answered)
+                assert more in (0, len(operator.unanswered.reports)), "a part of a bundle"
+                whole["all" if more else "nothing"] += 1
+                if more and len(operator.answers) == 4:
+                    expected[4] = (0, 0)  # nothing is there to remove any more
+            operator.report(loop, store)
+        assert numbered(operator.answers, Kept.of(medium).events) == (expected, facts)
+
+    assert for_each_failure(scenario, check, deletes=True) > 10
+    assert whole.keys() == {"all", "nothing"}
+
+
+def _lsns(answers: list[Any], n: int) -> tuple[int, ...]:
+    return answers[n] if n < len(answers) else ()
+
+
+@pytest.mark.parametrize("last", [0, 2, 4, 6])
+def test_killed_after_the_sync_and_before_the_answer_to_a_bundle(path: Path, last: int) -> None:
+    """The bundle is durable and its client does not know: it reports it again on a new
+    stream, is answered with the same LSNs, and nothing is written."""
+    answers, facts = _operated(path, _SIZES[0])
+    medium, operator = MemoryMedium(), _Operator()
+    with _served(medium, _SIZES[0]) as store, Loop(store, path) as loop:
+        operator.report(loop, store, last)
+        loop.settle()
+
+        def dies(_offered: int) -> NoReturn:
+            raise SimulatedCrash
+
+        # On a stream of its own, whose first send is this answer.
+        accept = loop.listener.accept
+
+        def accepted() -> tuple[socket.socket, Any]:
+            connection, address = accept()
+            assert isinstance(connection, Spied)
+            connection.takes = dies
+            return connection, address
+
+        vars(loop.listener)["accept"] = accepted
+        with pytest.raises(SimulatedCrash):
+            operator.report(loop, store, last + 1)
+    assert operator.unanswered is not None
+    after = medium.crash()
+    with _served(after, _SIZES[0]) as store, Loop(store, path) as loop:
+        before = files(after)
+        operator.report(loop, store, last + 1)
+        # The removals are of nothing by now, so they are answered with 0.
+        assert operator.answers[last] == ((0, 0) if last == 4 else answers[last])
+        assert files(after) == before
+        operator.report(loop, store)
+    assert Kept.of(after).events == facts
+
+
 # --- any bytes at all -------------------------------------------------------------------------
 
 
 @given(
     drawn=st.lists(
         st.tuples(
-            st.sampled_from(["labels", "ids", "delivered", "failed"]),
+            st.sampled_from(["labels", "ids", "delivered", "failed", "bundle", "bundle"]),
             st.lists(st.integers(0, 1), min_size=1, max_size=5),
         ),
         min_size=1,
@@ -487,6 +693,8 @@ def test_a_damaged_stream_ends_and_the_process_lives(
     drawn: list[tuple[str, list[int]]], which: int, where: int, byte: int, cuts: list[int]
 ) -> None:
     medium, *ids = seeded()
+    with port_store(copied(medium)) as twin:
+        log_id = twin.log_id
 
     def frame_of(time: int, kind: str, series: list[int]) -> bytes:
         match kind:
@@ -495,6 +703,9 @@ def test_a_damaged_stream_ends_and_the_process_lives(
             case "ids":
                 of = tuple(ids[i] for i in series)
                 return encode(Samples((Block(time, 0, (1.0,) * len(series), of),)))
+            case "bundle":  # a check named twice is refused, and one in force needs no write
+                made_of = [defined((HOT_60, NEW)[i]) for i in series]
+                return framed(BUNDLE, bundled(*made_of, log_id=log_id, read_up_to=0))
             case _:  # of notifications nobody owes: each is refused
                 names = [reports.notification(about=i) for i in series]
                 made = reports.delivered if kind == "delivered" else reports.failed
@@ -520,7 +731,7 @@ def test_a_damaged_stream_ends_and_the_process_lives(
             client.shutdown(socket.SHUT_WR)
         answer, ended = heard(loop, client)
         told = [frame for frame in frames_of(answer) if not isinstance(frame, Owed.Summary)]
-        acks = [frame for frame in told if isinstance(frame, Acknowledged)]
+        acks = [f for f in told if isinstance(f, (Acknowledged, Accepted, Refused))]
         # Acknowledgements, then STREAM_ENDED or nothing.
         for last in told[len(acks) :]:
             assert last is told[-1]
@@ -530,7 +741,19 @@ def test_a_damaged_stream_ends_and_the_process_lives(
         assert len(acks) >= which, "a good frame before the damaged one was lost"
         assert (ended, loop.connections) == (True, 0)
         # What is written is what was acknowledged, no more.
-        facts = acks[-1].up_to if acks else 0
-        refused = sum(len(ack.refused) for ack in acks)
-        assert len(written(store)) - 2 <= facts - refused
+        settled = refused = up_to = 0
+        accepted = set[int]()
+        for ack in acks:
+            reports_of_it, up_to = ack.up_to - up_to, ack.up_to
+            match ack:
+                case Acknowledged():
+                    settled += reports_of_it
+                    refused += len(ack.refused)
+                case Accepted():
+                    accepted |= {*ack.lsns} - {0}
+                    event("a bundle accepted")
+                case _:
+                    event("a bundle refused")
+        assert len(written(store)) - 2 <= settled - refused
+        assert {fact.lsn for fact in Kept.of(medium).facts} == accepted
         assert loop.client().report(labelled(2**62, "z")).refused == ()

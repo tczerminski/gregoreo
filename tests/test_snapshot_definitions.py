@@ -115,7 +115,7 @@ def test_the_section_begins_with_the_newest_end() -> None:
     literal = bytes.fromhex("b004000000000000 01000000 2c01000000000000 9c000000") + UP_DEFINED
     assert len(literal) == 180
     assert payload[-180:] == literal == section(item(300, UP_DEFINED), newest_end=1200)
-    assert payload[0] == 10  # the snapshot's version
+    assert payload[0] == 11  # the snapshot's version
     assert [payload] == sealed(body(literal))
     assert snapshot_codec.decode([payload]) == snapshot
 
@@ -166,7 +166,7 @@ def test_a_snapshot_without_definitions_ends_in_a_count_of_zero() -> None:
     assert (snapshot.definitions, snapshot.newest_end) == ({}, 0)
     [payload] = snapshot_codec.encode(snapshot)
     # Every byte there is, by hand: no config, whose place an earlier version had.
-    assert payload[13:] == bytes.fromhex("0010000000000000") + bytes(4 * 5 + 1 + 4 * 3 + 8 + 4)
+    assert payload[13:] == bytes.fromhex("0010000000000000") + bytes(4 * 4 + 1 + 4 * 3 + 8 + 4)
     assert [payload] == sealed(body(bytes(12)))
     assert snapshot_codec.decode([payload]) == snapshot
 
@@ -570,7 +570,7 @@ def test_a_start_from_a_snapshot_is_one_from_the_whole_log(rolls: int) -> None:
     assert reader.first_snapshot() == empty_snapshot(0)
     assert starts[1:] == list(said)
     before = files(m)
-    verify_log(m, None)
+    verify_log(m)
     assert files(m) == before
 
 
@@ -720,14 +720,14 @@ CONFIG = (
 )
 
 
-@pytest.mark.parametrize("version", [7, 8, 9, 11])
+@pytest.mark.parametrize("version", [7, 8, 9, 10, 12])
 def test_a_log_of_another_snapshot_version_is_refused_by_its_number(
     tmp_path: Path, version: int
 ) -> None:
     start = _rolled_on_disk(tmp_path / "log")
 
     def as_it_was(whole: bytes) -> list[bytes]:
-        if version == 11:
+        if version >= 10:
             return sealed(whole, version)
         # No version before had a newest end: 9 had the section from its COUNT on, 8 the config
         # beside it, and 7 no definitions at all.
@@ -749,7 +749,7 @@ def _refuses_untouched(directory: Path, says: str) -> None:
         DiskMedium(directory, base_of, read_only=True) as medium,
         pytest.raises(WALCorrupted, match=says),
     ):
-        verify_log(medium, None)
+        verify_log(medium)
     assert tree(directory) == before
 
 

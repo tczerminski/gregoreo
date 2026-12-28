@@ -20,7 +20,6 @@ from gregoreo import query
 from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.scraping import ScrapersConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -31,7 +30,7 @@ from gregoreo.query.adapters.cli.explain_cli import (
 )
 from gregoreo.query.application.evidence import EpisodeDelivery, check, evidence
 from gregoreo.query.domain.episodes import Episode, group_key
-from tests.audit_entries import defined, firing, fold, removed
+from tests.audit_entries import WEB, defined, firing, fold, phase, removed
 from tests.check_facts import CPU_80, CPU_80_IDENTITY, CPU_90, CPU_90_IDENTITY
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot, shard_config
 from tests.readers import define, open_explorer
@@ -114,7 +113,8 @@ def test_the_listing_as_json_is_the_check_answer(
         expected = check(explorer.view, "hot", explorer.definition)
     assert json.loads(out) == expected
     assert expected is not None
-    assert expected["definitions"][f"hot@{hot().version}"]["definition"] == hot().definition()
+    [entry] = expected["definitions"]
+    assert (entry["identity"], entry["definition"]) == (f"hot@{hot().version}", hot().definition())
 
 
 # One episode.
@@ -646,12 +646,9 @@ def test_a_redefinition_is_a_step_between_the_rows_it_separates(tmp_path: Path) 
         f"            under {old}: definition not recorded: the audit holds none for {old}",
         f"            under {old}: definition not recorded: the audit holds none for {old}",
     ]
-    # Every identity of the episode with its definition, once, in its own block.
-    block = lines[lines.index("definitions") + 1 : lines.index("facts")]
-    assert block == [
-        f"  {old}  definition not recorded: the audit holds none for {old}",
-        f"  {new}  " + json.dumps(hot(0.9).definition(), separators=(", ", ": ")),
-    ]
+    # The one it opened under, in its own block. The other is named by the fact that closed it.
+    block = lines[lines.index("definition") + 1 : lines.index("facts")]
+    assert block == [f"  {old}  definition not recorded: the audit holds none for {old}"]
     assert "0.9" not in "\n".join(line for line in lines if old in line and "check def" not in line)
 
 
@@ -663,18 +660,22 @@ def test_the_line_of_a_definition_says_what_changed_and_of_a_removal_what_ran() 
         firing(2, cpu, v90),
         defined(3, CPU_80, replaces=1),
         removed(3, cpu, v90),
-        firing(3, cpu, v80, cause=Cause.CHECK_DEFINED),
+        phase(5, cpu, v80),
+        firing(5, cpu, v80),
         removed(9, cpu, v80),
     )
     # Each way that a key of the two may differ, whatever these definitions really hold.
-    known: dict[str, Any] = {
-        CPU_90_IDENTITY: {"debounce": 3, "max_gap": None, "threshold": 0.5},
-        CPU_80_IDENTITY: {"max_gap": 60_000, "independent_by": ["host"], "threshold": 0.9},
+    known: dict[int, Any] = {
+        1: {"debounce": 3, "max_gap": None, "threshold": 0.5},
+        3: {"max_gap": 60_000, "independent_by": ["host"], "threshold": 0.9},
     }
-    [opened] = view.episodes("cpu_high")
-    answer = evidence(view, "cpu_high", opened.group_key, 2, known.get)
-    assert answer is not None
-    [_, change, _, gone] = [row for row in _facts(episode(answer)) if row.startswith("  LSN ")]
+
+    def _last_fact(opening: int) -> str:
+        answer = evidence(view, "cpu_high", group_key(WEB), opening, known.get)
+        assert answer is not None
+        return [row for row in _facts(episode(answer)) if row.startswith("  LSN ")][-1]
+
+    change, gone = _last_fact(2), _last_fact(5)
     assert change == (
         f"  LSN 3  check defined {CPU_80_IDENTITY}, was {CPU_90_IDENTITY} (cause)"
         "  wall time 2025-12-06T05:46:40.000Z"

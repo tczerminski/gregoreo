@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import gregoreo.facts.infrastructure.wal as wal_module
 from bench.alerts import Alerts
+from bench.defining import define
 from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
@@ -177,7 +178,9 @@ def bench_store(
     without checks takes a list too, so that the two write paths differ by the checks alone."""
     alerts = Alerts(decisions.append)
     if mode == "memory":
-        yield TimeSeriesStore(MemoryEventLog(), [*checks, alerts])
+        store = TimeSeriesStore(MemoryEventLog(), [alerts])
+        define(store, checks)
+        yield store
     elif mode in ("wal", "wal-batch"):
         # The one write path, as `ingest` runs it: segments of the default
         # size and the default TTL, on a DiskMedium in a temporary directory.
@@ -193,12 +196,13 @@ def bench_store(
         # Comparing with 2026-12-11 (single file): _timed_sync now also
         # counts the catalog's and the audit's syncs, which that log did not
         # have, so sync_ns and write_ns include them.
-        config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, tuple(checks))
+        config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE)
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
             DiskMedium(d, base_of) as medium,
             open_store(medium, config, lambda: 0, projections=[alerts]) as store,
         ):
+            define(store, checks)
             yield store
     else:
         raise ValueError(f"unknown mode {mode!r}")

@@ -188,17 +188,22 @@ def _read_over_a_torn_tail() -> Driven:
     return driven
 
 
-def test_the_segments_are_refused_until_a_torn_tail_is_cut() -> None:
-    # The active one has no end until then, and an end is part of the answer.
+# What says where the log ends.
+OF_THE_END = ["end", "segments"]
+
+
+@pytest.mark.parametrize("read", OF_THE_END)
+def test_the_end_is_refused_until_a_torn_tail_is_cut(read: str) -> None:
+    # The active segment has no end until then.
     driven = _read_over_a_torn_tail()
-    ask, expected = READS["segments"]
+    ask, expected = READS[read]
     refused(driven, ask, "not recovered yet")
     driven.finish()
     assert ask(driven.log) == expected()
     driven.close()
 
 
-@pytest.mark.parametrize("read", sorted({*KNOWN, *READS} - {"segments"}))
+@pytest.mark.parametrize("read", sorted({*KNOWN, *READS} - {*OF_THE_END}))
 def test_every_other_read_answers_over_a_torn_tail(read: str) -> None:
     driven = _read_over_a_torn_tail()
     ask, expected = (KNOWN | READS)[read]

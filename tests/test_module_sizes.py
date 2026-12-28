@@ -11,7 +11,7 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2220 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2000 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
@@ -33,7 +33,9 @@ The ceilings:
   ingest port asks the store: the labels of a series by its id, and the scrapers
   config in force; then 28 fewer, its size once it stopped keeping the LSN of its newest
   record, which only `ingest`'s own `/status` told; then 60 fewer when it stopped sending what it
-  owes, and only takes reports of it. Its split follows the TLA+ spec;
+  owes, and only takes reports of it; then 220 fewer, a round 2000, once a check began at its
+  definition with no warm-up, and what it does with a bundle had a module of its own
+  (`bundles.py`). Its split follows the TLA+ spec;
 - `log_writer.py`: 909, once the reading of a log (`log_reader.py`), the open
   `.col` (`compaction.py`) and the catalog (`catalog_writer.py`) had left it:
   over the new-module bound, because what stays needs the whole log (what is
@@ -81,7 +83,8 @@ The ceilings:
   `banners.py`, the banners cut out of `fragments.py`: 600 each;
 - `marble_fold.py`, the fold of a diagram cut out of `marbles.py`: 600;
 - every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each;
-- every module of the gateway's hexagon, listed by name: 600 each.
+- every module of the gateway's hexagon, listed by name: 600 each;
+- the modules of `define`, the tool that defines, removes and lists checks: 600 each.
 """
 
 from pathlib import Path
@@ -94,7 +97,7 @@ SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2509 - 226 + 25 - 28 - 60,
+    "gregoreo/ingest/application/store.py": 2509 - 226 + 25 - 28 - 60 - 220,
     "gregoreo/ingest/infrastructure/log_writer.py": 909 + 58 + 3,
     "gregoreo/facts/infrastructure/log_reader.py": 769,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
@@ -108,7 +111,9 @@ SPLIT_DUE = {
 NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
+    "gregoreo/ingest/application/bundles.py",
     "gregoreo/ingest/application/deciding.py",
+    "gregoreo/ingest/application/lives.py",
     "gregoreo/ingest/application/ports.py",
     "gregoreo/ingest/domain/defined_checks.py",
     "gregoreo/ingest/domain/entities.py",
@@ -168,6 +173,14 @@ NEW_MODULES = [
     "gregoreo/gateway/adapters/http/status.py",
     "gregoreo/gateway/adapters/http/text_format.py",
     "gregoreo/gateway/compose.py",
+    # The tool that is a client of the ingest port.
+    "gregoreo/define/source.py",
+    "gregoreo/define/in_force.py",
+    "gregoreo/define/report.py",
+    "gregoreo/define/exchange.py",
+    "gregoreo/define/command.py",
+    # The launcher, which only wires.
+    "gregoreo/__main__.py",
 ]
 
 

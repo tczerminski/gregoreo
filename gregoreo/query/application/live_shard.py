@@ -105,12 +105,9 @@ from gregoreo.query.application.board_watch import BoardWatch, still_overdue
 from gregoreo.query.application.chart import (
     LogMoved,
     LogRefused,
-    Point,
     Selector,
     SeriesAnswer,
-    SeriesLog,
     episode_chart,
-    lead_window,
 )
 from gregoreo.query.application.definitions import ParsedDefinition
 from gregoreo.query.application.evidence import (
@@ -127,6 +124,7 @@ from gregoreo.query.application.evidence import (
 )
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.facts import NOT_FACT_ROWS
+from gregoreo.query.application.judged_samples import JudgedSamples, PlacingLog, judged_samples
 from gregoreo.query.application.placing import sample_places
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
@@ -226,7 +224,7 @@ class ReadShardAnswer(ShardAnswer):
     reader: Reader
 
 
-class PolledLog(SeriesLog, Protocol):
+class PolledLog(PlacingLog, Protocol):
     """The series cache as the poller sees it: a log to read, polled."""
 
     @property
@@ -236,8 +234,6 @@ class PolledLog(SeriesLog, Protocol):
     def doubt(self) -> str | None: ...
 
     def poll(self) -> None: ...
-
-    def last_sample(self, selector: Selector, lsn: int) -> int | None: ...
 
     @property
     def newest(self) -> int | None: ...
@@ -555,10 +551,10 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> ParsedDefinition | None:
-        """An identity's definition from the audit, None when not recorded. For the
+    def definition(self, lsn: int) -> ParsedDefinition | None:
+        """The definition in the fact at `lsn`, None when not recorded. For the
         renderers, as `overdue` is: they run while the lock is held, so it takes none."""
-        return self._explorer.definition(identity)
+        return self._explorer.definition(lsn)
 
     def check(self, name: str) -> CheckAnswer | None:
         with self._lock:
@@ -625,20 +621,17 @@ class LiveShard:
         a fact whose samples can't be read: a page is a display, as a chart is, and the
         fact's title then says the place it has without them."""
 
-        def _last(group: Selector, lsn: int) -> int | None:
+        def _last(group: Selector, lsn: int, since: int) -> int | None:
             try:
-                return self._series.last_sample(group, lsn)
+                return self._series.last_sample(group, lsn, since)
             except LogMoved, LogRefused:
                 return None
 
         return sample_places(evidence, _last)
 
-    def lead_in(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
-        """The episode's series' samples just before its chart's window
-        (chart.py, `lead_window`): what the alert page's marble diagram reads
-        when its wait began before the chart does."""
-        window = lead_window(evidence, chart)
-        return episode_chart(self._series, evidence, None, window, places={})["points"]
+    def judged(self, page: LiveShard.AlertPage, chart: SeriesAnswer) -> JudgedSamples:
+        """The samples that the page's marble diagrams fold (judged_samples.py)."""
+        return judged_samples(self._series, page.evidence, page.check, chart)
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the

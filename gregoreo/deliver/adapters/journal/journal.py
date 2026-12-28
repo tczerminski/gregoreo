@@ -124,7 +124,7 @@ class Journal:
             if notification.sample is not None:
                 series = dict(notification.sample.labels.pairs)
                 value = number(notification.sample.value)
-            elif notification.drop is not None:
+            if notification.drop is not None:
                 series = dict(notification.drop.series.pairs)
             line |= {
                 "group": dict(notification.group.pairs),

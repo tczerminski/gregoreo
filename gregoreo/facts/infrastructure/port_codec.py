@@ -21,7 +21,16 @@ import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
+from itertools import pairwise
 
+from gregoreo.facts.domain.bundle import (
+    BUNDLE_FACTS,
+    MAX_BUNDLE_REPORTS,
+    Accepted,
+    Bundle,
+    BundleRefusal,
+    Refused,
+)
 from gregoreo.facts.domain.checks.check import MAX_NAME_BYTES
 from gregoreo.facts.domain.delivery import (
     MAX_RECEIPTS,
@@ -40,6 +49,8 @@ from gregoreo.facts.domain.port import (
     Block,
     EndCode,
     Frame,
+    FromClient,
+    FromIngest,
     LabelledSamples,
     LabelledSeries,
     ProblemClosed,
@@ -62,6 +73,10 @@ OPENING = b"GREG\x01\0\0\0"
 MAX_TEXT_BYTES = 256
 MAX_TEXTS = 100
 
+# LOG_ID. The log has its own (`event_log.LOG_ID_SIZE`), and this one is not imported from there:
+# a change of the log's format must not change a frame, for the reason the strings are here (above).
+_LOG_ID_SIZE = 16
+
 
 class _Kind(IntEnum):
     """KIND."""
@@ -70,14 +85,23 @@ class _Kind(IntEnum):
     DELIVERED = 2
     DELIVERY_FAILED = 3
     LABELLED_SAMPLES = 4
+    BUNDLE = 5
     ACKNOWLEDGED = 128
     STREAM_ENDED = 129
     PROBLEM_OPEN = 130
     PROBLEM_CLOSED = 131
     OWED = 132
+    ACCEPTED = 133
+    REFUSED = 134
 
 
-_FROM_CLIENT = (_Kind.SAMPLES, _Kind.DELIVERED, _Kind.DELIVERY_FAILED, _Kind.LABELLED_SAMPLES)
+_FROM_CLIENT = (
+    _Kind.SAMPLES,
+    _Kind.DELIVERED,
+    _Kind.DELIVERY_FAILED,
+    _Kind.LABELLED_SAMPLES,
+    _Kind.BUNDLE,
+)
 _FROM_INGEST = tuple(kind for kind in _Kind if kind not in _FROM_CLIENT)
 
 # ABOUT of PROBLEM_OPEN is a place in this tuple. "unknown" is not in it: it is
@@ -115,7 +139,7 @@ def head(first: bytes, *, from_ingest: bool = False) -> Head:
     than the limit is never read. The rest is judged by who reads:
 
     - `ingest` reads what a client sent. KIND is next, and any kind but a client's
-      four is code 2, `ingest`'s own kinds included.
+      five is code 2, `ingest`'s own kinds included.
     - A client reads what `ingest` sent (`from_ingest=True`). KIND is not judged:
       a new kind does not change VERSION and a client skips one it does not know,
       for which it needs LENGTH.
@@ -232,25 +256,56 @@ def decode(head: Head, rest: bytes) -> Frame:
         (at,) = struct.unpack("<q", body.take(8))
         return ReportedFailure(name, at, ErrorValue(body.text(), body.text()))
 
-    def reported[Fact](fact: Callable[[], Fact]) -> tuple[Fact, ...]:
-        """COUNT u32, then that many facts."""
+    def reported[Report](report: Callable[[], Report]) -> tuple[Report, ...]:
+        """COUNT u32, then that many reports."""
         (count,) = struct.unpack("<I", body.take(4))
         # The bounds of a receipt's fields and of an error's texts, and the order of a
-        # group's labels, are the facts' own rules, checked by the facts' types as in
+        # group's labels, are the reports' own rules, checked by their types as in
         # `problem_open`.
         try:
-            return tuple(fact() for _ in range(count))
+            return tuple(report() for _ in range(count))
         except ValueError as refused:
             raise BadFrame(EndCode.BAD_BODY, str(refused)) from None
 
-    def refusal(index: int) -> Refusal:
-        place, code = struct.unpack("<IH", body.take(6))
+    def bundle_report() -> Bundle.Report:
+        # Each field is judged before the next is read, as the page says: a kind of fact
+        # nobody knows is code 2 also where the body ends after it.
+        (kind,) = body.take(1)
+        if kind not in BUNDLE_FACTS:
+            raise BadFrame(EndCode.UNKNOWN_KIND, f"a report of kind {kind} is unknown")
+        traits = BUNDLE_FACTS[Bundle.FactKind(kind)]
+        (replaces,) = struct.unpack("<Q", body.take(8))
+        return Bundle.Report(traits.kind, replaces, body.text(traits.greatest).encode())
+
+    def refusal_code(code: int) -> int:
+        return RefusalCode(code) if code in RefusalCode else code
+
+    def refusal_text(index: int) -> str:
         text = body.text()
         # Refused, not cut: `ingest` cuts what it sends, so a longer text is not
         # from a writer that follows the page.
         if len(text.encode()) > (MAX_TEXT_BYTES if index < MAX_TEXTS else 0):
             raise BadFrame(EndCode.BAD_BODY, f"the text of refusal {index + 1} is too long")
-        return Refusal(place, RefusalCode(code) if code in RefusalCode else code, text)
+        return text
+
+    def refusal(index: int) -> Refusal:
+        place, code = struct.unpack("<IH", body.take(6))
+        return Refusal(place, refusal_code(code), refusal_text(index))
+
+    def bundle_refusal(index: int) -> BundleRefusal:
+        place, code, lsn = struct.unpack("<IHQ", body.take(14))
+        return BundleRefusal(place, refusal_code(code), lsn, refusal_text(index))
+
+    def refused[One: (Refusal, BundleRefusal)](
+        count: int, one: Callable[[int], One]
+    ) -> tuple[One, ...]:
+        """That many refusals. A place of no report, or one told twice, leaves a client to guess
+        what was refused."""
+        refusals: tuple[One, ...] = tuple(one(index) for index in range(count))
+        places = (0, *(refusal.place for refusal in refusals))
+        if any(place <= last for last, place in pairwise(places)):
+            raise BadFrame(EndCode.BAD_BODY, "the places refused do not rise from 1")
+        return refusals
 
     def problem_open() -> ProblemOpen:
         fact, about, at = struct.unpack("<QBq", body.take(17))
@@ -288,10 +343,16 @@ def decode(head: Head, rest: bytes) -> Frame:
             frame = ReportedDelivered(reported(delivery))
         case _Kind.DELIVERY_FAILED:
             frame = ReportedDeliveryFailed(reported(failure))
+        case _Kind.BUNDLE:
+            log_id = body.take(_LOG_ID_SIZE)
+            read_up_to, count = struct.unpack("<QI", body.take(12))
+            if count > MAX_BUNDLE_REPORTS:
+                raise BadFrame(EndCode.BAD_BODY, f"{count} reports, over {MAX_BUNDLE_REPORTS}")
+            frame = Bundle(log_id, read_up_to, tuple(bundle_report() for _ in range(count)))
         case _Kind.ACKNOWLEDGED:
             up_to, series_count, refused_count = struct.unpack("<QII", body.take(16))
             ids = tuple(struct.unpack("<II", body.take(8)) for _ in range(series_count))
-            frame = Acknowledged(up_to, ids, tuple(refusal(i) for i in range(refused_count)))
+            frame = Acknowledged(up_to, ids, refused(refused_count, refusal))
         case _Kind.STREAM_ENDED:
             (code,) = struct.unpack("<H", body.take(2))
             frame = StreamEnded(code, body.text())
@@ -301,6 +362,16 @@ def decode(head: Head, rest: bytes) -> Frame:
             frame = ProblemClosed(*struct.unpack("<Q", body.take(8)))
         case _Kind.OWED:
             frame = Owed.Summary(*struct.unpack("<QQ", body.take(16)))
+        case _Kind.ACCEPTED:
+            up_to, count, zeros = struct.unpack("<QI4s", body.take(16))
+            if any(zeros):
+                raise BadFrame(EndCode.BAD_BODY, "the four bytes after COUNT are not 0")
+            frame = Accepted(up_to, struct.unpack(f"<{count}Q", body.take(8 * count)))
+        case _Kind.REFUSED:
+            up_to, count = struct.unpack("<QI", body.take(12))
+            if count == 0:
+                raise BadFrame(EndCode.BAD_BODY, "a REFUSED that refuses nothing")
+            frame = Refused(up_to, refused(count, bundle_refusal))
         case _:
             raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is unknown")
     if body.left():
@@ -314,9 +385,7 @@ def decode(head: Head, rest: bytes) -> Frame:
     return frame
 
 
-def decode_reported(
-    head: Head, rest: bytes
-) -> Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed:
+def decode_reported(head: Head, rest: bytes) -> FromClient:
     """`decode` for `ingest`, which takes only what a client reports; BadFrame (code 2)
     for any other kind, whatever its body. `head` refuses those before the rest is read;
     here the type says so too."""
@@ -324,21 +393,19 @@ def decode_reported(
     # never false once the kind is a client's.
     if head.kind in _FROM_CLIENT and isinstance(
         frame := decode(head, rest),
-        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed,
+        FromClient,
     ):
         return frame
     raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is not one a client sends")
 
 
-def decode_told(
-    head: Head, rest: bytes
-) -> Acknowledged | StreamEnded | ProblemOpen | ProblemClosed | Owed.Summary | None:
+def decode_told(head: Head, rest: bytes) -> FromIngest | None:
     """`decode` for a client, which reads what `ingest` tells; None for a kind it has to
     skip, whatever its body: one this version does not know, or a client's own."""
     # The `isinstance` is for the type checker, as in `decode_reported`.
     if head.kind in _FROM_INGEST and not isinstance(
         frame := decode(head, rest),
-        Samples | LabelledSamples | ReportedDelivered | ReportedDeliveryFailed,
+        FromClient,
     ):
         return frame
     return None
@@ -350,11 +417,12 @@ def encode(frame: Frame) -> bytes:
     ValueError or struct.error for a frame the page does not allow (an empty block,
     columns of two lengths, a number out of its field, a string over 65,535 bytes,
     a check's name or version over 255, more than 16 receipts, a BODY over the limit,
-    a problem of kind "unknown"). That is a bug of the
-    caller, and sending the bytes would end a stream that other facts share.
+    a problem of kind "unknown", a bundle of more than 4,096 reports, a REFUSED that refuses
+    nothing). That is a bug of the caller, and sending the bytes would end a stream that
+    other reports share.
 
-    Not checked: how the fields agree with each other or with the stream (the places
-    of refusals, a REPLICA with ID 0). That is the caller's.
+    Not checked: how the fields agree with each other or with the stream (that the places
+    of refusals rise, which `decode` asks; a REPLICA with ID 0). That is the caller's.
     """
 
     def text(value: str, most: int = 0xFFFF) -> bytes:
@@ -409,14 +477,23 @@ def encode(frame: Frame) -> bytes:
         at = struct.pack("<q", of.at)
         return b"".join((notification(of.name), at, text(of.error.type), text(of.error.message)))
 
-    def refusal(index: int, of: Refusal) -> bytes:
+    def bundle_report(of: Bundle.Report) -> bytes:
+        content = text(of.content.decode(), BUNDLE_FACTS[of.kind].greatest)
+        return struct.pack("<BQ", of.kind, of.replaces) + content
+
+    def refusal_text(index: int, whole: str) -> bytes:
         # The bounds on the texts are kept here and not by whoever refuses: an
         # acknowledgement then fits a frame whatever the caller gives. The cut may
         # fall inside a character, whose first bytes "ignore" drops; nothing else
         # can be invalid in text that was just encoded.
         room = MAX_TEXT_BYTES if index < MAX_TEXTS else 0
-        cut = of.text.encode()[:room].decode(errors="ignore")
-        return struct.pack("<IH", of.place, of.code) + text(cut)
+        return text(whole.encode()[:room].decode(errors="ignore"))
+
+    def refusal(index: int, of: Refusal) -> bytes:
+        return struct.pack("<IH", of.place, of.code) + refusal_text(index, of.text)
+
+    def bundle_refusal(index: int, of: BundleRefusal) -> bytes:
+        return struct.pack("<IHQ", of.place, of.code, of.lsn) + refusal_text(index, of.text)
 
     def problem_open(problem: Problem, open_alerts: int) -> bytes:
         # `index` raises ValueError for "unknown": the number it was read from is
@@ -449,6 +526,13 @@ def encode(frame: Frame) -> bytes:
             case ReportedDeliveryFailed(failures):
                 count = struct.pack("<I", len(failures))
                 return _Kind.DELIVERY_FAILED, count + b"".join(map(failure, failures))
+            case Bundle(log_id, read_up_to, reports):
+                if len(log_id) != _LOG_ID_SIZE:
+                    raise ValueError(f"a log id of {len(log_id)} bytes")
+                if len(reports) > MAX_BUNDLE_REPORTS:
+                    raise ValueError(f"{len(reports)} reports, over {MAX_BUNDLE_REPORTS}")
+                counted = struct.pack("<QI", read_up_to, len(reports))
+                return _Kind.BUNDLE, b"".join((log_id, counted, *map(bundle_report, reports)))
             case Acknowledged(up_to, ids, refused):
                 counts = struct.pack("<QII", up_to, len(ids), len(refused))
                 pairs = (struct.pack("<II", series_id, replica) for series_id, replica in ids)
@@ -460,6 +544,14 @@ def encode(frame: Frame) -> bytes:
                 return _Kind.PROBLEM_OPEN, problem_open(problem, open_alerts)
             case ProblemClosed(fact):
                 return _Kind.PROBLEM_CLOSED, struct.pack("<Q", fact)
+            case Accepted(up_to, lsns):
+                return _Kind.ACCEPTED, struct.pack(f"<QI4x{len(lsns)}Q", up_to, len(lsns), *lsns)
+            case Refused(up_to, told):
+                if not told:
+                    raise ValueError("a REFUSED that refuses nothing")
+                counted = struct.pack("<QI", up_to, len(told))
+                refusals = (bundle_refusal(i, r) for i, r in enumerate(told))
+                return _Kind.REFUSED, b"".join((counted, *refusals))
             case _:  # OWED, the one frame left: another would have no such fields
                 return _Kind.OWED, struct.pack("<QQ", frame.count, frame.oldest)
 

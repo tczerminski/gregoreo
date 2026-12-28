@@ -22,8 +22,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.phases import PhaseEdge, Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.ingest import open_memory_store
-from tests.stores import memory_events
+from tests.stores import memory_events, open_memory_store
 
 P = SeriesPhase
 

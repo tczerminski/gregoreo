@@ -291,7 +291,6 @@ def test_a_drop_of_series_all_ok_decides_nothing() -> None:
         (P.OK, P.OK, Cause.SAMPLE),
         (P.FIRING, P.FIRING, Cause.SAMPLE),
         (P.OK, P.PENDING, Cause.SERIES_DROPPED),
-        (P.PENDING, P.OK, Cause.CHECK_DEFINED),
     ],
 )
 def test_events_refuse_what_the_table_refuses(

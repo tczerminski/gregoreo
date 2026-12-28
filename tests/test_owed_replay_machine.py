@@ -43,7 +43,7 @@ from tests import restart_tools
 from tests.delivering import delivering
 from tests.drawn_types import rule
 from tests.hypothesis_profiles import examples
-from tests.stores import copied, locked_reader, log_of, memory_events, with_log
+from tests.stores import copied, locked_reader, log_of, memory_events, store_over, with_log
 from tests.test_reported_deliveries import Taking, not_owed, refusals
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -95,7 +95,7 @@ class LiveAndRestarted(RuleBasedStateMachine):
         self.medium, self.receiver = MemoryMedium(), Taking()
         # The model: the newest value of each host, the checks configured, the alerts
         # firing, what is owed, what was owed once, the problem, the log's delivery facts.
-        self.values: dict[str, tuple[float, int]] = {}
+        self.values: dict[str, float] = {}
         self.config: tuple[str, ...] = CONFIGS[0]
         self.open: set[tuple[str, str]] = set()
         self.owed: list[NotificationName] = []
@@ -114,14 +114,14 @@ class LiveAndRestarted(RuleBasedStateMachine):
         log = LogWriter(medium, 512, new_reader=locked_reader(full_read=full_read))
         checks = [_check(key) for key in self.config]
         return with_log(
-            delivering(TimeSeriesStore(log, checks, lambda: 7), receiver, lambda: 7), log, medium
+            delivering(store_over(log, checks, lambda: 7), receiver, lambda: 7), log, medium
         )
 
     # --- the model -----------------------------------------------------------------------
 
     def _decide(self, key: str, host: str, lsn: int) -> None:
         name, threshold = CHECKS[key]
-        above = self.values[host][0] > threshold
+        above = self.values[host] > threshold
         if above != ((key, host) in self.open):
             (self.open.add if above else self.open.discard)((key, host))
             group = Labels.of({"host": host})
@@ -176,7 +176,7 @@ class LiveAndRestarted(RuleBasedStateMachine):
         lsns = self.store.append_batch(batch).lsns
         for (host, value), lsn in zip(moved.items(), lsns, strict=True):
             assert lsn is not None
-            self.values[host] = value, lsn
+            self.values[host] = value
             for key in self.config:
                 self._decide(key, host, lsn)
         self._turn(takes)
@@ -252,15 +252,14 @@ class LiveAndRestarted(RuleBasedStateMachine):
             self._reach("a restart past a roll")
         self.store.close()
         self.medium = self.medium.crash()
-        starts = sorted(int(n[4:24]) for n in self.medium.names() if n.startswith("wal/"))
         before, self.config = self.config, config
         self.receiver = Taking(takes)
         self.store = self._opened(self.medium, self.receiver)
         if set(before) != set(config):
-            self._apply_config(before, config, starts[-2:][0])
+            self._apply_config(before, config)
         self._turn(takes)
 
-    def _apply_config(self, before: tuple[str, ...], config: tuple[str, ...], hot: int) -> None:
+    def _apply_config(self, before: tuple[str, ...], config: tuple[str, ...]) -> None:
         # The fact that ended a check, or defined it, is the newest of its name.
         at = {
             r.event.check: r.lsn
@@ -276,10 +275,6 @@ class LiveAndRestarted(RuleBasedStateMachine):
             self.gone += of_it
             self.owed.append(NotificationName(check.name, check.version, None, at[check.name]))
             self.open = {(k, host) for k, host in self.open if k != key}
-        for key in set(config) - set(before):
-            for host, (_, lsn) in self.values.items():
-                if lsn >= hot:
-                    self._decide(key, host, at[CHECKS[key][0]])
 
     # --- what holds after each -----------------------------------------------------------
 

@@ -33,13 +33,45 @@ A check is told by two kinds, each at the wall-clock time of its fact:
 
 - `check_defined`: the `identity` defined; `change`, what it did to the version that ran before
   (`from`, `to`, `difference`: a list of `key`, `before`, `after`, `absent`; `note`), null where none
-  ran; and `again`, true where the check had this definition before it was removed;
+  ran; and `again`, true where the check had this definition, byte for byte, before it was removed;
 - `check_removed`: the `identity` removed. A version that another one replaced has no such row.
 
 A decision's `cause`, and a closed episode's, is `sample`, `defined check`, `dropped series` or
 `removed check`. A check's state is `live`, `quarantined` or `removed`.
 An alert's `facts` have `role` too
 ([ADR 0086](../../../docs/adr/0086-a-checks-removal-is-a-fact-that-cites-its-definition.md)).
+
+An alert's `definition` is the one it opened under, or null where the audit holds none
+([ADR 0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
+
+```json
+{
+  "lsn": 198,
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot",
+    "matcher": {
+      "__name__": "temp"
+    },
+    "threshold": 0.9,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null,
+    "independent_by": [
+      "host"
+    ]
+  },
+  "note": null
+}
+```
+
+- `lsn`: of the fact that defined it;
+- `note`: why a definition of other semantics is not interpreted, else null.
+
+A check's `definitions` is a list, one for each identity of its name: the same keys and the `identity`.
+Of an identity whose bytes were defined more than once `lsn` is the newest. One that the audit holds no definition
+of has null for `lsn` and `definition`, and a `note` that says so.
 
 A static file asked for by its
 current version is sent with a year's `immutable` cache; asked without it,

@@ -3,15 +3,19 @@
 The place is the time of the newest sample before a fact, by the order of the log
 (tests/test_where_a_closing_stands.py). Nothing that `query` holds in memory has that order, so
 a segment is read. The bound is counted here: one read for a fact, however often its alert is
-looked at, and no lock held meanwhile. A log that can't be read costs the place, not the page.
+looked at, and no lock held meanwhile. The definition of the alert may be one more such fact, for
+no diagram folds what was before it, and the opening another, for no sample before it is the
+alert's: that one is read for each fact that the alert places by it. A log that can't be read costs
+the place, not the page.
 """
 
 import sys
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -56,13 +60,13 @@ class _Series(SeriesCache):
 
     def __init__(self, follower: _Follower) -> None:
         super().__init__(follower)
-        self.asked: list[int] = []
+        self.asked: list[tuple[Any, ...]] = []
         self.selector: Callable[[Selector], Selector] = lambda selector: selector
 
     @override
-    def last_sample(self, selector: Selector, lsn: int) -> int | None:
-        self.asked.append(lsn)
-        return super().last_sample(self.selector(selector), lsn)
+    def last_sample(self, selector: Selector, lsn: int, *more: Any, **named: Any) -> int | None:
+        self.asked.append((selector, lsn, *more, *named.items()))
+        return super().last_sample(self.selector(selector), lsn, *more, **named)
 
 
 @contextmanager
@@ -94,7 +98,7 @@ def shard(tmp_path: Path) -> Shard:
     return shard
 
 
-def test_the_log_is_read_once_for_each_fact_that_stopped_the_check(shard: Shard) -> None:
+def test_the_log_is_read_for_the_facts_that_stopped_the_check_and_not_again(shard: Shard) -> None:
     shard.quarantine("hot")
     shard.samples(0.63)
     shard.define("hot", 0.85)
@@ -104,13 +108,18 @@ def test_the_log_is_read_once_for_each_fact_that_stopped_the_check(shard: Shard)
         page = page_of(live, where)
         facts = answer_of(live, f"/api{where}")["facts"]
         [quarantined] = [row["lsn"] for row in facts if row["kind"] == "check_quarantined"]
-        [_, (_, defined, _)] = shard.written()
-        assert sorted(follower.reads) == [(0, quarantined), (0, defined)]
+        [(_, opened_under, _), (_, defined, _)] = shard.written()
+        read = [lsn for _, lsn in follower.reads]
+        opened = int(where.rpartition("/")[2])
+        # An answer is kept for each question. The quarantine and the closing both ask what was
+        # before the opening too, and a diagram asks of its one series what they ask of the group.
+        assert max(Counter(read).values()) <= 2
+        assert {*read} - {opened_under, opened} == {quarantined, defined}
         # The page again, also once the log went on: what was before a fact stays.
         assert page_of(live, where) == page
         shard.samples(0.7)
         page_of(caught_up(live), where)
-        assert len(follower.reads) == 2
+        assert [lsn for _, lsn in follower.reads] == read
 
 
 def test_a_page_asks_once_for_the_place_of_each_fact(shard: Shard) -> None:
@@ -123,8 +132,10 @@ def test_a_page_asks_once_for_the_place_of_each_fact(shard: Shard) -> None:
         where = _alert(live)
         assert series.asked == []
         page_of(live, where)
-        assert len(series.asked) == 2
-        assert len(set(series.asked)) == 2
+        assert len(series.asked) == len(set(series.asked))
+        [(_, opened_under, _), _] = shard.written()
+        opened = int(where.rpartition("/")[2])
+        assert len({lsn for _, lsn, *_ in series.asked} - {opened_under, opened}) == 2
 
 
 def test_pages_asked_at_once_each_have_their_own_place(shard: Shard) -> None:
@@ -191,11 +202,14 @@ def test_a_retention_that_comes_while_a_place_is_asked_for_costs_the_place(shard
                 ]
 
 
-def test_an_alert_that_a_sample_closed_reads_nothing(shard: Shard) -> None:
+def test_an_alert_that_a_sample_closed_has_no_place_to_read(shard: Shard) -> None:
+    """What may be read is what was before its definition, and once."""
     shard.samples(0.1)
     with _served(shard.data) as (live, follower):
         page_of(live, _alert(live))
-        assert follower.reads == []
+        page_of(live, _alert(live))
+        [(_, opened_under, _)] = shard.written()
+        assert follower.reads in ([], [(0, opened_under)])
 
 
 def test_nothing_waits_for_the_read_of_a_place(shard: Shard) -> None:

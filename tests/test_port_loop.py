@@ -17,6 +17,7 @@ from typing import Any, NoReturn, override
 import pytest
 
 from gregoreo.facts.domain import ScrapingLeaderChanged
+from gregoreo.facts.domain.bundle import Bundle
 from gregoreo.facts.domain.port import (
     Acknowledged,
     Block,
@@ -32,9 +33,11 @@ from gregoreo.facts.infrastructure.port_codec import OPENING, encode
 from gregoreo.ingest.adapters.port import port_server, serving
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import Compactor
+from tests.check_facts import UP
 from tests.medium_tools import segments
-from tests.port_client import NO_FACTS, PortClient, labelled, socket_directory
+from tests.port_client import NO_REPORTS, PortClient, labelled, socket_directory
 from tests.port_serving import frames_of, received, written
+from tests.reported_kinds import define
 from tests.serving import Exited, closes_of, exited
 from tests.stores import events_from, log_of, medium_of, open_test_store, read_segment
 
@@ -171,8 +174,9 @@ def test_the_clients_and_the_compaction_all_go_on(path: Path) -> None:
     assert compacted_at[0] < frames, "the compaction waited for the clients"
 
 
+@pytest.mark.parametrize("what", ["samples", "a bundle"])
 def test_a_log_that_fails_under_a_frame_ends_the_process_with_no_acknowledgement(
-    path: Path, caplog: pytest.LogCaptureFixture
+    path: Path, caplog: pytest.LogCaptureFixture, what: str
 ) -> None:
     medium = MemoryMedium()
     store = open_test_store(medium)
@@ -185,21 +189,25 @@ def test_a_log_that_fails_under_a_frame_ends_the_process_with_no_acknowledgement
         raise Exited
 
     def script() -> Script:
-        clients.append(_connected(path, OPENING + encode(NO_FACTS)))
+        clients.append(_connected(path, OPENING + encode(NO_REPORTS)))
         yield from _rounds(3)
         assert received(clients[0])[0], "the first frame was never acknowledged"
         medium.fail_after(1)
-        clients[0].sendall(encode(labelled(1, "a")))
+        bundle = Bundle(store.log_id, 0, (define(UP),))
+        clients[0].sendall(encode(bundle if what == "a bundle" else labelled(1, "a")))
         yield from _rounds(ROUNDS)
 
     port = _port(store, path)
-    with pytest.raises(Exited):
-        _serve(store, script, port, fail_stop=fail_stop)
-    [client] = clients
-    assert (received(client), stops, closes) == ((b"", False), [True], [])
-    assert [r.levelno for r in caplog.records].count(logging.CRITICAL) == 1
-    client.close()
-    port.close()  # what the end of the process does
+    try:
+        with pytest.raises(Exited):
+            _serve(store, script, port, fail_stop=fail_stop)
+        [client] = clients
+        assert (received(client), stops, closes) == ((b"", False), [True], [])
+        assert [r.levelno for r in caplog.records].count(logging.CRITICAL) == 1
+    finally:
+        for client in clients:
+            client.close()
+        port.close()  # what the end of the process does
 
 
 def _rounds(count: int) -> Script:

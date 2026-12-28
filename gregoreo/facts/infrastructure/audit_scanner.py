@@ -31,8 +31,7 @@ class AuditScanner:
     at most one fact, first, then only the decisions it caused, each
     after the one before in delivery order: several decisions of one
     sample, a drop's closings, a definition's closing of the version before
-    it and its announcements. A
-    removal that stands first at its LSN is the fact itself, and decides
+    it. A removal that stands first at its LSN is the fact itself, and decides
     nothing more. So a repeated entry, a fact twice, or a decision without
     its cause is damage.
 
@@ -110,8 +109,7 @@ class AuditScanner:
 
             The store audits a sample's decisions as the WAL records them (docs/adr/0049),
             where the decoder holds an alert change to the phase change before it, so a
-            transition without one is damage. A drop's or a definition's transition is
-            derived and needs none."""
+            transition without one is damage. A drop's transition is derived and needs none."""
             if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
                 return True
             previous = self._previous
@@ -137,11 +135,6 @@ class AuditScanner:
                             and decision.version != defined.version
                         )
                     return fact is decision
-                case TransitionEntry(cause=Cause.CHECK_DEFINED):
-                    return (
-                        isinstance(fact, CheckDefinedEntry)
-                        and f"{decision.check}@{decision.version}" == fact.defined.identity
-                    )
                 case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
                     return fact is None
                 case (

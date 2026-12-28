@@ -29,6 +29,7 @@ from gregoreo.facts.domain import CheckQuarantined, Sample
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.definition import CheckDefined, CheckRemoved
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.definitions_kept import Kept, records
 from tests.sized_checks import matcher_for
@@ -64,6 +65,14 @@ class Breaks(Check):
         return super().evaluate(current, sample)
 
 
+class BreaksAtOnce(Check):
+    """Raises at the first series it is told of: as it begins."""
+
+    @override
+    def apply(self, entry: Recorded) -> None:
+        raise ZeroDivisionError
+
+
 def _checks(count: int, threshold: float = 0.5, kind: type[Check] = Check) -> list[Check]:
     return [kind(Name(f"c{n:04}"), WATCHED, threshold) for n in range(count)]
 
@@ -76,6 +85,10 @@ def _greatest(count: int) -> list[Check]:
 
 def _breaking(count: int) -> list[Check]:
     return _checks(count, kind=Breaks)
+
+
+def _breaking_at_once(count: int) -> list[Check]:
+    return _checks(count, kind=BreaksAtOnce)
 
 
 def _half_breaking(count: int) -> list[Check]:
@@ -102,11 +115,11 @@ def _broken(count: int, checks: Callable[[int], list[Check]] = _breaking) -> Mem
     return medium
 
 
-def _poisoned(_: int) -> MemoryMedium:
+def _sampled(_: int) -> MemoryMedium:
     """The sample is there before any check."""
     medium = MemoryMedium()
     with open_test_store(medium, [], None, lambda: 1_000) as store:
-        store.append(WATCHED, 1, POISON)
+        store.append(WATCHED, 1, 1.0)
     return medium
 
 
@@ -134,7 +147,7 @@ STARTS: dict[str, tuple[Callable[[int], MemoryMedium], Callable[[int], list[Chec
     ),
     "all redefined": (_with_all, lambda count: _checks(count, 0.6)),
     "all removed": (_with_all, lambda _: []),
-    "all break as they warm up": (_poisoned, _breaking),
+    "all break as they begin": (_sampled, _breaking_at_once),
     "the quarantines replayed": (_broken, _breaking),
     "half quarantined, the others fired": (
         lambda count: _broken(count, _half_breaking),
@@ -216,6 +229,6 @@ def test_the_starts_are_what_they_are_called() -> None:
         out = [entry.lsn for entry in kept.events if holds(entry, CheckQuarantined)]
         assert len(out) == small
         assert (max(out) < kept.heads[-2:][0]) is (name == "the quarantines in a snapshot")
-    medium = heads["all break as they warm up"]
-    with open_test_store(medium, _breaking(small), None, lambda: 1_000) as store:
+    medium = heads["all break as they begin"]
+    with open_test_store(medium, _breaking_at_once(small), None, lambda: 1_000) as store:
         assert len(store.quarantined) == small

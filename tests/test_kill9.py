@@ -52,6 +52,7 @@ from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefine
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.background import in_background
+from tests.given_checks import give
 from tests.ingest_process import Gateway, IngestProcess
 from tests.kill_rule import (
     ANSWER_S,
@@ -62,6 +63,7 @@ from tests.kill_rule import (
     sent_batches,
     write_config,
 )
+from tests.proc import until
 from tests.stores import disk_events, holds
 
 KILLS = 20
@@ -75,6 +77,7 @@ STARTUP_KILLS = {3, 8, 13, 18}
 # a start (a child takes a while), which waiting would rule out.
 COL_KILLS = {5, 11, 16}
 SEED = 20261212
+PAUSES = 10  # of the sender, for a new `.col`, at most: one is enough but on a slow machine
 WAIT_S = 30.0  # for a `.col` to appear: only ever reached when the test fails
 
 
@@ -120,11 +123,21 @@ def decisions_whole(kill: int, data: Path, out: dict[str, Any]) -> None:
     out["decided"] = out.get("decided", 0) + len(found)
 
 
-def _until_a_new_col(data: Path, process: IngestProcess, before: set[str]) -> None:
+def _to_compact(data: Path) -> bool:
+    """Whether a segment waits for its `.col`: the active one and the newest closed one do not."""
+    return sum(name.endswith(".seg") for name in os.listdir(data / "wal")) > 2
+
+
+def _a_new_col(data: Path, process: IngestProcess, before: set[str]) -> bool:
+    """Waits for a `.col` not in `before`; False once none can come, as nobody sends."""
     deadline = time.monotonic() + WAIT_S
     while not set(_cols(data)) - before:
+        if not _to_compact(data):
+            # Looked at again: the last one may have become a `.col` between the two looks.
+            return bool(set(_cols(data)) - before)
         assert time.monotonic() < deadline, f"no .col in {WAIT_S} s: {''.join(process.lines)}"
         time.sleep(0.01)
+    return True
 
 
 @pytest.mark.process
@@ -133,6 +146,7 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
+    give(config, data, CHECK)
     rng = random.Random(SEED)
     out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
@@ -182,12 +196,23 @@ def test_kill9_at_random_points_recovers(tmp_path: Path, gateway: Gateway) -> No
                     # one, always the next to compact, is then always at its
                     # TTL and gone before its child opens it (56 builds in a
                     # row, in 30 s, on 6 CPUs under 12 busy loops).
-                    stop.set()
-                    sending.result(ANSWER_S + 5)
-                    _until_a_new_col(data, process, cols_before)
-                    stop.clear()
-                    first = len(out["sent"])
-                    sending = in_background(sent_batches, gateway, process, kill, first, stop, out)
+                    # The last batch before the pause may still delete the
+                    # one whose child is starting, and leave none to compact:
+                    # then it sends until there is one, and pauses again.
+                    for _ in range(PAUSES):
+                        stop.set()
+                        sending.result(ANSWER_S + 5)
+                        made = _a_new_col(data, process, cols_before)
+                        stop.clear()
+                        first = len(out["sent"])
+                        sending = in_background(
+                            sent_batches, gateway, process, kill, first, stop, out
+                        )
+                        if made:
+                            break
+                        until(lambda: sending.done() or _to_compact(data), "one to compact")  # noqa: B023 (called at once)
+                    else:
+                        raise AssertionError(f"no .col in {PAUSES} pauses of the sender")
                 process.kill9()
             finally:
                 stop.set()

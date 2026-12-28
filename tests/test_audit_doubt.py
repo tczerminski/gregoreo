@@ -251,7 +251,7 @@ def test_the_process_waits_for_an_audit_it_cannot_read(
         frames = len(peer.frames)
     if times == 1:
         assert (lines, frames) == ([0, 2, 2], 1)
-        assert_journaled(journal, config, fired, resolved)
+        assert_journaled(journal, fired, resolved)
     else:
         assert (lines, frames) == ([0, 0, 0], 0)
         assert journal.read_bytes() == b""

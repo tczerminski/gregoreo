@@ -3,7 +3,12 @@
 - Status: Accepted; amended 2026-12-26: `ingest` writes the fact and decides by it, and
   `ConfigApplied` is gone; amended 2026-12-27 by
   [0087](0087-a-bundle-of-reported-facts-is-one-record.md): the record is a bundle's, a definition
-  cites the one it replaces, and a start writes as many facts to a record as fit
+  cites the one it replaces, and a start writes as many facts to a record as fit; amended 2026-12-27
+  by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): `Entities.judge` decides
+  which fact a report is, and all definitions together have a limit of bytes;
+  amended 2026-12-27 by
+  [0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md):
+  a definition announces nothing; amended 2026-12-28 by it too: a start writes neither fact
 - Date: 2026-12-26
 - Amends: [0031](0031-audit-log.md) (a removed check's entry has a time, format 4),
   [0040](0040-compacted-segments.md) (a check subscribed again gets no older section back),
@@ -61,6 +66,12 @@ There is no state "removed": a removed name and one never seen take the same fac
 for a quarantined check either. The quarantine is a problem's lifecycle (ADR 0038), and a
 quarantined check can be redefined or removed like any other.
 
+> Amended 2026-12-27 by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md):
+> `define` and `remove` are gone. `Entities.judge` decides for a bundle, and asks `DefinedChecks` for
+> the event (`event`). A client names a check to remove by its name and the LSN of the definition in
+> force, which does what the version did below: a removal sent twice ends nothing defined in between.
+> The first and the third rule stand.
+
 `define` and `remove` decide which fact a request is, and `apply` alone changes the state, live and
 at a replay. Three rules of theirs are decisions:
 
@@ -68,7 +79,9 @@ at a replay. Three rules of theirs are decisions:
   definition (canonical JSON within the limits, a name, a semantics number: that gives the name),
   and answers None before `check_of`. A
   client that lost its acknowledgement sends the same bytes again, and they may be of semantics
-  the release no longer implements: refusing them would refuse what is running.
+  the release no longer implements: refusing them would refuse what is running. (Amended
+  2026-12-28 by ADR [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): those are
+  refused. Such a check does not run.)
 - **A removal names the version too.** By name alone, a removal sent twice would end what
   somebody defined between the two.
 - **`apply` trusts nothing.** It refuses a removal of a name not defined, of a version not in
@@ -137,6 +150,11 @@ A read finds only what it reads. For a definition below the first segment read, 
   definition in force.
 
 ### At most 100,000 checks, asked only on the way in
+
+> Amended 2026-12-27 by [0088](0088-the-port-takes-bundles-and-no-fact-is-accepted-twice.md): beside
+> the count, all definitions in force together may have 33,554,432 bytes, so a client cannot bring
+> the snapshot to the 1.6 GB below. Both limits are asked by `room`, of the state that a bundle would
+> leave, and by neither `apply` nor `restore`.
 
 Every definition in force is in the snapshot that each segment begins with, so their number has to
 be bounded. At 250 bytes each:
@@ -303,7 +321,11 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
   a removal cites.
 - **What closed an alert in wall time stands, on the page, at the last sample of the alert's group
   before it in the log**, or at the data-time fact before it when that is later. A quarantine on no
-  sample does too. An alert that fires steadily has no fact for as long as it does: by the facts alone
+  sample does too. (Amended 2026-12-27: only a sample from the alert's opening on counts, by the log's
+  order. An older one of a series whose clock is ahead kept the alert on, on the page, past its last
+  sample. It takes one more read of a segment, up to the opening. The answer kept is still one time: one for each
+  series of the group took 0.9 MB for each fact at 10,000 series. So a segment is read again when two
+  facts ask what was before the same opening.) An alert that fires steadily has no fact for as long as it does: by the facts alone
   it ended where it opened. Options: the fact's own time (another clock), an LSN kept with every
   sample in memory (half as much again for the hot tail), or a read of one segment by the log's order
   when the page is asked for, its answer kept (chosen). Cost: the picture changes when retention
@@ -329,3 +351,13 @@ Both have the head of every row (`lsn`, `at`, `clock`, `position`, and in an ale
 - A removal reaches the projections a definition reaches: neither an observer nor a check.
 - Reading a log keeps the name and version of each `CheckDefined` it met, in memory, until it
   ends.
+
+## Amended 2026-12-27: a definition announces nothing
+
+"An announcement's cause is the definition" is of the past: no store announces an alert any more (ADR
+[0089](0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)). The cause is gone from the formats, and its code, 1, is given to no other. A quarantine still comes right after the
+record with the definition it is about, now for one reason: the audit must not show a check defined and
+be silent that it was out.
+
+The alert that was owed for ever after two cuts and a config that came back cannot arise. A definition
+decides the same whichever start reads it.

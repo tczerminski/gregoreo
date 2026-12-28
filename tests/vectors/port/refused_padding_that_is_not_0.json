@@ -1,0 +1,6 @@
+{
+  "name": "refused padding that is not 0",
+  "from": "ingest",
+  "bytes": "1f 00 00 00 86 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 0f 00 b0 04 00 00 00 00 00 00 03 00 6f 6c 64 01",
+  "ends_with": 4
+}

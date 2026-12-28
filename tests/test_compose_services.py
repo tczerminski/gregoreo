@@ -11,10 +11,14 @@ from typing import Any
 import pytest
 
 from gregoreo.deliver.compose import ACKNOWLEDGEMENT_TIMEOUT
+from tests.checks_tool import Tool, never, port_over
 from tests.test_ci_partition import parse
 
+UP = {"type": "threshold", "name": "up", "matcher": {"__name__": "up"}, "threshold": 0.5}
 COMPOSE = Path(__file__).resolve().parent.parent / "compose.yaml"
 PROCESSES = {"ingest", "gateway", "query", "deliver"}
+DEFINE = "define"
+"""The command that a person runs: no process, and started by no `up`."""
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +38,7 @@ def test_a_volume_has_one_writer(services: dict[str, Any]) -> None:
     # Of the data, `ingest` alone. And `gateway` connects to the socket: it has no reason
     # to remove or replace it.
     writers: dict[str, set[str]] = {}
-    for name in PROCESSES:
+    for name in (*PROCESSES, DEFINE):
         for mount in services[name]["volumes"]:
             source, _, *mode = mount.split(":")
             if mode != ["ro"]:
@@ -85,9 +89,11 @@ def test_the_processes_run_from_one_image(services: dict[str, Any]) -> None:
     # Each with an image of its own, `docker compose run query` would build a new `query`
     # and leave the old `ingest`: two versions over one log. And the name is the project's,
     # or two worktrees would share it.
-    images = {services[name]["image"] for name in PROCESSES}
+    images = {services[name]["image"] for name in (*PROCESSES, DEFINE)}
     assert images == {"${COMPOSE_PROJECT_NAME}-runtime"}
-    assert [name for name in sorted(PROCESSES) if "build" in services[name]] == ["ingest"]
+    assert [name for name in sorted((*PROCESSES, DEFINE)) if "build" in services[name]] == [
+        "ingest"
+    ]
 
 
 def test_no_process_runs_an_image_older_than_the_tree(services: dict[str, Any]) -> None:
@@ -95,11 +101,11 @@ def test_no_process_runs_an_image_older_than_the_tree(services: dict[str, Any]) 
     # that image, as no registry has it, and bring `ingest` up first, which builds it.
     starts = {
         name: (services[name]["pull_policy"], services[name].get("depends_on"))
-        for name in PROCESSES
+        for name in (*PROCESSES, DEFINE)
     }
     assert starts == {
         "ingest": ("build", None),
-        **dict.fromkeys(PROCESSES - {"ingest"}, ("never", ["ingest"])),
+        **dict.fromkeys({*PROCESSES, DEFINE} - {"ingest"}, ("never", ["ingest"])),
     }
 
 
@@ -122,4 +128,39 @@ def test_a_port_is_published_on_the_loopback_only(services: dict[str, Any]) -> N
 
 def test_a_bare_up_starts_gregoreo_and_not_the_gates(services: dict[str, Any]) -> None:
     profiles = {name: service.get("profiles") for name, service in services.items()}
-    assert profiles == dict.fromkeys(PROCESSES) | {"gates": ["dev"], "dev": ["dev"]}
+    assert profiles == dict.fromkeys(PROCESSES) | {
+        "gates": ["dev"],
+        "dev": ["dev"],
+        DEFINE: ["tools"],
+    }
+
+
+def test_define_is_given_a_verb_and_the_files_of_checks(
+    services: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `docker compose run --rm define define /checks/cpu_high.json`: what is typed after the
+    # service's name follows its entrypoint, and the data and the socket are where they are for
+    # `ingest`. It is run here with those places made in a directory of the test's. The files of
+    # checks have a directory of their own and the config is not there: `ingest` refuses a
+    # config with `checks` in it, and shard.json beside them would be taken for a check.
+    service = services[DEFINE]
+    assert "command" not in service
+    assert service["entrypoint"][:4] == ["python", "-m", "gregoreo", "checks"]
+    assert sorted(service["volumes"]) == [
+        "./checks:/checks:ro",
+        "data:/data:ro",
+        "port:/run/gregoreo:ro",
+    ]
+    given = service["entrypoint"][4:]
+    assert "/data" in given
+    assert "/run/gregoreo/port" in given
+    tool = Tool(tmp_path, tmp_path / "data", capsys)
+    with port_over(tool.data) as port:
+        here = {"/data": tool.data, "/run/gregoreo/port": port.path}
+        typed = [here.get(one, one) for one in given]
+        file = tool.file("up.json", UP)
+        ran = tool.run(*typed, "define", file, clock=port.clock, sleep=never)
+        assert (ran.code, ran.err) == (0, [])
+        assert tool.run(*typed, "list", clock=never, sleep=never).out == [
+            ran.out[0].removeprefix("defined ")
+        ]

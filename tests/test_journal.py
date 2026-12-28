@@ -131,22 +131,11 @@ def test_a_sample_transition_is_one_line_with_every_key(tmp_path: Path) -> None:
     assert raw.decode() == line_of(entry, (40960, 0))
 
 
-def test_a_definition_s_announcement_has_no_series_and_no_value(tmp_path: Path) -> None:
-    entry = TransitionEntry(
-        170, "hot", VERSION, Labels.of({}), Alert.State.OK, Alert.State.FIRING, 5_000,
-        Cause.CHECK_DEFINED, None, None,
-    )  # fmt: skip
-    raw = _one_line(tmp_path, entry, (34, 2))
-    line = json.loads(raw)
-    assert (line["cause"], line["series"], line["value"]) == ("check_defined", None, None)
-    assert raw.decode() == line_of(entry, (34, 2))
-
-
 @pytest.mark.parametrize("doc", ["deliver/docs/journal.md", "facts/docs/checks.md"])
 def test_the_docs_name_each_cause_that_a_line_may_have(doc: str) -> None:
     text = (ROOT / "gregoreo" / doc).read_text(encoding="utf-8")
     [named] = re.findall(r"`cause`:\s(.*?)\.\s", text, flags=re.DOTALL)
-    assert set(re.findall(r"`(\w+)`", named)) == {"sample", "check_defined", "series_dropped"}
+    assert set(re.findall(r"`(\w+)`", named)) == {"sample", "series_dropped"}
 
 
 def test_a_dropped_series_closing_names_the_dropped_series(tmp_path: Path) -> None:

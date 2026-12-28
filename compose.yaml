@@ -1,8 +1,9 @@
 # gregoreo on one host, a container per process (ADR 0081), to try it out:
 #   docker compose up       with the config in ./config (README.md, "Quick start")
 # Make ./config first. Where it is missing, compose makes an empty one, and `ingest`
-# runs with the defaults and no checks, without a word: it cannot tell an empty
-# directory from one that was never there.
+# runs with the defaults, without a word: it cannot tell an empty directory from one
+# that was never there. No check is in it (ADR 0089): a fresh shard has none, and a
+# client of the ingest port, whose socket is in the volume `port`, defines them.
 #
 # Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
 # Linux only:
@@ -17,7 +18,7 @@
 # per worktree. Cost: each worktree fills its own uv cache once.
 
 x-gregoreo: &gregoreo
-  # One image for the four, so after an `up` they do not differ in version. Only
+  # One image for all of them, so after an `up` they do not differ in version. Only
   # `ingest` builds it.
   # Options: `build` on each with no `image` (an image per service: `docker compose run
   # query` would build a new `query` beside an old `ingest`), `build` on each with this
@@ -171,6 +172,24 @@ services:
       - data:/data:ro
     ports:
       - 127.0.0.1:9091:9091
+
+  # No process: the command that defines, removes and lists checks, for a person to run
+  # beside the others. In a profile, so that no `up` starts it:
+  #   docker compose run --rm define define /checks/cpu_high.json
+  # The places are options before the verb, so what is typed after the service's name is the
+  # verb and the rest (gregoreo/define/README.md). All read-only: it writes no file, and
+  # checks reach the log through the socket.
+  define:
+    <<: *gregoreo
+    profiles: [tools]
+    depends_on: [ingest]
+    entrypoint: [python, -m, gregoreo, checks, --data, /data, --socket, /run/gregoreo/port]
+    volumes:
+      # The files of checks, and not ./config: that is `ingest`'s, which refuses one with
+      # `checks` in it.
+      - ./checks:/checks:ro
+      - data:/data:ro
+      - port:/run/gregoreo:ro
 
   deliver:
     <<: *gregoreo

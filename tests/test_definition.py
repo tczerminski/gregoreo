@@ -18,7 +18,6 @@ from bench.rules import make_rules
 from bench.workload import Workload
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples
-from gregoreo.ingest.application.config import load_config
 from tests.check_facts import (
     CPU_80,
     CPU_80_IDENTITY,
@@ -383,17 +382,6 @@ def test_the_validator_agrees_with_the_reference(drawn: tuple[str, bytes]) -> No
     taken = accepted(data)
     event(f"{fault}: {'accepted' if taken else 'refused'}")
     assert taken == is_definition(data)
-
-
-# --- what a config loads --------------------------------------------------------------
-
-
-def test_what_a_config_loads_ingest_accepts() -> None:
-    checks = load_config(FIXTURES / "before-deliver-reported" / "config").checks
-    assert [check.name for check in checks] == ["hot"]
-    for check in checks:
-        assert isinstance(check, Check)
-        assert check_of(canonical(check)).identity == check.identity
 
 
 def test_what_the_benchmarks_run_ingest_accepts() -> None:

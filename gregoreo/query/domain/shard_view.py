@@ -14,10 +14,9 @@ What it holds, and the rule for each:
   defines nothing named it), quarantined while some identity of it has an
   open quarantine.
 - **Alerts, as episodes.** An episode is one alert (check name, group) from
-  the FIRING that opens it to the transition or removal that closes it.
-  A version change inside it (the old identity's CheckRemovedEntry, then the
-  new one announcing FIRING with Cause.CHECK_DEFINED, at one LSN) continues it: the
-  alert never stopped firing, only its definition changed.
+  the FIRING that opens it to the transition, definition or removal that
+  closes it. It has one definition, the one in force where it opened: another
+  one closes it, and the samples after that open the next (docs/adr/0089).
 - **Deliveries, matched exactly.** A Delivery names the decision it delivered
   by (check, version, group, lsn), so it joins the episode holding that
   decision; a removal's (group None) joins every episode that removal
@@ -37,8 +36,8 @@ What it holds, and the rule for each:
   the facts that explain it: the scraping leader changes while it was open (often
   why it closed), a quarantine of its identity while it was open (it was
   quarantined there: the check is blind), the DeliveryFailed that names one of its
-  decisions and the DeliveryRestored that ended it, and the definition that opened it,
-  closed it or changed its version.
+  decisions and the DeliveryRestored that ended it, and the definition that
+  closed it.
 - **The timeline**: the facts that belong to no check and no alert, and the
   shard-wide ones an episode also shows (scraping leader changes, delivery's
   problem facts).
@@ -104,7 +103,7 @@ class ShardView:
     write it came in (its reader says the offset of each write); ask the rest.
 
     Assumes an audit the scanner accepted (AuditScanner: SOURCE_LSN never goes
-    down, at one LSN the fact, then its closings, then its announcements):
+    down, at one LSN the fact, then its closings):
     what is valid is the scanner's to decide, once. An LSN that goes down is refused
     by `Owed`, once the rest of the entry is folded: such a view is not to be used.
     """
@@ -132,13 +131,10 @@ class ShardView:
         self._open: dict[tuple[str, Labels], EpisodeRecord] = {}
         # identity -> group -> open episode: what a removal closes.
         self._open_by_identity: dict[str, dict[Labels, EpisodeRecord]] = {}
-        # (check name, group) -> its newest episode: what a version change continues.
-        self._newest: dict[tuple[str, Labels], EpisodeRecord] = {}
         self._by_address: dict[tuple[str, str, int], EpisodeRecord] = {}
         # A decision's name -> its episode: what a delivery joins.
         self._decisions: dict[NotificationName, EpisodeRecord] = {}
-        # A removal's name -> the episodes it closed or a version change
-        # continued: what its delivery joins.
+        # A closing's name -> the episodes it closed: what its delivery joins.
         self._removals: dict[NotificationName, list[EpisodeRecord]] = {}
         # Each notification told to each receiver (None: to nobody) -> where it is
         # held, so an at-least-once repeat is folded into it (`also_at`), not dropped.
@@ -236,13 +232,7 @@ class ShardView:
             case CheckDefinedEntry():
                 self._lives.defined(_held(entry))
             case TransitionEntry():
-                # Defined here: only a transition entry pays for the closures.
-                def _unhold(episode: EpisodeRecord) -> None:
-                    """Take an open episode out of its identity's: it closes, or moves to
-                    another."""
-                    held = self._open_by_identity[f"{episode.check}@{episode.version}"]
-                    del held[episode.group]
-
+                # Defined here: only a transition entry pays for the closure.
                 def _transition() -> None:
                     name, group = entry.check, entry.group
                     identity = f"{name}@{entry.version}"
@@ -250,44 +240,28 @@ class ShardView:
                     episode = self._open.get((name, group))
                     if entry.to_state is Alert.State.FIRING:
                         if episode is None:
-                            episode = self._newest.get((name, group))
-                            # A version change: the old identity's removal closed it at
-                            # this LSN, and the new one announces FIRING. Only a
-                            # definition's announcement can share a closing's LSN (a
-                            # sample's LSN holds lifecycle edges and transitions, never a
-                            # closing), so the LSN says it.
-                            if episode is None or episode.closing != (entry.lsn, "defined"):
-                                episode = EpisodeRecord(
-                                    name, entry.version, group, group_key(group), entry
-                                )
-                                self._episodes.setdefault(name, []).append(episode)
-                                self._newest[(name, group)] = episode
-                                self._by_address[(name, episode.key, episode.opening_lsn)] = episode
-                                if (
-                                    entry.cause is Cause.CHECK_DEFINED
-                                    and check.definition is not None
-                                ):
-                                    # What opened it, before the opening. An episode that
-                                    # goes on has it already, from the closing before.
-                                    episode.facts.append(check.definition)
-                            episode.closing = None
+                            # The definition in force, unless it is another version's: a
+                            # subscribed check is defined by no fact.
+                            running = check.definition
+                            judged_by = (
+                                running.entry.lsn
+                                if running is not None
+                                and running.entry.defined.identity == identity
+                                else None
+                            )
+                            episode = EpisodeRecord(
+                                name, entry.version, group, group_key(group), entry, judged_by
+                            )
+                            self._episodes.setdefault(name, []).append(episode)
+                            self._by_address[(name, episode.key, episode.opening_lsn)] = episode
                             self._open[(name, group)] = episode
-                        else:
-                            _unhold(episode)
-                        episode.version = entry.version
-                        self._open_by_identity.setdefault(identity, {})[group] = episode
-                    elif episode is None or entry.cause is Cause.CHECK_DEFINED:
-                        # OK for an alert the audit holds no episode of: the check's. A
-                        # definition announces OK only for an identity new to it, whose known
-                        # state comes from Delivered (a subscribed check's FIRING the audit
-                        # never held); an alert the audit holds open is of an identity
-                        # already applied, which announces nothing. So a CHECK_DEFINED OK never
-                        # meets an open episode, and if one did it would be kept here,
-                        # beside it, rather than close it with a cause it doesn't name.
+                            self._open_by_identity.setdefault(identity, {})[group] = episode
+                    elif episode is None:
+                        # OK for an alert the audit holds no episode of: the check's.
                         check.facts.append(_held(entry))
                         return
                     else:
-                        _unhold(episode)
+                        del self._open_by_identity[identity][group]
                         del self._open[(name, group)]
                         dropped = entry.cause is Cause.SERIES_DROPPED
                         episode.closing = (entry.lsn, "drop" if dropped else "sample")
@@ -298,9 +272,7 @@ class ShardView:
             case CheckRemovedEntry():
                 # The closing of the version before, or the check's removal: which one it is
                 # says what closed its alerts (check_lives.py). The definition that closed
-                # them explains it, in the episode before the closing; options were that
-                # definition only where the alert goes on under it (one that it closed would
-                # not show why) or every closing (this).
+                # them explains it, in the episode before the closing.
                 removal = _held(entry)
                 closed_by = self._lives.removed(removal)
                 identity = f"{entry.check}@{entry.version}"
@@ -418,6 +390,11 @@ class ShardView:
     def before(self, lsn: int) -> CheckLives.Before:
         """What there was before the definition at `lsn`, one of `check_facts`."""
         return self._lives.before(lsn)
+
+    def definitions(self, check: str) -> list[tuple[str, int | None]]:
+        """The definitions of a check that a fact named, by identity in the order first named:
+        (identity, LSN of its newest fact), the LSN None for an identity no fact defined."""
+        return self._lives.definitions(check)
 
     def check_facts(self, check: str) -> tuple[AuditEntry, ...]:
         """The check's own facts, in audit order: its definitions, its

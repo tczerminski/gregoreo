@@ -17,6 +17,7 @@ from gregoreo.facts.domain import (
     OutOfOrderSample,
     Sample,
     SampleConflict,
+    SeriesDefined,
     SeriesId,
     TimeOutOfRange,
     TooFarInFuture,
@@ -33,7 +34,7 @@ from gregoreo.facts.domain.scraping import (
     MissingReplicaLabel,
     ScrapingScratchpad,
 )
-from gregoreo.ingest.domain.label_rules import DuplicateLabelName, NoMetricName
+from gregoreo.ingest.domain.label_rules import DuplicateLabelName, NoMetricName, bound_labels
 from gregoreo.ingest.domain.registry import RecordScratchpad
 
 # The port's table of refusals (gregoreo/facts/docs/port.md, ACKNOWLEDGED), by the
@@ -62,11 +63,11 @@ _CODES: dict[type[Exception], RefusalCode] = {
 
 
 def refusal_code(error: Exception) -> RefusalCode:
-    """The port's code for a refused fact's error; TypeError for one that is no
+    """The port's code for a refused report's error; TypeError for one that is no
     refusal of the table.
 
-    No code stands for "something else": a client never sends a refused fact
-    again, so a bug reported to it as a refusal would lose the fact in silence.
+    No code stands for "something else": a client never sends a refused report
+    again, so a bug told to it as a refusal would lose the report in silence.
     """
     code = _CODES.get(type(error))
     if code is None:
@@ -215,13 +216,17 @@ def admit[Encoded](
             continue
         if change is not None:
             events = [change, *events]
-        # Decided last, once nothing but the encoder can refuse the sample:
+        # Decided last, once nothing but its size can refuse the sample:
         # its decisions are part of its unit, so a unit too big for a record
         # with them refuses the sample, and the decisions are undone with it.
         if decide is not None:
             events = [*events, *decide(events, series)]
         try:
-            encoded.append(encode(events))
+            encoding = encode(events)
+            # After the encoder, which says what else is wrong with the labels, and only as
+            # they define a series: a sample of one that is there has passed.
+            if any(isinstance(event, SeriesDefined) for event in events):
+                bound_labels(series)
         except ValueError as error:
             registry.undo()  # its definition must not be used by later samples
             scraping.undo()  # nor its election or takeover
@@ -229,6 +234,7 @@ def admit[Encoded](
                 undo()  # nor its decisions
             rejected.append((index, error))
             continue
+        encoded.append(encoding)
         # The sample as stored, which a change's audit entry carries as its
         # cause: the WAL event holds neither its labels nor its value.
         accepted.append((index, events, DecidingSample(series, value)))

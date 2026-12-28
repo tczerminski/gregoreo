@@ -118,7 +118,7 @@ def test_restart_mid_stream_loses_and_duplicates_nothing(
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(down_at, up_at + 1)) <= set(values), "the scrapes while down are missing"
     assert_acked_are_in_the_wal(gregoreo, contents)
-    assert_events(contents, {"CheckDefined": 1})  # the restart, on the same config, wrote none
+    assert_events(contents, {"CheckDefined": 1})  # the restart wrote none
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
 

@@ -252,7 +252,7 @@ def test_each_question_is_asked_of_ingest_anew() -> None:
     with scripted(ingest) as front:
         answers = [front.ask("GET", path).status for path in ["/status"] * 4 + ["/health"]]
     assert answers == [200, 503, 503, 200, 503]
-    assert ingest.sent == [Samples(())] * 5  # a frame of no facts each
+    assert ingest.sent == [Samples(())] * 5  # a frame of no reports each
 
 
 @pytest.mark.parametrize("path", ["/health", "/status"])

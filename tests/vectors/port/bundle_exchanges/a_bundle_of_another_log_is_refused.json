@@ -1,0 +1,77 @@
+{
+  "name": "a bundle of another log is refused",
+  "given": {
+    "log_id": "a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af",
+    "defined": "11 11 00 00 00 00 00 00"
+  },
+  "steps": [
+    {
+      "says": "The client read the audit of another log, say of a data directory that was made again since.",
+      "client": [
+        {
+          "kind": "OPENING",
+          "bytes": "47 52 45 47 01 00 00 00"
+        },
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "OWED",
+          "bytes": "10 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        },
+        {
+          "kind": "REFUSED",
+          "bytes": "27 00 00 00 86 00 00 00 01 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 14 00 00 00 00 00 00 00 00 00 0b 00 61 6e 6f 74 68 65 72 20 6c 6f 67 00"
+        }
+      ]
+    },
+    {
+      "says": "A bundle of no reports says nothing of a log, so it is accepted whatever its LOG_ID and READ_UP_TO.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "1c 00 00 00 05 00 00 00 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 00"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACCEPTED",
+          "bytes": "10 00 00 00 85 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        }
+      ]
+    },
+    {
+      "says": "The id is this log's, but the client has read further than this log goes: it read one that this is an older copy of. So that was another log too, and the code is the same.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af ff ff ff ff ff ff ff ff 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "REFUSED",
+          "bytes": "2f 00 00 00 86 00 00 00 02 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 14 00 00 00 00 00 00 00 00 00 13 00 74 68 65 20 6c 6f 67 20 65 6e 64 73 20 62 65 66 6f 72 65 00"
+        }
+      ]
+    },
+    {
+      "says": "With the id of this log and an LSN that it has reached the definition is written.",
+      "client": [
+        {
+          "kind": "BUNDLE",
+          "bytes": "b8 00 00 00 05 00 00 00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d"
+        }
+      ],
+      "ingest": [
+        {
+          "kind": "ACCEPTED",
+          "bytes": "18 00 00 00 85 00 00 00 03 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 11 11 00 00 00 00 00 00"
+        }
+      ]
+    }
+  ]
+}

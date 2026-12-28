@@ -1,0 +1,17 @@
+{
+  "name": "bundle a check defined",
+  "from": "client",
+  "bytes": "b8 00 00 00 05 00 00 00 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 00 00 00 91 00 7b 22 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 6d 61 74 63 68 65 72 22 3a 7b 22 5f 5f 6e 61 6d 65 5f 5f 22 3a 22 75 70 22 7d 2c 22 6d 61 78 5f 67 61 70 22 3a 6e 75 6c 6c 2c 22 6e 61 6d 65 22 3a 22 75 70 22 2c 22 72 65 73 6f 6c 76 65 5f 64 65 62 6f 75 6e 63 65 22 3a 6e 75 6c 6c 2c 22 73 65 6d 61 6e 74 69 63 73 22 3a 31 2c 22 74 68 72 65 73 68 6f 6c 64 22 3a 30 2e 35 2c 22 74 79 70 65 22 3a 22 74 68 72 65 73 68 6f 6c 64 22 7d",
+  "means": {
+    "kind": "BUNDLE",
+    "log_id": "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f",
+    "read_up_to": 0,
+    "reports": [
+      {
+        "fact_kind": 1,
+        "replaces": 0,
+        "definition": "{\"debounce\":null,\"matcher\":{\"__name__\":\"up\"},\"max_gap\":null,\"name\":\"up\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":0.5,\"type\":\"threshold\"}"
+      }
+    ]
+  }
+}

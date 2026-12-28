@@ -1,0 +1,6 @@
+{
+  "name": "accepted a byte after the kind that is not 0",
+  "from": "ingest",
+  "bytes": "18 00 00 00 85 01 00 00 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 84 03 00 00 00 00 00 00",
+  "ends_with": 4
+}
