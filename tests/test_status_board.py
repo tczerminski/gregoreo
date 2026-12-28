@@ -27,6 +27,7 @@ import itertools
 import json
 import math
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -48,6 +49,7 @@ from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
+from tests.alert_diagrams import every
 from tests.audit_entries import (
     DOWN,
     V1,
@@ -514,7 +516,7 @@ def _redefined_page(tmp_path: Path) -> str:
         "points": [(1_000, 0.95), (2_000, 0.5)],
         "beyond_retention": False,
     }
-    return episode_page(found, chart, unsent=(), places={})
+    return episode_page(found, chart, samples=every(chart["points"]), unsent=(), places={})
 
 
 def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board: Board) -> None:
@@ -2236,7 +2238,16 @@ def test_a_gap_right_after_the_first_column_breaks_the_input_line_there(board: B
     known = decisions_of(board.checks["patient"][0], alert["evidence"]["group_key"])
     # The last above, the four below that resolve it; not the one after the gap.
     (t, above), *below = alert["chart"]["points"][-6:-1]
-    found = tree(diagrams(alert["evidence"], [(t - 75_000, above), *below], known, unsent=()))
+    found = tree(
+        diagrams(
+            alert["evidence"],
+            [(t - 75_000, above), *below],
+            known,
+            unsent=(),
+            whole=False,
+            lsns=range(sys.maxsize),
+        )
+    )
     [resolve] = [
         d
         for d in found.tagged("svg")
@@ -2266,7 +2277,16 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> No
     evidence: EvidenceAnswer = e.copy()
     evidence["definition"] = exact
     known = decisions_of(board.checks["patient"][0], e["group_key"])
-    found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
+    found = tree(
+        diagrams(
+            evidence,
+            alert["chart"]["points"],
+            known,
+            unsent=(),
+            whole=False,
+            lsns=range(sys.maxsize),
+        )
+    )
     [resolve] = [
         d
         for d in found.tagged("svg")
@@ -2339,7 +2359,16 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board:
     evidence: EvidenceAnswer = e.copy()
     evidence["definition"] = longer
     known = decisions_of(board.checks["slow"][0], e["group_key"])
-    found = tree(diagrams(evidence, alert["chart"]["points"], known, unsent=()))
+    found = tree(
+        diagrams(
+            evidence,
+            alert["chart"]["points"],
+            known,
+            unsent=(),
+            whole=False,
+            lsns=range(sys.maxsize),
+        )
+    )
     wide = [
         d for d in found.tagged("svg") if "marbles" in d.classes() and "data-phone" not in d.attrs
     ]
@@ -2370,7 +2399,11 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
     chart = alert["chart"] | {"note": note}
-    page = tree(episode_page(alert["evidence"], chart, ASSETS, unsent=(), places={}))
+    page = tree(
+        episode_page(
+            alert["evidence"], chart, ASSETS, samples=every(chart["points"]), unsent=(), places={}
+        )
+    )
     drawn = charts(page)
     assert len(drawn) == 2
     for svg in drawn:
@@ -2391,7 +2424,9 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     e = alert["evidence"]
     opening = e["opened"]["inputs"][0]
     chart = alert["chart"] | {"points": [(opening["timestamp"], opening["value"])]}
-    page = tree(episode_page(e, chart, ASSETS, unsent=(), places={}))
+    page = tree(
+        episode_page(e, chart, ASSETS, samples=every(chart["points"]), unsent=(), places={})
+    )
     assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
     assert page.by_id("marbles").having("data-empty")
 

@@ -1,8 +1,12 @@
 """The marble diagrams of an alert, as its page draws them."""
 
+import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from gregoreo.query.application.chart import Point
+from gregoreo.query.application.judged_samples import JudgedSamples
 from gregoreo.query.domain.episodes import group_key
 from tests.board_tools import Node, tree
 from tests.explain_store import GROUP_A
@@ -12,6 +16,12 @@ KEY = group_key(GROUP_A)
 
 type Column = tuple[str, str, str, str]
 """A sample's value, count, phase and notification."""
+
+
+def every(points: Iterable[Point]) -> JudgedSamples:
+    """These samples, for a test of what else is on the page: the check judged all of them, and
+    maybe some before them."""
+    return JudgedSamples(list(points), whole=False, lsns=range(sys.maxsize))
 
 
 def drawn_in(section: Node, edge: str) -> tuple[str, list[Column]] | None:

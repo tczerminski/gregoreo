@@ -9,6 +9,7 @@ A diagram shows up to two samples after its decision. It shows them by its own r
 where the check changed: past that, it would tell a notification that the audit does not have.
 """
 
+import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -190,7 +191,7 @@ def test_a_rule_that_is_not_recorded_is_not_replaced_by_another_one(
         assert found is not None
         with query_of(data) as live:
             points = caught_up(live).chart(found)["points"]
-        section = tree(diagrams(found, points, {}, ()))
+        section = tree(diagrams(found, points, {}, (), whole=False, lsns=range(sys.maxsize)))
         rules = {check.identity: f"threshold {at}" for at, check in ((0.8, LOW()), (0.9, HIGH()))}
         if found["identity"] in {check.identity for check in known}:
             drawn = drawn_in(section, "open")
@@ -325,8 +326,22 @@ def test_a_diagram_ends_at_the_alerts_own_closing_when_no_other_decision_is_give
     with query_of(data) as live:
         answer = caught_up(live).alert("hot", KEY, found["opened"]["lsn"])
     assert answer is not None
-    section = tree(diagrams(answer, points, {}, ()))
+    section = tree(diagrams(answer, points, {}, (), whole=False, lsns=range(sys.maxsize)))
     assert columns_in(section, "open") == "0.1 OK . | 0.85 FIRE ●"
+
+
+def test_a_diagram_that_does_not_reach_its_decision_is_not_drawn(tmp_path: Path) -> None:
+    """The audit has the opening, so these samples are not those that the check judged."""
+    data = tmp_path / "data"
+    _run(data, ([LOW], [0.1, 0.85]))
+    [(_, found)] = alerts_of(data)
+    with query_of(data) as live:
+        answer = caught_up(live).alert("hot", KEY, found["opened"]["lsn"])
+    assert answer is not None
+    points = [(1_000, 0.1), (2_000, 0.7)]
+    section = tree(diagrams(answer, points, {}, (), whole=False, lsns=range(sys.maxsize)))
+    assert drawn_in(section, "open") is None
+    assert len(withheld_in(section)) == 1
 
 
 @pytest.mark.parametrize(

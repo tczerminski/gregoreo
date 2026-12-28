@@ -307,6 +307,13 @@ STORIES: dict[str, tuple[list[Step], str, str | None]] = {
         f"{CLOSED} | 0.2 . OK .",
         "0.9 . FIRE ● | 0.1 . OK ○ | 0.2 . OK .",
     ),
+    # No sample closed it. The diagram ends at the last decision, or it would show an alert that is
+    # still on.
+    "removed while it was on": (
+        [_up(0.5), *_core_0((0, 0.1), (5, 0.9), (10, 0.9)), REMOVED, *_core_0((15, 0.9))],
+        FIRED,
+        None,
+    ),
     # The core that comes back is another series: the last sample before the removal is of that
     # one, and by its clock it is before all that the first one had.
     "dropped, back by a clock behind, then removed": (
@@ -324,6 +331,26 @@ def test_no_sample_is_drawn_that_the_check_did_not_judge(tmp_path: Path, story: 
     assert _line(section, "open") == opening
     assert _line(section, "resolve") == resolving
     assert withheld_in(section) == []
+
+
+def test_a_nan_in_a_wait_is_not_where_it_began(tmp_path: Path) -> None:
+    """It says nothing of the series: the count stays as it was."""
+    wait = _core_0((0, 0.1), (5, 0.9), (10, math.nan), (15, 0.9), (20, 0.9))
+    [page] = _after(tmp_path / "data", [_up(0.5, Samples(3)), *wait])
+    told = "0.1 . OK . | 0.9 1 PEND . | NaN 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
+    assert _line(page.section, "open") == told
+
+
+def test_a_value_at_the_threshold_is_not_above_it(tmp_path: Path) -> None:
+    """The wait before the opening begins after it, and the one before the closing with it."""
+    steps = [
+        _up(0.5, None, Samples(2)),
+        *_core_0((0, 0.1), (5, 0.5), (10, 0.9), (15, 0.5), (20, 0.1)),
+    ]
+    [page] = _after(tmp_path / "data", steps)
+    closing = "0.9 . FIRE ● | 0.5 1 RESOLV . | 0.1 . OK ○"
+    assert _line(page.section, "open") == f"0.5 . OK . | {closing}"
+    assert _line(page.section, "resolve") == closing
 
 
 def test_nothing_after_the_closing_is_drawn_when_a_start_could_not_run_the_check(
@@ -541,8 +568,11 @@ def test_a_wait_may_begin_where_a_window_that_is_read_does(tmp_path: Path, first
     assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
 
 
-def _kept(data: Path, steps: Sequence[tuple[int, float] | bytes]) -> tuple[Page, int]:
-    """The only alert after samples of core 0, by their seconds, and definitions. Each
+KEPT = [(0, 5, 0.9), (0, 15, 0.9), (0, 45, 0.9)]
+
+
+def _kept(data: Path, steps: Sequence[tuple[int, int, float] | bytes]) -> tuple[Page, int]:
+    """The only alert after samples (the core, the second, the value) and definitions. Each
     sample ends a segment, and one that is 42 s old is deleted. With it, where the log begins."""
     now = [WALL]
     with open_disk_store(
@@ -557,9 +587,9 @@ def _kept(data: Path, steps: Sequence[tuple[int, float] | bytes]) -> tuple[Page,
             if isinstance(step, bytes):
                 change(store, {"up": step})
                 continue
-            second, value = step
+            core, second, value = step
             now[0] = WALL + second * 1_000
-            store.append({"__name__": "up", "host": "a", "core": "0"}, now[0], value)
+            store.append({"__name__": "up", "host": "a", "core": str(core)}, now[0], value)
             store.roll_and_retain()
     with open_series_cache(data) as cache:
         (oldest, _), *_ = cache.layout().entries
@@ -571,7 +601,7 @@ def test_a_wait_whose_beginning_is_past_retention_is_not_drawn(tmp_path: Path) -
     """The first sample is deleted by the time the last one is written, and the rest alone would
     be a wait long enough."""
     wait = _up(0.5, Duration(20_000))
-    page, oldest = _kept(tmp_path / "data", [wait, (0, 0.9), (5, 0.9), (15, 0.9), (45, 0.9)])
+    page, oldest = _kept(tmp_path / "data", [wait, (0, 0, 0.9), *KEPT])
     assert page.answer["definition"]["lsn"] < oldest
     assert page.answer["opened"]["at"] == WALL + 45_000
     assert _line(page.section, "open") is None
@@ -582,9 +612,18 @@ def test_a_wait_whose_beginning_is_past_retention_is_not_drawn(tmp_path: Path) -
 def test_what_retention_took_from_before_the_definition_is_not_missed(tmp_path: Path) -> None:
     """The check judged none of it. The log has the definition, and all that came after it."""
     wait = _up(0.5, Duration(20_000))
-    page, oldest = _kept(tmp_path / "data", [(0, 0.9), wait, (5, 0.9), (15, 0.9), (45, 0.9)])
+    page, oldest = _kept(tmp_path / "data", [(0, 0, 0.9), wait, *KEPT])
     assert 0 < oldest <= page.answer["definition"]["lsn"]
     assert page.answer["opened"]["at"] == WALL + 45_000
+    assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
+    assert withheld_in(page.section) == []
+
+
+def test_a_series_that_began_after_what_retention_took_has_its_beginning(tmp_path: Path) -> None:
+    """The definition is deleted, and a sample of the other core. Of this one nothing is."""
+    wait = _up(0.5, Duration(20_000))
+    page, oldest = _kept(tmp_path / "data", [wait, (1, 0, 0.1), *KEPT])
+    assert page.answer["definition"]["lsn"] < oldest
     assert _line(page.section, "open") == "0.9 1 PEND . | 0.9 2 PEND . | 0.9 . FIRE ●"
     assert withheld_in(page.section) == []
 

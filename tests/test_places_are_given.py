@@ -17,6 +17,7 @@ from gregoreo.query.application.chart import chart_window, episode_chart
 from gregoreo.query.application.evidence import EvidenceAnswer
 from gregoreo.query.application.placing import placed
 from gregoreo.query.application.strips import episode_strip, events, state_spans
+from tests.alert_diagrams import every
 from tests.test_fragments import CHART
 from tests.test_strips import fixture_evidence
 
@@ -27,7 +28,11 @@ CALLS: dict[str, tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = {
     "events": (events, (FOUND, FACTS, {}), {}),
     "state_spans": (state_spans, (FOUND, FACTS, 0, 500), {}),
     "episode_strip": (episode_strip, (FOUND, 0, 500, 800), {}),
-    "episode_page": (episode_page, (FOUND, CHART), {"unsent": [FOUND["opened"]["lsn"]]}),
+    "episode_page": (
+        episode_page,
+        (FOUND, CHART),
+        {"samples": every(CHART["points"]), "unsent": [FOUND["opened"]["lsn"]]},
+    ),
     "chart_window": (chart_window, (FOUND, None), {}),
 }
 

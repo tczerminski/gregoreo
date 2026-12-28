@@ -11,6 +11,7 @@ from pathlib import Path
 from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.page_parts import alert_href
+from tests.alert_diagrams import every
 from tests.board_tools import Node, one, tree
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.stores import open_disk_store
@@ -86,7 +87,7 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert found["closed"]["clock"] == "wall", found["closed"]
-    page = tree(episode_page(found, CHART, unsent=(), places={}))
+    page = tree(episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={}))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
     assert closing.attrs.get("data-clock") == "wall", closing.attrs
@@ -106,4 +107,7 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
         assert found is not None
     assert found["closed"] is not None, found["closed"]
     assert (found["closed"]["clock"], found["closed"]["at"]) == ("wall", WALL), found["closed"]
-    _status_says_no_duration(tree(episode_page(found, CHART, unsent=(), places={})), "a removal")
+    _status_says_no_duration(
+        tree(episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={})),
+        "a removal",
+    )

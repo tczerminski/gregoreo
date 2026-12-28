@@ -28,6 +28,7 @@ from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.fact_text import words
 from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.shard_view import ShardView
+from tests.alert_diagrams import every
 from tests.audit_entries import WEB, delivered, delivery
 from tests.board_tools import one, tree
 from tests.explain_store import WALL, A, Nobody, Receipts, hot
@@ -66,7 +67,7 @@ def _fired(data: Path, receiver: Receipts | Nobody) -> tuple[int, EvidenceAnswer
     with explored(data) as explorer:
         episode = only_episode(explorer)
         found = explain(explorer, episode)
-        page = episode_page(found, CHART, unsent=(), places={})
+        page = episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={})
     return lsn, found, page
 
 
@@ -250,7 +251,8 @@ def test_a_receiver_told_twice_is_one_row_that_says_so(data: Path) -> None:
     assert _receivers(found["deliveries"]) == TOLD
     assert [len(d["also_at"]) for d in found["deliveries"]] == [1, 1]
     titles = re.findall(
-        r"<title>(delivered [^<]*)</title>", episode_page(found, CHART, unsent=(), places={})
+        r"<title>(delivered [^<]*)</title>",
+        episode_page(found, CHART, samples=every(CHART["points"]), unsent=(), places={}),
     )
     assert titles
     assert all("sent 2 times" in title for title in titles), titles

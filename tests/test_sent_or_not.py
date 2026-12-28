@@ -464,6 +464,16 @@ def test_a_page_is_not_made_without_what_was_not_sent(render: Callable[..., str 
     assert signature(render).parameters["unsent"].default is Parameter.empty
 
 
+@pytest.mark.parametrize(
+    ("render", "given"), [(episode_page, "samples"), (diagrams, "whole"), (diagrams, "lsns")]
+)
+def test_a_diagram_is_not_made_without_what_the_check_judged(
+    render: Callable[..., str], given: str
+) -> None:
+    """Left out, it would be drawn of samples that nobody says the check judged."""
+    assert signature(render).parameters[given].default is Parameter.empty
+
+
 @pytest.mark.parametrize(("receiver", "marks"), [(Switch(), ["no", "no"]), (Receipts(), [])])
 def test_one_closing_is_of_every_episode_it_closed(
     receiver: Receipts, marks: list[str], tmp_path: Path
