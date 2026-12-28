@@ -102,7 +102,7 @@ def episode_page(
     decisions: Mapping[int, Decision] = {},
     unsent: Collection[int],
     newest: int | None = None,
-    samples: JudgedSamples | None = None,
+    samples: JudgedSamples,
     places: Mapping[int, int],
     stream: str | None = None,
 ) -> str:
@@ -115,9 +115,8 @@ def episode_page(
     `newest`, the newest sample time the log holds, where an
     open episode's chart ends (left out: the chart answer's own end, which
     may reach past the log's newest sample, `fitted`); `samples`, those
-    that the diagrams fold (judged_samples.py). Left out, the chart's;
-    a diagram whose wait began before them is then not
-    drawn (marbles.py, the honesty guard). `places`: where the group's samples put the
+    that the diagrams fold (judged_samples.py): no default, as the chart's
+    are not all judged. `places`: where the group's samples put the
     wall-time facts (placing.py, `sample_places`). `stream`: the stream position
     (an event id) as of the evidence, from which an open episode's page
     listens for newer facts; left out, it opens no stream.
@@ -284,7 +283,7 @@ def episode_page(
     # follower) or this.
     listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
-    points, whole, lsns = samples or JudgedSamples(chart["points"], whole=False)
+    points, whole, lsns = samples
     facts = placed(evidence, places)
     body = (
         as_of_header(assets, evidence["lsn"], newer)

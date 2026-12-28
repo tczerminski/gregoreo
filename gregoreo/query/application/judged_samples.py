@@ -28,7 +28,6 @@ audit was read, so there is nothing to bound it by.
 """
 
 import math
-import sys
 from typing import NamedTuple, Protocol
 
 from gregoreo.facts.domain.checks.phases import SeriesPhase
@@ -68,7 +67,7 @@ class JudgedSamples(NamedTuple):
     points: list[Point]
     whole: bool
     """Whether the first is known to be the first it judged. Else a wait may have begun before."""
-    lsns: range = range(sys.maxsize)
+    lsns: range
     """Where the samples that it judged lie in the log. A decision at another LSN is by none of
     them, even with the same labels and time."""
 

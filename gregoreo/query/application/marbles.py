@@ -49,7 +49,6 @@ replay (static/chart.js) only reveals what is written here, step by step
 
 import itertools
 import math
-import sys
 from collections.abc import Collection, Mapping, Sequence
 from typing import NamedTuple
 
@@ -205,8 +204,8 @@ def diagrams(
     known: Mapping[int, Decision],
     unsent: Collection[int],
     *,
-    whole: bool = False,
-    lsns: range = range(sys.maxsize),
+    whole: bool,
+    lsns: range,
 ) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state, with the reason, for an edge
