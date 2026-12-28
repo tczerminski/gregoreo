@@ -109,8 +109,15 @@ One bundle, reported to a running store whose series have a sample each.
 | D-all, 100 checks that take every series each | 10,000 | 1,000,000 | 1,000,000 | 0 | 3.7 |
 | one check that takes every series | 1,000,000 | 1,000,000 | 1,000,000 | 0 | 7.3 |
 | before the bound: 257 checks that take every series each | 10,000 | 2,570,000 | 2,570,000 | 0 | 7.9 |
+| 362 checks of six labels that take none | 10,000 | 0 | 0 | 0 | 1.9 |
+| the same | 100,000 | 0 | 0 | 0 | 21.7 |
+| 440 checks | 10,000 | 1,000,000 | 1,000,000 | 0 | 4.8 |
+| the same | 100,000 | 1,000,000 | 1,000,000 | 0 | 17.2 |
 
-A bundle costs its pairs, and not the series there are: D257 is the same among ten times as many. The
+A bundle costs its pairs, and the finding of them. A matcher walks the series that have its rarest label. In D257
+that is one, so the row is the same among ten times as many. Where every label is common it is many, also when the
+check takes none of them. The last four rows were measured by scripts that are not kept, their seconds alone: that the calls are
+the pairs, and that nothing is read, is what the rows above show. The other
 rows of 10,000 series are the command's. Those with more are of the same function, `bundle` in
 `bench/checks_cost.py`, called with that number.
 
@@ -122,7 +129,9 @@ from 50 to 310, some 270 bytes a pair. The 257 checks of the row before the boun
 an internal number, as the seconds are.
 
 A pair costs after the bundle too: 35 bytes in every later snapshot, also when no sample of the
-series was seen. After D-all each segment begins with a snapshot of 35,350,360 bytes.
+series was seen. After D-all each segment begins with a snapshot of 35,350,360 bytes. And a start applies
+again each bundle in the hot tail, removed checks included: 6.1, 11.6 and 17.9 s after one, two and three rounds of
+defining and removing 100 checks over 10,000 series.
 
 What a bundle of definitions of 250 bytes each writes to the log, on a shard without a series:
 
@@ -147,7 +156,7 @@ reads nothing (ADR
 |---|---|---|---|
 | Do 33,554,432 bytes of definitions fit? | a snapshot of 64 MiB, a roll of 5 s | 40.6 MiB, 0.34 s, for quiet checks of one series each | Under both there. Over 64 MiB with nine series a check, or with fewer when the checks fire: from one to five, by the labels of their series |
 | Does a start read more than the hot tail? | any byte of an older segment | none, in shards that have no older one | No. Of the segments it reads the hot tail twice and the snapshots in it three times; beside them, the audit and the catalog |
-| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 to 14.1 s where each took all of 10,000, in runs on the same machine, the slower ones with other work beside them | Yes where each takes few series. Where each took all of 10,000 there was no margin, so a bundle has a bound since: 1,000,000 pairs, which took 3.4 to 7.3 s. The 257 checks pass with up to 3,891 series each, and are refused with more (ADR 0089) |
+| Does a bundle of 257 checks pass within the ten seconds its client waits? | 10 s | 0.03 s where each takes one series, 7.9 to 14.1 s where each took all of 10,000, in runs on the same machine, the slower ones with other work beside them | Yes where each takes few series. Where each took all of 10,000 there was no margin, so a bundle has a bound since: 1,000,000 pairs, which took 3.4 to 7.3 s with few checks or few series, and 17.2 s with 440 checks over 100,000 series: the bound is of the pairs and not of the time. The 257 checks pass with up to 3,891 series each, and are refused with more (ADR 0089) |
 
 The 33,554,432 bytes, half a segment, are the bound of the definitions that a client reports: a bundle
 that would leave more is refused. A start is not held to it.

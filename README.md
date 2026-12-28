@@ -274,9 +274,9 @@ There are limits to know:
   ([why](gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
 - `ingest` has one thread, and a new check is told of every series it takes before the next sample goes in.
   One command may bring at most 1,000,000 pairs of a check and a series, and is refused with more: define
-  fewer checks at once, or give a check a narrower matcher. Near that bound a slow machine can need longer
-  than the 10 seconds that the command waits. It then says that it does not know the outcome, and
-  `checks list` tells it
+  fewer checks at once, or give a check a narrower matcher. On a shard of 100,000 series a large
+  bundle can still need longer than the 10 seconds that the command waits. It then says that it does not
+  know the outcome, and `checks list` tells it once `ingest` is done
   ([more](gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
 - A release that changes how checks are evaluated does not run the checks of the release before. Let
   `deliver` empty what is owed before you upgrade, and define the checks again after it

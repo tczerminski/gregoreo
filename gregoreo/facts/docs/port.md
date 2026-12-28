@@ -747,11 +747,15 @@ starts in a new directory, never in a copy.
 ### How long an answer takes
 
 No limit is set on it. `ingest` has one thread, and a bundle holds it until each new check has taken every
-series it matches: one step for each pair of a check and a series, of which one bundle brings at most
-1,000,000 ("Last, the room"). The counts and times measured are in
+series it matches. That is one step for each pair of a check and a series, of which one bundle brings at most
+1,000,000 ("Last, the room"). That bounds the pairs and not the whole time: the matching costs time too, also
+where a check takes no series. On a shard of 100,000 series 440 checks that brought 1,000,000 pairs took 17.2 s, and
+362 that brought none 21.7 s, on one laptop. The counts and times measured are in
 [checks-cost.md](../../../docs/bench/checks-cost.md#a-bundle-that-defines-checks). All other clients wait
 as long, those that report samples too.
 
+A client that waits for ten seconds sees nothing in that time: no frame, and no end of the stream. A new
+connection is not served before the bundle is done either.
 A client may give up waiting, and closes the connection. That does not call the bundle back: it may be
 written all the same. So the client reports the identical bundle again, as after any lost answer, and that is
 safe. If the first was written and nobody changed its checks since, nothing is written again: each definition

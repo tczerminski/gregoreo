@@ -16,12 +16,14 @@ from gregoreo.ingest.domain.entities import Entities, Judged
 
 # How many pairs of a check and a live series that it takes one bundle's definitions may bring.
 # Each is a step and some 270 bytes on `ingest`'s one thread as the check begins, and again at
-# every start (docs/bench/checks-cost.md), so a million are some 270 MB and 3 to 8 s, and a
-# client waits ten. Options were no limit (2,570,000 pairs took up to 14 s, and a host too small for
-# them ends `ingest` once the bundle is durable, and at every start after it), a limit of the
-# shard's pairs (a new series would have to be refused for the checks there are) or this. Cost: a
-# check that takes more series than this cannot be defined at all. Bundles one after another,
-# and series that come later, pass it (docs/adr/0089, "At most 1,000,000 pairs a bundle").
+# every start (docs/bench/checks-cost.md), so a million are some 270 MB. It bounds the pairs and
+# not the whole time, as finding the series costs too: 3 to 17 s for a million pairs, by the
+# checks and the series there are, while a client waits ten. Options were no limit (2,570,000
+# pairs took up to 14 s, and a host too small for them ends `ingest` once the bundle is durable,
+# and at every start after it), a limit of the shard's pairs (a new series would have to be
+# refused for the checks there are) or this. Cost: a check that takes more series than this
+# cannot be defined at all. Bundles one after another, and series that come later, pass it
+# (docs/adr/0089, "At most 1,000,000 pairs a bundle").
 MAX_NEW_PAIRS = 1_000_000
 
 
@@ -38,7 +40,10 @@ def judge(
         pairs = 0
         for place, fact, _ in judged.written:
             if isinstance(fact, CheckDefined):
-                # Asked as `Lives.run` will ask it, so what is counted is what is built.
+                # Matched as `Lives.run` will match it, and counted from the definition: the
+                # check made here is asked for its matcher and dropped. The option was the
+                # builder that `Lives` has. It is asked once for each life, and a second asking
+                # would build each check twice, one of them for no life.
                 pairs += len(lives.taken(check_of(fact.definition)))
                 if pairs > MAX_NEW_PAIRS:
                     return place
@@ -62,7 +67,7 @@ def judge(
     if (place_over := _too_many_pairs()) is not None:
         text = (
             f"no room: a bundle may bring at most {MAX_NEW_PAIRS} pairs of a new check and a series"
-            " that it takes; fewer checks to a bundle may pass"
+            " that it takes; fewer checks to a bundle, or a narrower matcher, may pass"
         )
         return (BundleRefusal(place_over, RefusalCode.NO_ROOM, 0, text),)
     return judged

@@ -544,8 +544,8 @@ Known limits:
   ([gotcha](../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
 - A new check is told of every live series that it takes, before the next sample is taken in. A bundle that
   would bring more than 1,000,000 pairs of a check and a series is refused, so a check that takes more series than
-  that cannot be defined. One near the bound may, on a slow machine, last longer than the ten seconds
-  that the command waits, and be written all the same
+  that cannot be defined. The bound is of the pairs and not of the time: on a shard of 100,000 series
+  a large bundle may last longer than the ten seconds that the command waits, and be written all the same
   ([gotcha](../gregoreo/ingest/docs/gotchas.md#a-bundle-of-checks-that-take-every-series-holds-up-the-shard)).
 - A release that raises the evaluation semantics runs no check defined before it: its first start
   quarantines them, and what they decided and nobody reported delivered is owed no more. So let `deliver`

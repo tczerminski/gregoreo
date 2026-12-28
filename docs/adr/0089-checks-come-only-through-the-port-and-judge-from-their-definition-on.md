@@ -147,8 +147,8 @@ find nothing. A later replay of the same definition seeds the registry from the 
 sample still is, and would find it. The *set* of live series at an LSN is the same on every path, as
 definitions and drops of series are facts, and that set is all a check takes.
 
-Cost of a beginning: one step for each pair of a new check and a series it takes, and no byte read
-from the log.
+Cost of a beginning: finding the series that the matcher takes, which walks those of its rarest label, one
+step for each pair of the new check and a series it takes, and no byte read from the log.
 
 ### The life of a check
 
@@ -240,8 +240,10 @@ everything at its end, a bundle owes its closings at once.
 | a bundle that fills the segment | roll at its end, as a batch does; leave that to the next batch | leave it, as a report of deliveries does. Cost: the segment is longer by every bundle until the next batch. A shard that gets no samples meanwhile neither rolls nor runs retention, and a start replays all of it |
 | a bundle too large for a record | several records; refuse | refuse. "As a whole" is what its client was promised |
 
-**What it costs** is one step for each pair of a new check and a live series that it takes, found through
-the registry's index of label pairs. The series that no new check takes cost nothing, and the log is not read. The seconds are internal
+**What it costs** is one step for each pair of a new check and a live series that it takes, and the finding of
+those series through the registry's index of label pairs. A matcher
+walks the series that have its rarest label, and asks for each whether it has the others, also when it takes
+none of them. The other series cost nothing, and the log is not read. The seconds are internal
 (ADR [0046](0046-measure-what-transfers.md)); the rows are in
 [checks-cost.md](../bench/checks-cost.md):
 
@@ -251,10 +253,20 @@ the registry's index of label pairs. The series that no new check takes cost not
 | 257 checks that take one series each | 100,000 series | 257 | 0.03 |
 | 100 checks that take every series each | 10,000 series | 1,000,000 | 3.7 |
 | 257 checks that take every series each, before the bound below | 10,000 series | 2,570,000 | 7.9 |
+| 362 checks of six labels that take none | 10,000 series | 0 | 1.9 |
+| the same | 100,000 series | 0 | 21.7 |
+| 440 checks | 10,000 series | 1,000,000 | 4.8 |
+| the same | 100,000 series | 1,000,000 | 17.2 |
 
 A pair costs after that too: 35 bytes in every later snapshot, also when no sample of the series was
 seen, and some 270 bytes of memory (internal, as the seconds are). After the 1,000,000 pairs each segment
 begins with a snapshot of 35.4 MB.
+
+**A start pays for it again.** It replays the hot tail, and with it each bundle there: every check that was
+defined is built and told of its series, though it was removed since. After one, two and three rounds of
+defining and removing 100 checks over 10,000 series a start took 6.1, 11.6 and 17.9 s (internal numbers).
+A round costs nothing more once its segment has left the hot tail. The option was to look ahead and
+build only what lasts. But the decisions of a life that ended are compared too, and that takes the check.
 
 ### At most 1,000,000 pairs a bundle
 
@@ -273,8 +285,10 @@ durable, and again at every start, as the replay comes before anything could rem
 | the client divides the bundle | nothing is refused | the client does not know the series, and "as a whole" is what it was promised |
 | a bound of the pairs that one bundle brings (chosen) | asked before the write, of the author, who can mend it | the costs below |
 
-A million pairs took 3.4 to 4.5 s and 259 MiB with 100 checks, and 7.3 s with one check of 1,000,000
-series (internal numbers).
+**It bounds the pairs, and not the whole cost.** The memory goes with the pairs. The time also goes
+with the finding of the series, which no bound counts. A million pairs took 3.4 to 4.5 s and 259 MiB with 100
+checks over 10,000 series, 7.3 s with one check of 1,000,000 series, and 17.2 s with 440 checks over 100,000 (internal
+numbers).
 
 - **What counts** is what is to be built: each definition to be written, with the live series that its matcher takes
   as the bundle is judged. What is so already brings none, so a repeat after a lost answer is
@@ -297,10 +311,11 @@ What the bound costs:
   that. 4,096 such checks over 100,000 series held the loop for 27.5 s, to be refused with 12
   after all. What a record holds is worked out from the sizes alone.
 
-**What stays** is the walk of such checks where one record holds them. The worst is 440 checks whose labels are each
-common and never together. They bring 0 pairs, are accepted, and take 1.0 s over 10,000 series and 9.3 s
-over 100,000 (internal numbers), near the ten seconds of a client. Accepted: such definitions match nothing,
-the time grows with the series and the definitions, and the bound is there for the memory and the building.
+**What stays** is the walk where one record holds the bundle. 362 checks of six labels, each common and never
+all together, bring 0 pairs, are accepted, and take 1.9 s over 10,000 series and 21.7 s over 100,000 (internal
+numbers). So on a large shard a bundle within every bound can hold `ingest` for longer than the ten seconds of
+a client, which then does not know the outcome. Accepted: the time grows with the series and the
+definitions, one record bounds the definitions, and the bound of pairs is there for the memory and the building.
 
 **Still not bounded:** several bundles one after another, and series that come after the definitions.
 Samples are taken in between such bundles, but the memory adds up.
@@ -337,6 +352,10 @@ a check is given. Once logs are deployed, a change of this rule is a new number.
   one comes below. This is older than this decision, for a series that crosses from below. Now it can
   also follow a definition, or a release with a new number, where the series stands above already. What to do about it is open
   ([gotchas](../../gregoreo/ingest/docs/gotchas.md#many-checks-that-open-at-one-sample-can-refuse-every-sample-of-its-series)).
+- One check that takes more than 1,000,000 series cannot be defined.
+- Bundles one after another, and series that come after the definitions, are not bounded: neither the memory
+  they add up to, nor the time a start takes to apply again the bundles in the hot tail.
+- A bundle within every bound may hold `ingest` for longer than its client waits.
 - A series with no new sample opens nothing for a new check, however far over the threshold it stands.
 - An alert's page and answer show one definition, also when two of one version were in force one after
   the other. An alert that a definition closed does not say on its strip which version came next. Its
