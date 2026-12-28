@@ -31,7 +31,7 @@ from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.domain.checks import Check, canonical
-from gregoreo.facts.domain.checks.definition import InvalidDefinition
+from gregoreo.facts.domain.checks.definition import InvalidDefinition, check_of
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -133,6 +133,9 @@ def test_a_million_pairs_pass_and_one_more_does_not() -> None:
         assert _refused(store, *many, one) == [(201, NO_ROOM, 0)]
         assert _refused(store, one, *many) == [(201, NO_ROOM, 0)]
         assert store.defined() == ()
+        [refusal] = _refusals(store, *many, one)
+        # As the other limits of the room are written: digits alone.
+        assert " 1000000 pairs " in refusal.text
         accepted(store, *many, none)
         assert len(store.defined()) == len(store.quarantined) == 201
 
@@ -222,6 +225,28 @@ def test_what_brings_no_pair_passes_where_none_may_come(
     assert _refused(shard.store, define(_check("b", UP))) == [(1, NO_ROOM, 0)]
 
 
+def test_the_pairs_are_counted_from_the_definition_whoever_builds_its_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one who builds the checks (`check_of`) is asked once for each life. Asked for the
+    count too, it would build a check that no fact is ever given to."""
+    built: list[bytes] = []
+
+    def _noted(definition: bytes) -> Check:
+        built.append(definition)
+        return check_of(definition)
+
+    a, b = _check("a", TEMP), _check("b", UP)
+    with open_test_store(MemoryMedium(), [], check_of=_noted) as store:
+        store.append_batch([({**TEMP, "host": host}, 1_000, 0.1) for host in "abc"])
+        at_most_pairs(monkeypatch, 2)
+        assert _refused(store, define(b), define(a)) == [(2, NO_ROOM, 0)]
+        assert built == []
+        at_most_pairs(monkeypatch, 3)
+        accepted(store, define(b), define(a))
+        assert built == [b, a]
+
+
 def test_the_text_says_the_bound_and_what_may_help(
     shard: Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,7 +254,8 @@ def test_the_text_says_the_bound_and_what_may_help(
     [refusal] = _refusals(shard.store, define(_check("a", TEMP)))
     assert re.findall(r"\d+", refusal.text) == ["2"]
     assert "pairs" in refusal.text
-    assert "fewer checks" in refusal.text
+    # The second is what helps where one check takes too many by itself.
+    assert "fewer checks to a bundle, or a narrower matcher, may pass" in refusal.text
     # A longer one is cut on the wire.
     at_most_pairs(monkeypatch, 0)
     [refusal] = _refusals(shard.store, define(_check("n" * 255, TEMP)))
@@ -417,6 +443,43 @@ def test_a_log_over_the_bound_starts_as_ever(
         shard.stop()
         with DiskMedium(tmp_path, base_of, read_only=True) as medium:
             verify_log(medium)
+
+
+@pytest.mark.parametrize("rounds", [0, 1, 2, 3])
+def test_a_start_builds_every_check_that_the_hot_tail_defined_removed_ones_too(
+    tmp_path: Path, rounds: int
+) -> None:
+    """Two checks of three series, defined and removed again and again. The start replays each round
+    as it was, though nothing is left of it: six pairs a round, beside those in force. So a shard
+    where bundles near the bound came and went starts for as long as all of them took. Accepted:
+    a round leaves the hot tail with its segment, and is then built no more."""
+    names = ("a", "b")
+    removals = dict.fromkeys(names)
+    definitions = {name: _check(name, TEMP) for name in names}
+
+    def _built(shard: Shard) -> tuple[int, int]:
+        """By a start: the checks, and the series that they were told of."""
+        lives = Lives()
+        shard.start(None, lives)
+        return len(lives.made), sum(len(check.told) for check in lives.made)
+
+    with Shard(tmp_path, segment_size=4096) as shard:
+        shard.start()
+        for host in "abc":
+            shard.sample(1_000, 0.1, {**TEMP, "host": host})
+        for _ in range(rounds):
+            change(shard.store, definitions)
+            change(shard.store, removals)
+        change(shard.store, definitions)
+        assert len(log_of(shard.store).segments()) == 1
+        assert _built(shard) == (2 * rounds + 2, 6 * rounds + 6)
+        # Two rolls on, no segment of the hot tail has a round. Those in force go on from their
+        # sections in the snapshot, and are told of no series.
+        for at in range(1_001, 10_000):
+            if len(log_of(shard.store).segments()) == 3:
+                break
+            shard.sample(at, 0.1, {**TEMP, "host": "a"})
+        assert _built(shard) == (2, 0)
 
 
 # --- what counting costs ------------------------------------------------------------------------
