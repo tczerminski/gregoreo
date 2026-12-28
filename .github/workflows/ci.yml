@@ -90,11 +90,18 @@ jobs:
       # tests are, so they run here, in the same image. --no-cov: their code
       # runs in child processes, and in-process tests of main keep the gate
       # at 100%.
+      # -n 2: each test has its own directory and its own processes. One after
+      # another they came to 9:16 of the 10 minutes there were (52246330836), and
+      # the next ones were cut off half way with every test green (52317103537).
+      # Options were a longer limit alone, one worker per CPU as in the gates, or
+      # two. Decided: two, since a test runs up to four processes itself and
+      # waits on what they do, and the runner has 4 CPUs. Both together took 5:38
+      # on 10 CPUs; the limit leaves a slow runner room.
       # faulthandler_timeout: a hung test must print its stacks before this
-      # step's 10 minutes end, and at pyproject.toml's 600 s it would not.
+      # step's 15 minutes end, and at pyproject.toml's 600 s it might not.
       - name: Tests that kill the real processes
-        timeout-minutes: 10
-        run: docker compose --profile dev run --rm dev uv run --locked pytest -m process --no-cov -v -o faulthandler_timeout=300
+        timeout-minutes: 15
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m process -n 2 --no-cov -v -o faulthandler_timeout=300
 
   js:
     # The page scripts (`-m js`): under node (tests/test_shard_js.py,
