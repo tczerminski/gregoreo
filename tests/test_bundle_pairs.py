@@ -7,9 +7,12 @@ byte of it is written. What a refusal leaves as it was, with something in each c
 store, is in tests/test_report_bundle.py; the frame is in tests/test_port_bundles.py, and what the
 command prints in tests/test_checks_cli.py.
 
-The real bound is held by refusals alone, which build nothing: a bundle of just 1,000,000 pairs
-that no record holds is refused for the record, which is asked after the pairs. Everything else
-has a small bound (`at_most_pairs`).
+What one record holds is asked before the pairs (12, then 18): it is worked out from the sizes
+alone, and matching a check with the series is not. So a bundle that is too large costs no
+matching, however many checks a client puts in it.
+
+The real bound is held by checks that this release cannot run, which pass and are never built.
+Everything else has a small bound (`at_most_pairs`).
 """
 
 import re
@@ -28,6 +31,7 @@ from hypothesis.stateful import RuleBasedStateMachine
 
 from gregoreo.facts.domain.bundle import Bundle, BundleRefusal
 from gregoreo.facts.domain.checks import Check, canonical
+from gregoreo.facts.domain.checks.definition import InvalidDefinition
 from gregoreo.facts.domain.port import RefusalCode
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -45,6 +49,7 @@ from tests.bundling import (
     in_force,
     on_disk,
 )
+from tests.drawn_definitions import up_of_size
 from tests.drawn_types import initialize, rule
 from tests.hypothesis_profiles import examples
 from tests.reported_kinds import define, refused, remove
@@ -110,21 +115,26 @@ def shard(tmp_path: Path, lives: Lives) -> Iterator[Shard]:
 # --- the bound itself ---------------------------------------------------------------------------
 
 
+def _runs_nowhere(definition: bytes) -> Check:
+    """As for a definition of another release: it is taken, and its check is out at once. So
+    the pairs are counted, and none is made: a million cost some 270 MB."""
+    raise InvalidDefinition(f"{len(definition)} bytes that nobody runs")
+
+
 def test_a_million_pairs_pass_and_one_more_does_not() -> None:
-    """500 checks that each take 2,000 series, and one that takes another. A definition here has 147
-    bytes and takes 151 of the 65,524 that a record has for them, so 433 fit."""
+    """200 checks that each take 5,000 series, and one that takes another."""
     assert bundles.MAX_NEW_PAIRS == 1_000_000
-    many = [define(_check(f"c{n:03}", UP)) for n in range(500)]
+    many = [define(_check(f"c{n:03}", UP)) for n in range(200)]
     one = define(_check("one", {"__name__": "other"}))
     none = define(_check("none", {"__name__": "nobody"}))
-    with open_test_store(MemoryMedium(), []) as store:
-        store.append_batch([({**UP, "host": f"h{n}"}, 1_000, 0.1) for n in range(2_000)])
+    with open_test_store(MemoryMedium(), [], check_of=_runs_nowhere) as store:
+        store.append_batch([({**UP, "host": f"h{n}"}, 1_000, 0.1) for n in range(5_000)])
         store.append({"__name__": "other"}, 1_000, 0.1)
-        assert _refused(store, *many) == [(434, RefusalCode.TOO_LARGE, 0)]
-        assert _refused(store, *many, none) == [(434, RefusalCode.TOO_LARGE, 0)]
-        assert _refused(store, *many, one) == [(501, NO_ROOM, 0)]
-        assert _refused(store, one, *many) == [(501, NO_ROOM, 0)]
+        assert _refused(store, *many, one) == [(201, NO_ROOM, 0)]
+        assert _refused(store, one, *many) == [(201, NO_ROOM, 0)]
         assert store.defined() == ()
+        accepted(store, *many, none)
+        assert len(store.defined()) == len(store.quarantined) == 201
 
 
 # --- what counts --------------------------------------------------------------------------------
@@ -280,18 +290,16 @@ def test_the_room_for_definitions_is_asked_first_and_one_refusal_told(
     assert _refused(shard.store, define(a), define(b)) == [(1, NO_ROOM, 0)]
 
 
-def test_the_pairs_are_asked_before_what_a_record_holds(
+def test_what_a_record_holds_is_asked_before_the_pairs(
     shard: Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Also where the record is full before the report that brings a pair too many."""
-    reports = [define(_check(f"c{n:03}", {"host": "z"})) for n in range(500)]
-    reports.append(define(_check("a", TEMP)))
+    """Though the first report brings too many pairs already, long before the record is full. One
+    refusal is told: a client divides the bundle, and may then hear of the pairs."""
     at_most_pairs(monkeypatch, 2)
-    assert _refused(shard.store, *reports) == [(501, NO_ROOM, 0)]
-    at_most_pairs(monkeypatch, 3)
-    [(place, code, _)] = _refused(shard.store, *reports)
-    assert code == RefusalCode.TOO_LARGE
-    assert place < 501
+    # A name of 4 bytes makes a definition of 149, which takes 153 of the 65,524 there are.
+    reports = [define(_check(f"c{n:03}", TEMP)) for n in range(429)]
+    assert _refused(shard.store, *reports) == [(429, RefusalCode.TOO_LARGE, 0)]
+    assert _refused(shard.store, *reports[:428]) == [(1, NO_ROOM, 0)]
 
 
 # --- one bundle after another, while series come and go -----------------------------------------
@@ -486,6 +494,36 @@ def test_counting_costs_no_more_than_building(monkeypatch: pytest.MonkeyPatch) -
     assert 2 * counted <= built
 
 
+def test_a_bundle_that_no_record_holds_is_matched_with_no_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each check asks for two labels that half of the series have each, and none has both. So it
+    brings no pair, no bound of pairs ends the walk, and the walk goes over half of the series:
+    4,096 such checks held `ingest` for 27.5 s, to be refused for the record after all."""
+    at_most_pairs(monkeypatch, 0)
+    reports = [define(_check(f"c{n:03}", {"a": "1", "b": "1"})) for n in range(500)]
+
+    def _refusing(series: int) -> int:
+        with open_test_store(MemoryMedium(), []) as store:
+            store.append_batch(
+                [
+                    ({"a": "1", "b": "2", "host": f"h{n}"}, 1_000, 0.1)
+                    if n % 2
+                    else ({"a": "2", "b": "1", "host": f"h{n}"}, 1_000, 0.1)
+                    for n in range(series)
+                ]
+            )
+            bundle = bundle_of(store, *reports)
+            answers: list[Sequence[int | BundleRefusal]] = []
+            steps = _steps(lambda: answers.append(store.report_bundle(bundle)))
+        [[refusal]] = answers
+        assert isinstance(refusal, BundleRefusal)
+        assert refusal.code == RefusalCode.TOO_LARGE
+        return steps
+
+    assert _refusing(200) == _refusing(2)
+
+
 # --- drawn histories ----------------------------------------------------------------------------
 
 NAMES = ("a", "b", "c", "d")
@@ -506,10 +544,17 @@ REACHED = {
     "refused: the pairs, not at the last report",
     "refused: the pairs, with a removal beside them",
     "refused: another in force, and too many pairs",
+    "refused: the record",
+    "refused: the record, and too many pairs",
+    "refused: another in force, and too much for a record",
     "a bundle after a drop",
     "a bundle after a roll",
     "a bundle after a start",
 }
+
+
+# Four of the greatest definitions, which no record holds. They take no series.
+FILLERS = tuple(up_of_size(16_382).replace(b'"name":"up"', b'"name":"big%d"' % n) for n in range(4))
 
 
 @dataclass(frozen=True)
@@ -603,15 +648,23 @@ class PairsMachine(RuleBasedStateMachine):
             min_size=1,
             max_size=len(NAMES),
             unique_by=lambda one: one.name,
-        )
+        ),
+        filled=st.sampled_from(("", "", "", "", "before", "after")),
     )
-    def bundled(self, asked: list[Asked]) -> None:
+    def bundled(self, asked: list[Asked], filled: str = "") -> None:
+        """`filled`: with the four that no record holds, before the others or after them."""
         reports: list[Bundle.Report] = []
         known: dict[int, int] = {}  # by its place, the LSN of what is so already
         stale: list[tuple[int, int, int]] = []
         brought: dict[int, int] = {}  # by its place, the pairs of a definition to be written
         written: dict[int, bytes | None] = {}
-        for place, one in enumerate(asked, 1):
+        sizes: dict[int, int] = {}  # by its place, the bytes that a fact takes in the record
+        first = 1
+        if filled == "before":
+            reports.extend(map(define, FILLERS))
+            sizes.update({place: 16_384 + 4 for place in range(1, 5)})
+            first = 5
+        for place, one in enumerate(asked, first):
             held = self.held.get(one.name)
             lsn = 0 if held is None else held.lsn
             if one.matcher is None:
@@ -628,14 +681,31 @@ class PairsMachine(RuleBasedStateMachine):
                 stale.append((place, RefusalCode.ANOTHER_IN_FORCE, lsn))
             else:
                 written[place] = definition
+                if definition is None:
+                    sizes[place] = len(one.name) + 30
+                else:
+                    sizes[place] = len(definition) + (4 if held is None else 12)
                 if one.matcher is not None:
                     brought[place] = len(self._taken(MATCHERS[one.matcher]))
+        if filled == "after":
+            sizes.update({len(reports) + n: 16_384 + 4 for n in range(1, 5)})
+            reports.extend(map(define, FILLERS))
+        taken, full = 0, 0
+        for place, size in sizes.items():
+            taken += size
+            if taken > 65_524 and not full:
+                full = place
         total, over = 0, 0
         for place, pairs in brought.items():
             total += pairs
             if total > self.bound and not over:
                 over = place
-        expected = stale or ([(over, NO_ROOM, 0)] if over else [])
+        if stale:
+            expected = stale
+        elif full:
+            expected = [(full, RefusalCode.TOO_LARGE, 0)]
+        else:
+            expected = [(over, NO_ROOM, 0)] if over else []
 
         before, built = on_disk(self.shard.data), len(self.lives.made)
         answer = self.shard.store.report_bundle(bundle_of(self.shard.store, *reports))
@@ -653,8 +723,16 @@ class PairsMachine(RuleBasedStateMachine):
             assert refused(refusals) == expected
             assert on_disk(self.shard.data) == before
             assert len(self.lives.made) == built
+            if stale and full:
+                self._reach("refused: another in force, and too much for a record")
             if stale and over:
                 self._reach("refused: another in force, and too many pairs")
+            elif stale:
+                pass
+            elif full:
+                self._reach("refused: the record")
+                if over:
+                    self._reach("refused: the record, and too many pairs")
             elif over:
                 self._reach("refused: the pairs")
                 if over < len(asked):
@@ -705,6 +783,8 @@ def test_a_walk_goes_through_every_moment() -> None:
         walk.bundled([Asked("c", 0), Asked("d", 5)])
         walk.bundled([Asked("b", None), Asked("c", 0)])
         walk.bundled([Asked("a", 1, 0.5, stale=True), Asked("c", 0)])
+        walk.bundled([Asked("a", 1, 0.5, stale=True), Asked("c", 0)], "after")
+        walk.bundled([Asked("c", 0)], "before")
         walk.dropped(4)
         walk.bundled([Asked("c", 0)])
         walk.started()

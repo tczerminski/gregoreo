@@ -23,6 +23,8 @@ from typing import Any
 import pytest
 
 import bench.__main__ as cli
+from bench import checks_cost
+from tests.bundling import at_most_pairs
 
 RECORD = 17
 SEGMENT_HEADER = RECORD + 16 + 8 + 32
@@ -135,6 +137,18 @@ def test_a_small_run_prints_every_row(
             # for the same bytes, and written.
             "writes": 0,
         }
+
+
+def test_the_checks_of_every_series_are_as_many_as_a_bundle_may_bring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the 10,000 series of a run by hand, 257 would be refused, and the run would end there. Here
+    3,100 pairs may come: ten checks of 300 series, and not eleven."""
+    at_most_pairs(monkeypatch, 3_100)
+    monkeypatch.setattr(checks_cost, "MAX_NEW_PAIRS", 3_100)
+    rows = checks_cost.run([], SERIES)
+    counts = {name: rows["D-all"][name] for name in ("pairs", "apply_calls", "reads")}
+    assert counts == {"pairs": 3_000, "apply_calls": 3_000, "reads": 0}
 
 
 def test_every_count_is_the_same_in_another_run(
