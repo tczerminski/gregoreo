@@ -26,8 +26,8 @@ class Lifecycle(Protocol):
     `apply` changes anything."""
 
     def entity(self, report: Bundle.Report) -> str:
-        """Which entity the report is about, from its content alone. ValueError, with what is
-        wrong, for content that names none."""
+        """Which entity the report is about. ValueError, with what is wrong, for content that no
+        fact of this kind may have now: what it would do is not known, so it is about none."""
         ...
 
     def in_force(self, entity: str) -> Recorded[Bundle.Fact] | None:
@@ -39,8 +39,8 @@ class Lifecycle(Protocol):
         ...
 
     def event(self, report: Bundle.Report, at: int) -> tuple[Bundle.Fact, tuple[int, ...]]:
-        """The fact to write for a report that fits what is in force, with the LSNs that it cites.
-        ValueError, with what is wrong, for content that is not valid."""
+        """The fact to write for a report that has an `entity` and fits what is in force, with the
+        LSNs that it cites."""
         ...
 
     def room(self, facts: Sequence[Bundle.Fact]) -> tuple[int, str] | None:
@@ -109,10 +109,11 @@ class Entities:
         if bundle.log_id != log_id:
             text = "the bundle was decided on another log than this one"
             return (BundleRefusal(1, RefusalCode.ANOTHER_LOG, 0, text),)
-        # The same id and a longer log: this one was put back from a copy.
+        # The same id and a longer log: this one was put back from a copy. One code for both, as
+        # the client does the same: nothing that it has read holds here.
         if bundle.read_up_to > end:
             text = f"read up to LSN {bundle.read_up_to}, but the log ends at {end}"
-            return (BundleRefusal(1, RefusalCode.ENDED_SINCE_READ, self._newest_end, text),)
+            return (BundleRefusal(1, RefusalCode.ANOTHER_LOG, 0, text),)
 
         written: list[tuple[int, Bundle.Fact, tuple[int, ...]]] = []
         known: dict[int, int] = {}
@@ -120,8 +121,8 @@ class Entities:
 
         def _judge_report(place: int, report: Bundle.Report) -> BundleRefusal | None:
             """Judge one report, against the state before the bundle: it goes to `written` or to
-            `known`, or its refusal is returned. Either way its entity goes to `about`, if
-            its content names one."""
+            `known`, or its refusal is returned. Its entity goes to `about`, unless the
+            report is not valid."""
 
             def _refused(code: RefusalCode, lsn: int, text: str) -> BundleRefusal:
                 return BundleRefusal(place, code, lsn, text)
@@ -129,20 +130,19 @@ class Entities:
             traits = BUNDLE_FACTS[report.kind]
             lifecycle = self._lifecycles[traits.entity]
 
-            # By itself.
+            # Whether it is valid, before any rule: no other fault would be worth mending first.
             try:
                 entity = lifecycle.entity(report)
             except ValueError as error:
                 return _refused(RefusalCode.INVALID_CONTENT, 0, str(error))
             named = f"{traits.entity} {entity!r}"
-            twice = (traits.entity, entity) in about
-            about.add((traits.entity, entity))  # refused below or not, it is about its entity
             if traits.ends and report.replaces == 0:
                 return _refused(RefusalCode.INVALID_CONTENT, 0, f"names no fact of {named} to end")
-            if twice:
+            if (traits.entity, entity) in about:
                 # Two would need an order, and the second might have to cite an LSN that the
                 # first does not have yet.
                 return _refused(RefusalCode.ENTITY_TWICE, 0, f"a second report about {named}")
+            about.add((traits.entity, entity))  # refused below or not, it is about its entity
 
             # By what is in force.
             held = lifecycle.in_force(entity)
@@ -178,13 +178,7 @@ class Entities:
                 text = f"{named}: something ended at LSN {self._newest_end}, after what was read"
                 return _refused(RefusalCode.ENDED_SINCE_READ, self._newest_end, text)
 
-            # It fits, so its content has to be valid. Asked only now: content in force since an
-            # earlier release, which this one would not take, is no news when it is sent again.
-            try:
-                event, cited = lifecycle.event(report, at)
-            except ValueError as error:
-                return _refused(RefusalCode.INVALID_CONTENT, 0, str(error))
-            written.append((place, event, cited))
+            written.append((place, *lifecycle.event(report, at)))
             return None
 
         def _no_room() -> list[BundleRefusal]:

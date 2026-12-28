@@ -20,7 +20,6 @@ from gregoreo.facts.domain.checks.definition import (
     CheckRemoved,
     InvalidDefinition,
     check_of,
-    name_in,
 )
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.ingest.domain.entities import IllegalFact
@@ -92,15 +91,28 @@ class DefinedChecks:
         return self._in_force.get(check)
 
     def entity(self, report: Bundle.Report) -> str:
-        """The check's name. ValueError for bytes that no log may hold as a definition, and for
-        a name that is not UTF-8.
+        """The check's name. ValueError for a name that is not UTF-8, for a definition that
+        `check_of` refuses, and for another one of the identity in force.
 
-        Of a definition by the rule of the stored ones (`name_in`), so that one of semantics no
-        longer implemented still has a name: what is in force may be such, and sent again it is
-        no news."""
+        A definition of semantics no longer implemented is refused where it is in force, too.
+        Options were to answer that it is so already, as of any other in force, or this: such a
+        check runs nowhere, and its client would take it to run."""
         if report.kind is Bundle.FactKind.CHECK_REMOVED:
             return report.content.decode()
-        return name_in(report.content)
+        check = check_of(report.content)
+        held = self.in_force(check.name)
+        # Other bytes with the same version: 64 bits of a hash, which two definitions share by
+        # accident once in 2^64, and on purpose after less than a minute on a laptop. Written, it
+        # would make a log that never opens again, as `apply` takes it for damage. Options were
+        # to compare the bytes in `apply` (one fact would then end and begin the same identity,
+        # and closings go by identity), a longer version (a change of every format that holds
+        # one) or to refuse it here (this). A definition that has ended is not held, so another
+        # of its identity is taken, one life after the other. `query` tells them apart: it keeps
+        # a definition by the LSN of its fact.
+        same = held is not None and held.event.version == check.version
+        if same and not self.says(check.name, report):
+            raise InvalidDefinition(f"another definition of {check.identity} is in force")
+        return check.name
 
     def says(self, entity: str, report: Bundle.Report) -> bool:
         held = self.in_force(entity)
@@ -110,30 +122,16 @@ class DefinedChecks:
         self, report: Bundle.Report, at: int
     ) -> tuple[CheckDefined | CheckRemoved, tuple[int, ...]]:
         """The fact to be written and then applied, and what it cites: the definition in force,
-        which it replaces or ends. `InvalidDefinition` for a definition that `check_of` refuses,
-        and for another one of the identity in force.
+        which it replaces or ends.
 
         A removal has the whole identity, though its client sends the name alone: which
         definition it means is said by the LSN that it replaces."""
         if report.kind is Bundle.FactKind.CHECK_REMOVED:
             held = self._in_force[self.entity(report)]
             return CheckRemoved(held.event.check, held.event.version, at), (held.lsn,)
-        check = check_of(report.content)
-        replaced = self.in_force(check.name)
-        # A report of the bytes in force comes to no event, so these are others with the same
-        # version: 64 bits of a hash, which two definitions share by accident once in 2^64, and
-        # on purpose after less than a minute on a laptop. Written, it would make a log that never
-        # opens again, as `apply` takes it for damage. Options were to compare the bytes in `apply`
-        # (one fact would then end and begin the same identity, and closings go by identity), a
-        # longer version (a change of every format that holds one) or to refuse it here (this).
-        # A definition that has ended is not held, so another of its identity is taken, one life
-        # after the other. `query` tells them apart: it keeps a definition by the LSN of its fact.
-        if replaced is not None and replaced.event.version == check.version:
-            raise InvalidDefinition(f"another definition of {check.identity} is in force")
-        return (
-            CheckDefined(check.name, check.version, report.content, at),
-            () if replaced is None else (replaced.lsn,),
-        )
+        defined = CheckDefined.of(report.content, at)
+        replaced = self.in_force(defined.check)
+        return defined, () if replaced is None else (replaced.lsn,)
 
     def room(self, facts: Sequence[CheckDefined | CheckRemoved]) -> tuple[int, str] | None:
         """The index of the first fact past MAX_CHECKS or MAX_DEFINITIONS_BYTES, and which of

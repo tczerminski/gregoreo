@@ -296,6 +296,17 @@ def decode(head: Head, rest: bytes) -> Frame:
         place, code, lsn = struct.unpack("<IHQ", body.take(14))
         return BundleRefusal(place, refusal_code(code), lsn, refusal_text(index))
 
+    def refused[One: (Refusal, BundleRefusal)](
+        count: int, one: Callable[[int], One]
+    ) -> tuple[One, ...]:
+        """That many refusals. A place of no report, or one told twice, leaves a client to guess
+        what was refused."""
+        refusals: tuple[One, ...] = tuple(one(index) for index in range(count))
+        places = (0, *(refusal.place for refusal in refusals))
+        if any(place <= last for last, place in pairwise(places)):
+            raise BadFrame(EndCode.BAD_BODY, "the places refused do not rise from 1")
+        return refusals
+
     def problem_open() -> ProblemOpen:
         fact, about, at = struct.unpack("<QBq", body.take(17))
         subject, error_type, error_message = body.text(), body.text(), body.text()
@@ -341,7 +352,7 @@ def decode(head: Head, rest: bytes) -> Frame:
         case _Kind.ACKNOWLEDGED:
             up_to, series_count, refused_count = struct.unpack("<QII", body.take(16))
             ids = tuple(struct.unpack("<II", body.take(8)) for _ in range(series_count))
-            frame = Acknowledged(up_to, ids, tuple(refusal(i) for i in range(refused_count)))
+            frame = Acknowledged(up_to, ids, refused(refused_count, refusal))
         case _Kind.STREAM_ENDED:
             (code,) = struct.unpack("<H", body.take(2))
             frame = StreamEnded(code, body.text())
@@ -358,13 +369,9 @@ def decode(head: Head, rest: bytes) -> Frame:
             frame = Accepted(up_to, struct.unpack(f"<{count}Q", body.take(8 * count)))
         case _Kind.REFUSED:
             up_to, count = struct.unpack("<QI", body.take(12))
-            refusals = tuple(bundle_refusal(i) for i in range(count))
-            # Judged here, unlike the places of ACKNOWLEDGED: a REFUSED that names no report, or
-            # one twice, says nothing a client could act on.
-            places = (0, *(one.place for one in refusals))
-            if not refusals or any(place <= last for last, place in pairwise(places)):
-                raise BadFrame(EndCode.BAD_BODY, "the places refused do not rise from 1")
-            frame = Refused(up_to, refusals)
+            if count == 0:
+                raise BadFrame(EndCode.BAD_BODY, "a REFUSED that refuses nothing")
+            frame = Refused(up_to, refused(count, bundle_refusal))
         case _:
             raise BadFrame(EndCode.UNKNOWN_KIND, f"kind {head.kind} is unknown")
     if body.left():
@@ -414,8 +421,8 @@ def encode(frame: Frame) -> bytes:
     nothing). That is a bug of the caller, and sending the bytes would end a stream that
     other reports share.
 
-    Not checked: how the fields agree with each other or with the stream (the places
-    of refusals, a REPLICA with ID 0). That is the caller's.
+    Not checked: how the fields agree with each other or with the stream (that the places
+    of refusals rise, which `decode` asks; a REPLICA with ID 0). That is the caller's.
     """
 
     def text(value: str, most: int = 0xFFFF) -> bytes:

@@ -1,10 +1,25 @@
-"""The rules a sender's labels pass before the store sees them (docs/adr/0037).
+"""The rules a sender's labels pass (docs/adr/0037), and the bound on those of a series.
 
 In the domain, not in the adapter that had them: they say which series a sender
 means, whatever protocol the labels came by.
 """
 
 from collections.abc import Iterable
+
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import TooLargeForTheLog
+
+# How many bytes the labels of a series may take, as `bound_labels` counts them. A check that
+# raises is put out by one CheckQuarantined, never split, with the labels of the series it
+# raised on. Beside them it has at most 2,879 bytes (the longest name, error type and error
+# message), and a record holds 65,536. Options were:
+#   - no bound: a check that raised on a wider series could not be put out, which ended the
+#     process and every start after it, and nothing could free the shard;
+#   - a fact with the labels left out or cut: whoever reads it is not told on what the check
+#     raised, and a cut label names another series;
+#   - a bound (this), with 4,096 bytes left for the rest, so that the fact may grow a little.
+# Cost: a series with labels between this and a record is refused, though the log would hold it.
+MAX_LABELS_BYTES = 61_440
 
 
 class DuplicateLabelName(ValueError):
@@ -49,3 +64,13 @@ def normalize_labels(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
     if "__name__" not in labels:
         raise NoMetricName("no __name__ label")
     return labels
+
+
+def bound_labels(labels: Labels) -> None:
+    """`TooLargeForTheLog` for the labels of a series, as stored, over MAX_LABELS_BYTES.
+
+    Counted as a fact that names them has them: four bytes, and each name and value behind a
+    length of two."""
+    size = 4 + sum(2 + len(text.encode()) for pair in labels.pairs for text in pair)
+    if size > MAX_LABELS_BYTES:
+        raise TooLargeForTheLog(f"the labels take {size} bytes, at most {MAX_LABELS_BYTES}")

@@ -699,8 +699,9 @@ def _whole(payload: bytes, what: str) -> bytes:
     """The payload, or TooLargeForTheLog, before anything is written, if it exceeds a record.
 
     One record, never split: a problem fact is one transition, and half of
-    one would read as a different fact. Only labels or strings far past any
-    real one get here (64 KiB of them).
+    one would read as a different fact. A quarantine always fits, as `ingest`
+    bounds the labels of a series; a delivery's failure may not, for a group
+    of many long labels.
     """
     if len(payload) > MAX_PAYLOAD_SIZE:
         raise TooLargeForTheLog(
