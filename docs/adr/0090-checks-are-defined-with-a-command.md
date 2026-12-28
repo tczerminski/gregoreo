@@ -68,6 +68,10 @@ every name, is as safe, and then no name could be copied into the next command.
 **10. `--data` and `--socket` may stand before the verb.** So the compose service `define` gives both,
 and a person types the verb and the rest. The service has a profile, `tools`, so no `up` starts it.
 
+**11. The files of checks have a directory of their own, `checks/` beside `config/`.** In `config` they
+would lie beside `shard.json`, which `define config/*.json` would take for a check, and `ingest` refuses a
+config with `checks` in it (ADR 0089).
+
 ## Consequences
 
 - The quick start needs no script that opens the log.

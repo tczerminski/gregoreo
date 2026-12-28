@@ -7,7 +7,8 @@ other: it reads the audit, reports one bundle, and ends (ADR
 
 ## Running it
 
-`ingest` has to run, but for `list`. A check is a JSON file:
+`ingest` has to run, but for `list`. A check is a JSON file. Such files lie in a directory of their own, `checks/`
+beside `config/`, which is `ingest`'s:
 
 ```json
 {
@@ -21,15 +22,17 @@ other: it reads the audit, reports one bundle, and ends (ADR
 ```
 
 ```sh
-uv run python -m gregoreo checks define config/cpu_high.json --data data --socket run/port
+uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
 uv run python -m gregoreo checks list --data data
 uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
 ```
 
-With Docker, beside the stack of `docker compose up`, the two places are given already:
+`define checks/*.json` defines them all. With Docker, beside the stack of `docker compose up`, the data and the
+socket are given already, and `./checks` is `/checks`. The pattern is the shell's, which does not see
+into the container, so each file is named:
 
 ```sh
-docker compose run --rm define define /config/cpu_high.json
+docker compose run --rm define define /checks/cpu_high.json
 docker compose run --rm define list
 docker compose run --rm define remove cpu_high
 ```

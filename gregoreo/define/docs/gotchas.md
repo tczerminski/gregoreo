@@ -14,16 +14,14 @@ What is correct and still surprises, with `gregoreo checks`. Those of the port a
 - **What to do:** `gregoreo checks list` first. The line on stderr says when that is needed.
 - **Where:** [README](../README.md#after-a-75), [port.md](../../facts/docs/port.md#what-a-client-does-after-a-refused-bundle-or-none).
 
-### `define config/*.json` is refused for `shard.json`
+### A pattern after `docker compose run … define` finds nothing
 
-- **You might expect:** the pattern to define every check in `config`.
-- **What happens:** `config/shard.json: unknown check type None (one of threshold)`, exit 65, and
-  nothing is sent.
-- **Why:** each file given has to be a check. One that is skipped because it looks like something else
-  would be a check that does not run, with a typo in its `type`.
-- **What to do:** keep the checks in a directory of their own, or by a pattern of their own. In the config
-  repo it must not be called `checks`: `ingest` refuses a config that holds that name
-  (ADR [0089](../../../docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)).
+- **You might expect:** `docker compose run --rm define define /checks/*.json` to define every check, as
+  `define checks/*.json` does without Docker.
+- **What happens:** `/checks/*.json: No such file or directory`, or the shell itself refuses the line.
+- **Why:** the shell on the host expands the pattern, and there is no `/checks` there. The command does
+  not expand it either: what was meant is seen in the command that was typed.
+- **What to do:** name each file.
 
 ### A file deleted from the repo leaves its check running
 

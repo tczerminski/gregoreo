@@ -144,7 +144,7 @@ recommended for gregoreo's write pattern: many small synced appends and no
 parallel writes. Nothing checks it. On macOS or
 any other system, `python -m gregoreo` refuses to start, with one line naming
 the command that runs it in containers; with [Docker](https://docs.docker.com/get-docker/),
-make the two files of `config` as below, and in place of the last two lines run
+make the two files as below, and in place of the last two lines run
 
 ```sh
 docker compose up
@@ -162,13 +162,13 @@ How to run the tests in a container, and which suites need CI:
 
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
-mkdir -p config data run
+mkdir -p config checks data run
 cat > config/shard.json <<'JSON'
 {
   "retention": "15d"
 }
 JSON
-cat > config/cpu_high.json <<'JSON'
+cat > checks/cpu_high.json <<'JSON'
 {
   "type": "threshold",
   "name": "cpu_high",
@@ -182,21 +182,21 @@ uv run python -m gregoreo ingest --config config --data data --socket run/port
 uv run python -m gregoreo gateway --socket run/port   # in a second terminal
 ```
 
-`ingest` writes the log and runs the checks that the log defines. It reads no check from
-`config`, where the file only lies at hand
+`ingest` writes the log and runs the checks that the log defines. It does not read
+the file in `checks`
 ([ADR 0089](docs/adr/0089-checks-come-only-through-the-port-and-judge-from-their-definition-on.md)):
 a command reports it to the running `ingest`, through its port
 ([its README](gregoreo/define/README.md)). In a third terminal:
 
 ```sh
-uv run python -m gregoreo checks define config/cpu_high.json --data data --socket run/port
+uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
 ```
 
 ```
 defined cpu_high@8b615c7d2c33f3ed at LSN 198
 ```
 
-With Docker it is `docker compose run --rm define define /config/cpu_high.json`. A check judges from its
+With Docker it is `docker compose run --rm define define /checks/cpu_high.json`. A check judges from its
 definition on: an alert opens at the next sample of a series over the threshold, and a debounce
 counts from there.
 

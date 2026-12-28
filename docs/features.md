@@ -514,7 +514,7 @@ indented here:
 ### Defining checks: `gregoreo checks`
 
 ```sh
-uv run python -m gregoreo checks define config/cpu_high.json --data data --socket run/port
+uv run python -m gregoreo checks define checks/cpu_high.json --data data --socket run/port
 uv run python -m gregoreo checks list --data data
 uv run python -m gregoreo checks remove cpu_high --data data --socket run/port
 ```

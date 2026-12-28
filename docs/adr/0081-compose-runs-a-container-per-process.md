@@ -101,5 +101,6 @@ socket's path, the time to stop and the missing `restart`, in the gate.
 ## Amended 2026-12-28: a service for the command that defines checks
 
 `define` runs `gregoreo checks` (ADR [0090](0090-checks-are-defined-with-a-command.md)) from the one image,
-with the config, the data and the socket, all read-only. It is no process, so it has the profile
+with the data, the socket and `./checks`, the files of checks, all read-only. It has no config: that is
+`ingest`'s, which refuses one with `checks` in it. It is no process, so it has the profile
 `tools`, and a bare `up` starts four containers as before.
